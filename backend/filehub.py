@@ -412,6 +412,25 @@ def subtree_has(s, base, rest):
     return True
 
 
+EXPOSE_MSG = "这个文件夹里有受保护的凭据目录，不能改名，也不能以别的名字移动或复制"
+
+
+def exposes_blocked(s_src, src, target):
+    """Renaming (or moving/copying under another name) the folder at src would let a credential path
+    inside it escape the read blocklist, which matches whole components: ".config" -> "cfg" turns
+    ".config/gh" into "cfg/gh", "Microsoft" -> "m" turns "microsoft/protect" into "m/protect". True when
+    src's last components start a multi-component BLOCKED_DIRS entry that continues inside src and the
+    target does not keep those components."""
+    sparts = [p for p in src.lower().split("/") if p]
+    tparts = [p for p in target.lower().split("/") if p]
+    for entry in BLOCKED_DIRS:
+        pat = tuple(entry.split("/"))
+        for k in range(1, len(pat)):
+            if tuple(sparts[-k:]) == pat[:k] and tuple(tparts[-k:]) != pat[:k] and subtree_has(s_src, src, pat[k:]):
+                return True
+    return False
+
+
 def forms_write_blocked(s_src, src, target):
     """Putting the tree at src (on s_src) at target would create a write-blocked path: target itself is
     one, or target's last components start a pattern that continues inside src (renaming a folder that
@@ -727,6 +746,8 @@ def run_transfer(job):
     check_no_links(s1, src, want_dir=is_dir)
     if forms_write_blocked(s1, src, dst):
         raise WriteBlocked(WRITE_BLOCKED_MSG)
+    if exposes_blocked(s1, src, dst):
+        raise Refused(EXPOSE_MSG)
     check_no_links(s2, dst_dir, want_dir=True)
     existing = clash(s2, dst)
     if existing and existing != ("dir" if is_dir else "file"):
@@ -816,6 +837,8 @@ def plan_transfer(user, body):
             raise Blocked("blocked path")
         if forms_write_blocked(s1, src, target):
             raise WriteBlocked(WRITE_BLOCKED_MSG)
+        if exposes_blocked(s1, src, target):
+            raise Refused(EXPOSE_MSG)
         if s1["id"] == s2["id"]:
             if target == src:
                 raise Refused("源和目标相同")
@@ -871,6 +894,8 @@ def rename(body):
         raise Conflict([name])
     if forms_write_blocked(s, src, dst):
         raise WriteBlocked(WRITE_BLOCKED_MSG)
+    if exposes_blocked(s, src, dst):
+        raise Refused(EXPOSE_MSG)
     same_storage_rename(s, src, dst, k == "dir")
     forget(s["id"])
     return s, src, dst

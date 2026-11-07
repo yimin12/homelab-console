@@ -143,6 +143,21 @@ class LocalWrites(unittest.TestCase):
             with self.assertRaises(F.Refused):
                 F.make_dir({"s": sid, "p": "", "name": "new"})
 
+    def test_rename_cannot_expose_credentials(self):
+        os.makedirs(os.path.join(self.a, ".config", "gh"))
+        os.makedirs(os.path.join(self.a, ".config", "nvim-plain"))
+        os.makedirs(os.path.join(self.a, "AppData", "Roaming", "Microsoft", "Protect"))
+        os.makedirs(os.path.join(self.a, "plain", "sub"))
+        with self.assertRaises(F.Refused):  # .config/gh would become cfg/gh, readable
+            F.rename({"s": "a", "p": ".config", "name": "cfg"})
+        with self.assertRaises(F.Refused):
+            F.rename({"s": "a", "p": "AppData/Roaming/Microsoft", "name": "m"})
+        self.assertTrue(F.exposes_blocked(F.STORAGES["a"], ".config", "x/cfg"))
+        self.assertFalse(F.exposes_blocked(F.STORAGES["a"], ".config", "x/.config"))  # name kept: still blocked
+        self.assertFalse(F.exposes_blocked(F.STORAGES["a"], "plain", "other"))
+        os.rmdir(os.path.join(self.a, ".config", "gh"))
+        self.assertFalse(F.exposes_blocked(F.STORAGES["a"], ".config", "cfg"))  # nothing protected inside
+
     def test_names(self):
         for bad in ["", ".", "..", "a/b", "a\\b", "x\x00", "tab\there", "x" * 256]:
             with self.assertRaises(F.Refused, msg=repr(bad)):
