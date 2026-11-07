@@ -78,6 +78,7 @@ TRASH = ".trash"
 TRASH_DAYS = 30
 TRASH_BATCH = re.compile(r"^(\d{8}-\d{6})-[0-9a-f]{6}$")
 JOB_SLOTS = 2
+UPLOAD_IDLE = 60  # seconds without a byte before an upload is given up
 SSH_KEY = os.environ.get("FILEHUB_SSH_KEY", "/secret/ssh/id_ed25519")
 KNOWN_HOSTS = os.environ.get("FILEHUB_KNOWN_HOSTS", "/secret/ssh/known_hosts")
 CHUNK = 256 * 1024
@@ -119,7 +120,7 @@ BLOCKED_FILES = re.compile(
     r"\.(json5?|jsonc|ya?ml|toml|env|ini|conf|cfg|txt|properties|xml|plist|db|sqlite3?|bak|enc|backup|old|orig|save|dat|csv)|"
     r"keys?\.(json5?|jsonc|ya?ml|toml|txt|env|ini|conf|cfg))$", re.I)
 # Exempt from BLOCKED_FILES (only the name rule; a blocked folder still blocks them): Hugging Face model files.
-BLOCKED_ALLOW = re.compile(r"^(tokenizer(_config)?\.json|special_tokens_map\.json|added_tokens\.json|tokenizer\.model|"
+BLOCKED_ALLOW = re.compile(r"^(tokenizers?|tokenizer(_config)?\.json|special_tokens_map\.json|added_tokens\.json|tokenizer\.model|"
                            r"vocab\.json|merges\.txt)$", re.I)
 # Any path component (folder or file) naming a password manager or key store, wherever it sits: macOS keeps
 # 1Password in "Library/Group Containers/<team>.com.1password" and "Library/Application Support/1Password".
@@ -709,7 +710,9 @@ def job_worker():
                 index_forget(STORAGES[sp["src"]["s"]], sp["src"]["p"])
             audit(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "ok", sp["dst"]["s"], sp["dst"]["p"])
         except Cancelled:
-            job.update(state="cancelled", phase=None, current=None, speed=None, eta=None)
+            removed = drop_unverified_target(job)
+            job.update(state="cancelled", phase=None, current=None, speed=None, eta=None,
+                       error="已取消，目标里未校验的副本已删除" if removed else None)
             audit(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "cancelled", sp["dst"]["s"], sp["dst"]["p"])
         except Exception as e:  # noqa: BLE001 - every failure ends the job with a message, not the worker
             msg = str(e)[:400] or e.__class__.__name__
@@ -725,6 +728,34 @@ def job_worker():
 
 class Cancelled(Exception):
     pass
+
+
+def drop_unverified_target(job):
+    """After a cancel: delete the copy this job created (the source is untouched at that point). True if
+    something was deleted. Never touches a target that existed before the job or once a move began
+    deleting its source."""
+    if not job.get("created_target"):
+        return False
+    sp = job["spec"]
+    try:
+        s2, dst_dir = resolve_write(sp["dst"]["s"], sp["dst"]["p"])
+        name = posixpath.basename(sp["src"]["p"])
+        dst = (dst_dir + "/" + name).lstrip("/")
+        k = kind_of(s2, dst)
+        if k is None:
+            return False
+        if s2["type"] == "local":
+            path = os.path.join(s2["root"], dst)
+            shutil.rmtree(path) if k == "dir" else os.unlink(path)
+        elif k == "dir":
+            rc("operations/purge", {"fs": fs_of(s2, dst_dir), "remote": name}, timeout=600)
+        else:
+            rc("operations/deletefile", {"fs": fs_of(s2, dst_dir), "remote": name}, timeout=120)
+        index_forget(s2, dst)
+        return True
+    except Exception as e:  # noqa: BLE001 - best effort; the job is cancelled either way
+        print(f"cancel cleanup job {job['id']}: {e}", flush=True)
+        return False
 
 
 def rc_job(job, phase, method, args):
@@ -823,6 +854,9 @@ def run_transfer(job):
         raise Refused(EXPOSE_MSG)
     check_no_links(s2, dst_dir, want_dir=True)
     existing = clash(s2, dst)
+    # A cancel before the source is touched removes a target this job created (QA: a cancelled copy left a
+    # complete but unverified file, and a retry then said it already exists).
+    job["created_target"] = existing is None
     if existing and existing != ("dir" if is_dir else "file"):
         raise Refused("目标已存在同名的" + ("文件" if existing == "file" else "文件夹"))
     if existing == "file" and not sp.get("overwrite"):
@@ -854,6 +888,8 @@ def run_transfer(job):
         if bad or out.get("success") is False:
             raise IOError(f"校验失败：{bad} 个文件不一致")
         if job["op"] == "move":  # verified: every file is on the target, so rclone only deletes the source copies
+            check_cancel(job)
+            job["created_target"] = False  # from here the target may hold the only copy
             rc_job(job, "cleanup", "sync/move", {"srcFs": fs_of(s1, src), "dstFs": fs_of(s2, dst), "deleteEmptySrcDirs": True,
                                                  "_filter": flt})
             if s1["type"] == "local":
@@ -876,6 +912,7 @@ def run_transfer(job):
             raise IOError("校验失败：内容不一致")
     if job["op"] == "move":
         check_cancel(job)  # last point a cancel keeps the source
+        job["created_target"] = False  # from here the target may hold the only copy
         job["phase"] = "cleanup"
         save_job(job)
         rc("operations/deletefile", {"fs": fs_of(s1, posixpath.dirname(src)), "remote": name}, timeout=120)
@@ -1247,7 +1284,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 items = body.get("items") or []
                 if not isinstance(items, list) or not 0 < len(items) <= 200:
                     raise Refused("请选择 1 到 200 项")
-                checked = []
+                checked, missing = [], []
                 for it in items:  # check every item before moving any (a failure midway leaves the earlier ones in the trash)
                     sid, rel = str(it.get("s", "")), str(it.get("p", ""))
                     s, r = resolve_write(sid, rel, "要删除的项目")
@@ -1255,9 +1292,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         raise Refused("不能删除存储根目录")
                     k = kind_of(s, r)
                     if k is None:  # QA #5: a missing item used to fail after the earlier ones were trashed
-                        raise FileNotFoundError
+                        missing.append(r)
+                        continue
                     check_no_links(s, r, want_dir=k == "dir")
                     checked.append((s, r))
+                if missing:  # nothing moved; say which ones
+                    return self.send_json(404, {"ok": False, "missing": missing,
+                                                "error": "不存在：" + "，".join(posixpath.basename(m) for m in missing[:5])
+                                                + ("…" if len(missing) > 5 else "")})
                 batch = trash_batch()
                 done, failed = [], []
                 for s, r in checked:
@@ -1315,6 +1357,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_PUT(self):
         self.headers_sent = False
         self.close_connection = True
+        self.connection.settimeout(UPLOAD_IDLE)  # a stalled sender ends the upload (and its .part file)
         url = urllib.parse.urlsplit(self.path)
         q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
         if url.path != "/upload":

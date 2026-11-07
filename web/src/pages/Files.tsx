@@ -57,22 +57,33 @@ function useMedia(q: string) {
   return m;
 }
 
+const RESTARTING = "文件服务正在重启…会自动重试";
+const backoff = (attempt: number) => Math.min(15000, 1500 * 2 ** attempt);
+
 type PaneState = { storage: string | null; path: string; entries: FileEntry[] | null; error: string | null; hidden: boolean };
 const empty: PaneState = { storage: null, path: "", entries: null, error: null, hidden: false };
 
 function usePane(initial: string | null) {
   const [st, setSt] = useState<PaneState>({ ...empty, storage: initial });
   const [sel, setSel] = useState<Set<string>>(new Set());
-  const load = useCallback((storage: string, path: string, hidden: boolean, keepSel = false) => {
-    setSt((x) => ({ ...x, storage, path, hidden, entries: keepSel && x.storage === storage && x.path === path ? x.entries : null, error: null }));
+  const at = useRef({ storage: "", path: "" }); // what the pane shows now (a retry for another folder is dropped)
+  const load = useCallback((storage: string, path: string, hidden: boolean, keepSel = false, attempt = 0) => {
+    at.current = { storage, path };
+    setSt((x) => ({ ...x, storage, path, hidden, entries: keepSel && x.storage === storage && x.path === path ? x.entries : null,
+      error: attempt ? RESTARTING : null }));
     if (!keepSel) setSel(new Set());
+    // While filehub restarts (every deploy, 30–60 s) the folder is asked for again with backoff, as long as
+    // the pane still shows it; then the listing simply appears where the user was.
+    const retry = () => window.setTimeout(() => {
+      if (at.current.storage === storage && at.current.path === path) load(storage, path, hidden, true, attempt + 1);
+    }, backoff(attempt));
     fetch(api("/list", { s: storage, p: path, ...(hidden ? { hidden: "1" } : {}) }))
-      .then((r) => r.json())
+      .then((r) => { if (r.status === 502 || r.status === 503) throw new Error("restarting"); return r.json(); })
       .then((j) => {
         setSt((x) => (x.storage === storage && x.path === path ? { ...x, entries: j.ok ? j.entries : null, error: j.ok ? null : j.error || "读取失败" } : x));
         if (j.ok) setSel((cur) => new Set([...cur].filter((n) => j.entries.some((e: FileEntry) => e.name === n))));
       })
-      .catch(() => setSt((x) => (x.storage === storage && x.path === path ? { ...x, error: "读取失败" } : x)));
+      .catch(() => { setSt((x) => (x.storage === storage && x.path === path ? { ...x, error: RESTARTING } : x)); retry(); });
   }, []);
   useEffect(() => { if (initial) load(initial, "", false); }, [initial, load]);
   const toggle = (name: string) => setSel((cur) => { const n = new Set(cur); if (n.has(name)) n.delete(name); else n.add(name); return n; });
@@ -247,7 +258,7 @@ function Pane({ pane, index, side, storages, active, other, desktop, onFocus, on
   );
 }
 
-function Preview({ target, onClose }: { target: { s: string; p: string } | null; onClose: () => void }) {
+function Preview({ target, back, onClose }: { target: { s: string; p: string } | null; back: React.RefObject<HTMLElement | null>; onClose: () => void }) {
   const [text, setText] = useState<string | null>(null);
   const name = target?.p.split("/").pop() ?? "";
   const kind = target ? KIND(name) : null;
@@ -269,7 +280,8 @@ function Preview({ target, onClose }: { target: { s: string; p: string } | null;
               <motion.div className="fixed inset-0 z-40 bg-[#05030c]/85" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }} />
             </Dialog.Overlay>
             <div className="pointer-events-none fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-8">
-              <Dialog.Content asChild forceMount aria-describedby={undefined}>
+              <Dialog.Content asChild forceMount aria-describedby={undefined}
+                onCloseAutoFocus={(e) => { if (back.current?.isConnected) { e.preventDefault(); back.current.focus(); } }}>
                 <motion.div initial={{ opacity: 0, y: 24, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1, transition: spring.snappy }}
                   exit={{ opacity: 0, y: 12, transition: { duration: 0.14 } }}
                   className="card pointer-events-auto flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden bg-[#140f2a]">
@@ -385,6 +397,7 @@ export default function Files() {
   const [err, setErr] = useState<string | null>(null);
   const [active, setActive] = useState(0);
   const [preview, setPreview] = useState<{ s: string; p: string } | null>(null);
+  const previewBack = useRef<HTMLElement | null>(null); // the row that opened the preview gets focus back
   const [jobs, setJobs] = useState<FileJob[]>([]);
   const [uploads, setUploads] = useState<Upload[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
@@ -394,13 +407,26 @@ export default function Files() {
   const wide = useMedia("(min-width: 1280px)");
   const desktop = useMedia("(min-width: 1024px) and (pointer: fine)");
   useEffect(() => {
-    let alive = true;
-    const load = () => fetch("/api/files/storages").then((r) => r.json())
-      .then((j) => { if (alive) { if (j.ok) { setStorages(j.storages); setErr(null); } else setErr(j.error || "读取失败"); } })
-      .catch(() => alive && setErr("filehub 不可用"));
+    let alive = true, attempt = 0, timer = 0;
+    const load = () => fetch("/api/files/storages")
+      .then((r) => { if (r.status === 502 || r.status === 503) throw new Error("restarting"); return r.json(); })
+      .then((j) => {
+        if (!alive) return;
+        if (j.ok) {
+          setStorages(j.storages);
+          setErr(null);
+          if (attempt) reloadRef.current(); // back after a restart: refresh the open folders
+          attempt = 0;
+          timer = window.setTimeout(load, 60000);
+        } else setErr(j.error || "读取失败");
+      })
+      .catch(() => {
+        if (!alive) return;
+        setErr(RESTARTING); // filehub restarts on every deploy: retry with backoff instead of giving up
+        timer = window.setTimeout(load, backoff(attempt++));
+      });
     load();
-    const t = setInterval(load, 60000);
-    return () => { alive = false; clearInterval(t); };
+    return () => { alive = false; window.clearTimeout(timer); };
   }, []);
   const panes = [usePane("nas-media"), usePane(null)];
   const reloadRef = useRef(() => {});
@@ -529,7 +555,7 @@ export default function Files() {
   };
   const running = jobs.filter((j) => j.state === "running" || j.state === "queued").length + uploads.filter((u) => u.state === "running").length;
   const shown = [...jobs.slice(0, 8)];
-  if (err && !storages) return <div className="card mt-2 flex min-h-[140px] items-center justify-center p-5"><span className="num text-[12px] text-faint">$ {err}</span></div>;
+  if (err && !storages) return <div className="card mt-2 flex min-h-[140px] items-center justify-center p-5" role="status"><span className="num text-[12px] text-faint">$ {err}</span></div>;
   return (
     <div className="rise grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[220px_minmax(0,1fr)]">
       <aside className="card flex min-w-0 flex-col gap-3 p-4">
@@ -562,7 +588,11 @@ export default function Files() {
             <div key={i} className={i === 1 ? "hidden xl:block" : ""}>
               <Pane pane={p} index={i} side={i === 0 ? "左栏" : "右栏"} storages={storages ?? []} active={wide && active === i} desktop={desktop}
                 other={wide ? storages?.find((s) => s.id === panes[1 - i].st.storage) ?? null : null}
-                onFocus={() => setActive(i)} onPreview={(s, path) => (isObsidianNote(s, path) ? openInObsidian(path) : setPreview({ s, p: path }))} act={act} />
+                onFocus={() => setActive(i)} onPreview={(s, path) => {
+                  if (isObsidianNote(s, path)) return openInObsidian(path);
+                  previewBack.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+                  setPreview({ s, p: path });
+                }} act={act} />
             </div>
           ))}
         </div>
@@ -583,7 +613,7 @@ export default function Files() {
               <span className="num text-right text-faint">{u.state === "running" ? `${Math.round(u.total ? (100 * u.loaded) / u.total : 0)}%` : u.state === "done" ? "完成" : "失败"}</span>
             </div>
           )), ...shown.map((j) => {
-            const pct = j.total ? Math.min(100, (100 * j.bytes) / j.total) : j.state === "done" ? 100 : 0;
+            const pct = j.state === "done" ? 100 : j.state === "cancelled" ? 0 : j.total ? Math.min(100, (100 * j.bytes) / j.total) : 0;
             return (
               <div key={j.id} className="grid grid-cols-[minmax(0,1fr)_minmax(80px,200px)_70px] items-center gap-3">
                 <span className="truncate text-muted" title={`${label(j.spec.src.s)}:/${j.spec.src.p} → ${label(j.spec.dst.s)}:/${j.spec.dst.p}${j.error ? "\n" + j.error : ""}`}>
@@ -601,7 +631,7 @@ export default function Files() {
           })]}
         </div>
       </div>
-      <Preview target={preview} onClose={() => setPreview(null)} />
+      <Preview target={preview} back={previewBack} onClose={() => setPreview(null)} />
       <ObsidianToast />
       <AuditLog open={showLog} onClose={() => setShowLog(false)} label={label} />
       <SpaceSheet target={space} onClose={() => setSpace(null)} label={label} onGo={(p) => setSpace((x) => (x ? { ...x, p } : x))} />

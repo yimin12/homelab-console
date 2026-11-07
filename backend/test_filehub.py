@@ -460,6 +460,38 @@ class Transfers(unittest.TestCase):
         self.assertEqual(job["state"], "done", job.get("error"))
         self.assertEqual(self.tree(os.path.join(self.b, "models")), ["resnet50.pth"])
 
+    def test_cancel_removes_the_unverified_copy(self):
+        """QA: a cancelled copy left a complete but unverified target, and a retry said it exists."""
+        write(os.path.join(self.a, "c", "f.bin"), "data")
+        write(os.path.join(self.b, "old", "keep.txt"), "mine")
+        job = {"id": 555001, "op": "copy", "created_target": True,
+               "spec": {"src": {"s": "a", "p": "c"}, "dst": {"s": "b", "p": ""}, "dir": True}}
+        os.makedirs(os.path.join(self.b, "c"))
+        write(os.path.join(self.b, "c", "f.bin"), "data")  # what the cancelled copy had written
+        self.assertTrue(F.drop_unverified_target(job))
+        self.assertFalse(os.path.exists(os.path.join(self.b, "c")))
+        self.assertTrue(os.path.exists(os.path.join(self.a, "c", "f.bin")))  # source untouched
+        job2 = dict(job, created_target=False, spec=dict(job["spec"], src={"s": "a", "p": "old"}))
+        os.makedirs(os.path.join(self.a, "old"), exist_ok=True)
+        self.assertFalse(F.drop_unverified_target(job2))  # a target that existed before is never deleted
+        self.assertTrue(os.path.exists(os.path.join(self.b, "old", "keep.txt")))
+
+    def test_stalled_upload_times_out(self):
+        """QA: a sender that stops (socket kept open) used to hold the upload forever."""
+        saved, F.UPLOAD_IDLE = F.UPLOAD_IDLE, 1
+        try:
+            so = socket.create_connection(("127.0.0.1", self.server.server_address[1]))
+            so.sendall(b"PUT /upload?s=a&p=&name=stall.bin HTTP/1.1\r\nHost: x\r\nX-Filehub-User: t\r\nContent-Length: 100\r\n\r\n0123456789")
+            so.settimeout(10)
+            t = time.time()
+            got = so.recv(4096)
+            so.close()
+            self.assertLess(time.time() - t, 8)
+            self.assertIn(b" 50", got.split(b"\r\n")[0])  # 502: the upload failed
+            self.assertEqual([n for n in os.listdir(self.a) if n.startswith(".fh-upload") or n == "stall.bin"], [])
+        finally:
+            F.UPLOAD_IDLE = saved
+
     def test_overwrite_goes_to_trash(self):
         write(os.path.join(self.a, "f.txt"), "new")
         write(os.path.join(self.b, "f.txt"), "old")
@@ -532,9 +564,10 @@ class Transfers(unittest.TestCase):
         self.assertEqual((code, out["conflicts"]), (200, ["hello.txt"]))
         self.assertEqual(self.call("POST", "/upload-check", json.dumps({"s": "a", "p": "", "names": [".gitconfig"]}), js)[0], 403)
         self.assertEqual(self.call("POST", "/trash", json.dumps({"items": ["x"]}), js)[0], 400)
-        # QA #5: one missing item -> nothing is trashed
+        # QA #5: one missing item -> nothing is trashed, and the answer names it
         code, out = self.call("POST", "/trash", json.dumps({"items": [{"s": "a", "p": "inbox/hello.txt"}, {"s": "a", "p": "inbox/nope"}]}), js)
-        self.assertEqual(code, 404)
+        self.assertEqual((code, out["missing"]), (404, ["inbox/nope"]))
+        self.assertIn("nope", out["error"])
         self.assertTrue(os.path.exists(os.path.join(self.a, "inbox", "hello.txt")))
         self.assertEqual(self.call("POST", "/trash", json.dumps({"items": [{"s": "a", "p": "inbox/hello.txt"}]}), js)[0], 200)
         code, out = self.call("GET", "/audit")

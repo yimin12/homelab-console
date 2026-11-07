@@ -451,6 +451,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_PUT(self):
         """文件 page upload: the body streams through to filehub (no size limit here, nothing buffered)."""
         self.close_connection = True  # the body may be left unread on any early answer
+        self.connection.settimeout(60)  # a browser that stalls for 60 s is treated as gone (QA: no idle timeout)
         path, _, query = self.path.partition("?")
         if "Transfer-Encoding" in self.headers:
             return self.send(400, b'{"error":"transfer-encoding not supported"}')
