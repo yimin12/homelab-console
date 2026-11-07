@@ -19,6 +19,7 @@ ARGOCD_TOKEN_FILE = os.environ.get("ARGOCD_TOKEN_FILE", "/secret/argocd_token")
 PROMETHEUS = os.environ.get("PROMETHEUS_URL", "http://kps-prometheus.monitoring.svc:9090")
 STARS = os.environ.get("STARS_URL", "https://stars.dev.example.com/api/top")
 REPO = os.environ.get("CI_REPO", "yimin12/star-monitor")
+FORGEJO = os.environ.get("FORGEJO_URL", "https://git.dev.example.com")
 SKILLS_DIR = os.environ.get("SKILLS_DIR", "/skills")
 MAX_SKILL_FILE = 256 * 1024
 UA = {"User-Agent": "homelab-dashboard", "Accept": "application/json"}
@@ -80,6 +81,41 @@ def argocd_token():
     return os.environ.get("ARGOCD_TOKEN") or open(ARGOCD_TOKEN_FILE).read().strip()
 
 
+# Forgejo lists one entry per job ("task"); a pipeline run is all tasks sharing run_number.
+# Map them to the GitHub-style status/conclusion fields the widget already understands.
+_DONE = {"success", "failure", "cancelled", "skipped"}
+
+
+def _job(t):
+    st = t.get("status") or ""
+    return {"status": "completed" if st in _DONE else "in_progress", "conclusion": st if st in _DONE else None}
+
+
+def forgejo_runs(tasks):
+    by_run = {}
+    for t in tasks:
+        by_run.setdefault(t.get("run_number"), []).append(t)
+    runs, jobs = [], []
+    for num, ts in sorted(by_run.items(), key=lambda kv: -(kv[0] or 0)):
+        if not any(t.get("name") == "image" for t in ts):  # pushes to main only; PR runs stop after test
+            continue
+        ts.sort(key=lambda t: t.get("run_started_at") or "")
+        sts = [t.get("status") for t in ts]
+        if any(x not in _DONE for x in sts):
+            status, concl = "in_progress", None
+        else:
+            status = "completed"
+            concl = "failure" if "failure" in sts else "cancelled" if "cancelled" in sts else "success"
+        first, last = ts[0], ts[-1]
+        runs.append({"id": num, "sha": (first.get("head_sha") or "")[:7], "title": (first.get("display_title") or "")[:90],
+                     "status": status, "conclusion": concl, "started": first.get("run_started_at"),
+                     "updated": max(t.get("updated_at") or "" for t in ts), "url": first.get("url")})
+        if not jobs:
+            jobs = [{"name": t.get("name"), **_job(t), "started": t.get("run_started_at"),
+                     "completed": t.get("updated_at") if t.get("status") in _DONE else None} for t in ts]
+    return runs, jobs
+
+
 def load_cicd():
     auth = {"Authorization": "Bearer " + argocd_token()}
     apps = []
@@ -98,18 +134,7 @@ def load_cicd():
             "finished": op.get("finishedAt"),
             "history": history[::-1],
         })
-    runs = []
-    for r in fetch(f"https://api.github.com/repos/{REPO}/actions/runs?per_page=8&event=push").get("workflow_runs") or []:
-        if r.get("name") != "image":
-            continue
-        runs.append({"id": r["id"], "sha": r["head_sha"][:7], "title": (r.get("display_title") or "")[:90],
-                     "status": r.get("status"), "conclusion": r.get("conclusion"),
-                     "started": r.get("run_started_at"), "updated": r.get("updated_at"), "url": r.get("html_url")})
-    jobs = []
-    if runs:
-        for j in fetch(f"https://api.github.com/repos/{REPO}/actions/runs/{runs[0]['id']}/jobs").get("jobs") or []:
-            jobs.append({"name": j["name"], "status": j.get("status"), "conclusion": j.get("conclusion"),
-                         "started": j.get("started_at"), "completed": j.get("completed_at")})
+    runs, jobs = forgejo_runs(fetch(f"{FORGEJO}/api/v1/repos/{REPO}/actions/tasks?limit=50").get("workflow_runs") or [])
     return {"repo": REPO, "apps": apps, "runs": runs[:6], "jobs": jobs}
 
 

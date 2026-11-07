@@ -1,4 +1,4 @@
-// CI/CD (topic "cicd"): star-monitor's GitHub Actions pipeline as a stage strip (test → image →
+// CI/CD (topic "cicd"): star-monitor's Forgejo Actions pipeline as a stage strip (test → image →
 // scan → deploy), recent runs, and what Argo CD runs in the cluster.
 import { motion } from "motion/react";
 import { Card } from "../../components/Card";
@@ -18,7 +18,7 @@ export function CicdCard({ d }: { d: CicdTopic }) {
   const app = d.apps[0];
   return (
     <Card id="ci-cd" label={`ci/cd // ${d.repo.split("/")[1] ?? d.repo}`} className="lg:col-span-7"
-      aside={last && <a href={last.url} target="_blank" rel="noopener" onClick={(e) => e.stopPropagation()} className="text-[11px] text-faint hover:text-ink">GitHub Actions ↗</a>}>
+      aside={last && <a href={last.url} target="_blank" rel="noopener" onClick={(e) => e.stopPropagation()} className="text-[11px] text-faint hover:text-ink">Forgejo Actions ↗</a>}>
       <div className="label">最近一次流水线{last ? ` · ${last.sha} · ${ago(last.updated)}` : ""}</div>
       <div className="flex items-stretch gap-2">
         {d.jobs.map((j, i) => {
