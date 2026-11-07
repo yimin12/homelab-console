@@ -35,7 +35,8 @@ export function openInObsidian(p: string) {
 const localLink = (p: string) =>
   `obsidian://open?vault=${encodeURIComponent(LOCAL_VAULT)}&file=${encodeURIComponent(p.replace(/^\/+/, "").replace(/\.md$/i, ""))}`;
 
-// Mounted once on the 文件 page: says what happened and, on a Mac, offers the local app.
+// Mounted once on the 文件 page: says what happened and, on a Mac, offers the local app. On phones it
+// sits above the bottom navigation (QA 2026-11-07: at 390 px the nav covered it).
 export function ObsidianToast() {
   const [r, setR] = useState<Result | null>(null);
   useEffect(() => {
@@ -54,7 +55,7 @@ export function ObsidianToast() {
   if (!r) return null;
   const name = r.p.split("/").pop();
   return (
-    <div role="status" className="card fixed right-4 bottom-10 z-50 flex max-w-[min(92vw,420px)] items-center gap-3 px-4 py-3 text-[12px]">
+    <div role="status" className="card fixed right-3 bottom-[calc(max(12px,env(safe-area-inset-bottom))+76px)] left-3 z-50 flex items-center gap-3 px-4 py-3 text-[12px] md:right-4 md:bottom-10 md:left-auto md:max-w-[420px]">
       <span className={`min-w-0 flex-1 ${r.ok ? "text-ink" : "text-amber"}`}>
         {r.ok ? <>已在 Obsidian 网页版打开 <span className="text-violet">{name}</span></> : <>没能在 Obsidian 里打开 {name}：{r.error || "出错了"}</>}
       </span>
