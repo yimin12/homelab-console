@@ -233,6 +233,40 @@ body {
   text-shadow: 0 0 8px rgb(135 113 246 / 0.5);
   white-space: nowrap;
 }
+/* In-flow controls and labels (the 文件 page's toolbars, dialogs and job bar). .chip above is the card
+   label, absolutely placed on the card's top edge: never use it for a button. */
+.btn,
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  line-height: 1.6;
+  color: var(--color-muted);
+  background: #100c20;
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  white-space: nowrap;
+}
+.btn {
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background-color 0.15s;
+}
+.btn:hover {
+  color: var(--color-ink);
+  border-color: rgb(135 113 246 / 0.6);
+}
+.btn:focus-visible {
+  outline: 2px solid var(--color-violet);
+  outline-offset: 2px;
+}
+.btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
 }
 .glow {
   text-shadow: 0 0 18px rgb(135 113 246 / 0.55);

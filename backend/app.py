@@ -398,9 +398,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 else:
                     left = length
                     while left > 0:
-                        buf = body.read(min(256 * 1024, left))
+                        try:
+                            buf = body.read(min(256 * 1024, left))
+                        except OSError:
+                            buf = b""
                         if not buf:
-                            raise OSError("upload body ended early")
+                            # QA #6: the browser went away. Close filehub's connection now: it sees the body
+                            # end, drops its temporary file and answers nobody (waiting here took up to 600 s).
+                            self.close_connection = True
+                            conn.close()
+                            return None
                         left -= len(buf)  # read from the browser, whether or not filehub still takes it
                         conn.send(buf)
             except OSError:

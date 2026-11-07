@@ -279,6 +279,18 @@ class LocalWrites(unittest.TestCase):
         self.assertEqual(len(jobs), 1)
         F.QUEUE.queue.clear()
 
+    def test_digest_stops_on_cancel(self):
+        """QA #4: a cancel during verify ends the job instead of reading the whole file."""
+        write(os.path.join(self.a, "big.bin"), "x" * (3 << 20))
+        job = {"id": 987654}
+        F.CANCEL.add(job["id"])
+        try:
+            with self.assertRaises(F.Cancelled):
+                F.file_digest(F.STORAGES["a"], "big.bin", job)
+        finally:
+            F.CANCEL.discard(job["id"])
+        self.assertEqual(len(F.file_digest(F.STORAGES["a"], "big.bin", job)), 64)
+
     def test_rclone_filter_matches_blocklist(self):
         flt = F.rclone_filter()
         self.assertIn(".ssh/**", flt["ExcludeRule"])
@@ -485,6 +497,10 @@ class Transfers(unittest.TestCase):
         self.assertEqual((code, out["conflicts"]), (200, ["hello.txt"]))
         self.assertEqual(self.call("POST", "/upload-check", json.dumps({"s": "a", "p": "", "names": [".gitconfig"]}), js)[0], 403)
         self.assertEqual(self.call("POST", "/trash", json.dumps({"items": ["x"]}), js)[0], 400)
+        # QA #5: one missing item -> nothing is trashed
+        code, out = self.call("POST", "/trash", json.dumps({"items": [{"s": "a", "p": "inbox/hello.txt"}, {"s": "a", "p": "inbox/nope"}]}), js)
+        self.assertEqual(code, 404)
+        self.assertTrue(os.path.exists(os.path.join(self.a, "inbox", "hello.txt")))
         self.assertEqual(self.call("POST", "/trash", json.dumps({"items": [{"s": "a", "p": "inbox/hello.txt"}]}), js)[0], 200)
         code, out = self.call("GET", "/audit")
         actions = [(e["action"], e["result"]) for e in out["entries"]]

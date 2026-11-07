@@ -740,8 +740,14 @@ def rc_job(job, phase, method, args):
             pass
 
 
-def file_digest(s, rel):
-    """sha256 of a file, read through rclone's HTTP serving (SFTP) or directly (local)."""
+def check_cancel(job):
+    if job and job["id"] in CANCEL:
+        raise Cancelled
+
+
+def file_digest(s, rel, job=None):
+    """sha256 of a file, read through rclone's HTTP serving (SFTP) or directly (local). Stops with
+    Cancelled as soon as the job is cancelled (QA #4: a long verify used to ignore cancel)."""
     h = hashlib.sha256()
     if s["type"] == "local":
         f = open(os.path.join(s["root"], rel), "rb")
@@ -750,6 +756,7 @@ def file_digest(s, rel):
         f = urllib.request.urlopen(f"{RC}/[{urllib.parse.quote(fs, safe='')}]/{urllib.parse.quote(path)}", timeout=120)
     with f:
         while True:
+            check_cancel(job)
             buf = f.read(1 << 20)
             if not buf:
                 return h.hexdigest()
@@ -796,7 +803,7 @@ def run_transfer(job):
     if existing and existing != ("dir" if is_dir else "file"):
         raise Refused("目标已存在同名的" + ("文件" if existing == "file" else "文件夹"))
     if existing == "file" and not sp.get("overwrite"):
-        if job.get("resumed") and file_digest(s1, src) == file_digest(s2, dst):
+        if job.get("resumed") and file_digest(s1, src, job) == file_digest(s2, dst, job):
             if job["op"] == "move":
                 rc("operations/deletefile", {"fs": fs_of(s1, posixpath.dirname(src)), "remote": name}, timeout=120)
             return  # copied before the restart; only the job's state was not saved
@@ -842,9 +849,10 @@ def run_transfer(job):
     if sftp:  # no common hash: compare the bytes (local to local was hash-checked by rclone)
         job["phase"] = "verify"
         save_job(job)
-        if file_digest(s1, src) != file_digest(s2, dst):
+        if file_digest(s1, src, job) != file_digest(s2, dst, job):
             raise IOError("校验失败：内容不一致")
     if job["op"] == "move":
+        check_cancel(job)  # last point a cancel keeps the source
         job["phase"] = "cleanup"
         save_job(job)
         rc("operations/deletefile", {"fs": fs_of(s1, posixpath.dirname(src)), "remote": name}, timeout=120)
@@ -1222,15 +1230,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     s, r = resolve_write(sid, rel, "要删除的项目")
                     if r == "":
                         raise Refused("不能删除存储根目录")
+                    k = kind_of(s, r)
+                    if k is None:  # QA #5: a missing item used to fail after the earlier ones were trashed
+                        raise FileNotFoundError
+                    check_no_links(s, r, want_dir=k == "dir")
                     checked.append((s, r))
                 batch = trash_batch()
-                done = []
+                done, failed = [], []
                 for s, r in checked:
-                    sid, rel = s["id"], r
-                    moved = move_to_trash(s, r, batch)
+                    try:
+                        moved = move_to_trash(s, r, batch)
+                    except Exception as e:  # noqa: BLE001 - report each item; the earlier ones stay trashed
+                        self.audit("trash", s["id"], r, "failed", detail=e)
+                        failed.append({"s": s["id"], "p": r, "error": str(e)[:200] or e.__class__.__name__})
+                        continue
                     index_forget(s, r)
                     self.audit("trash", s["id"], r, "ok", s["id"], moved)
                     done.append(moved)
+                if failed:
+                    return self.send_json(207, {"ok": False, "error": f"{len(done)} 项已移到回收站，{len(failed)} 项失败",
+                                                "trashed": done, "failed": failed})
                 return self.send_json(200, {"ok": True, "trashed": done})
             if path == "/transfer":
                 dst = body.get("dst") or {}
@@ -1401,6 +1420,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         # SFTP: rclone's own HTTP serving of [remote:path] handles Range.
         fs, path = remote(s, rel)
+        m = re.match(r"bytes=(\d+)-", rng or "")
+        if m:  # QA #8: rclone answers a start past the end with the whole file; answer 416 like local does
+            size = (rc("operations/stat", {"fs": fs_of(s, posixpath.dirname(rel)), "remote": posixpath.basename(rel)})
+                    .get("item") or {}).get("Size")
+            if size is not None and int(m.group(1)) >= size > 0:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
         url = f"{RC}/[{urllib.parse.quote(fs, safe='')}]/{urllib.parse.quote(path)}"
         req = urllib.request.Request(url, headers={"Range": rng} if rng else {})
         try:

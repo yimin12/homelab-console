@@ -302,6 +302,17 @@ class FilesProxy(Base):
                 self.reply(409, b'{"ok":false,"conflicts":["a"]}')
 
             def do_PUT(self):
+                if "slow" in self.path:  # reads until the body ends; records how long that took
+                    t, n = time.monotonic(), int(self.headers["Content-Length"])
+                    got = 0
+                    while got < n:
+                        b = self.rfile.read(min(65536, n - got))
+                        if not b:
+                            break
+                        got += len(b)
+                    seen.update(slow_got=got, slow_secs=time.monotonic() - t)
+                    self.close_connection = True
+                    return
                 if "refuse" in self.path:  # answers early without reading the body, like filehub on a refusal
                     self.close_connection = True
                     return self.reply(409, b'{"ok":false,"conflicts":["big.bin"]}')
@@ -363,6 +374,22 @@ class FilesProxy(Base):
     def test_early_answer_is_relayed(self):
         code, out = self.req("PUT", "/api/files/upload?refuse=1", os.urandom(5 << 20), {"X-Requested-With": "dashboard"})
         self.assertEqual((code, json.loads(out)["conflicts"]), (409, ["big.bin"]))
+
+    def test_browser_gone_mid_upload(self):
+        """QA #6: the browser disconnects mid-upload -> filehub's connection is closed at once."""
+        import socket as so
+        c = so.create_connection(("127.0.0.1", self.port))
+        c.sendall(b"PUT /api/files/upload?slow=1 HTTP/1.1\r\nHost: x\r\nX-Authentik-Username: a\r\n"
+                  b"X-Authentik-Groups: homelab-admins\r\nX-Requested-With: dashboard\r\nContent-Length: 10000000\r\n\r\n")
+        c.sendall(b"x" * 300_000)
+        time.sleep(0.3)
+        c.close()
+        for _ in range(50):
+            if "slow_secs" in self.seen:
+                break
+            time.sleep(0.1)
+        self.assertIn("slow_secs", self.seen)
+        self.assertLess(self.seen["slow_got"], 10_000_000)
 
     def test_events_are_not_buffered(self):
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/files/events",

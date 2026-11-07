@@ -90,7 +90,9 @@ type AskOpts = { title: string; body?: ReactNode; input?: string; confirm: strin
 function useAsk(): [ReactNode, (o: AskOpts) => Promise<string | null>] {
   const [cur, setCur] = useState<(AskOpts & { done: (v: string | null) => void }) | null>(null);
   const [val, setVal] = useState("");
+  const back = useRef<HTMLElement | null>(null); // focus goes back here when the dialog closes
   const ask = useCallback((o: AskOpts) => new Promise<string | null>((resolve) => {
+    back.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setVal(o.input ?? "");
     setCur({ ...o, done: (v) => { setCur(null); resolve(v); } });
   }), []);
@@ -99,7 +101,8 @@ function useAsk(): [ReactNode, (o: AskOpts) => Promise<string | null>] {
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-[#05030c]/80" />
         <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4">
-          <Dialog.Content aria-describedby={undefined} className="card pointer-events-auto flex w-full max-w-md flex-col gap-3 bg-[#140f2a] p-5">
+          <Dialog.Content aria-describedby={undefined} onCloseAutoFocus={(e) => { if (back.current?.isConnected) { e.preventDefault(); back.current.focus(); } }}
+            className="card pointer-events-auto flex w-full max-w-md flex-col gap-3 bg-[#140f2a] p-5">
             <Dialog.Title className="label">{cur?.title}</Dialog.Title>
             {cur?.body && <div className="text-[12.5px] text-muted">{cur.body}</div>}
             <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); if (cur && (cur.input === undefined || val.trim())) cur.done(cur.input === undefined ? "ok" : val.trim()); }}>
@@ -108,8 +111,8 @@ function useAsk(): [ReactNode, (o: AskOpts) => Promise<string | null>] {
                   className="rounded-md border border-white/10 bg-white/[0.04] px-3 py-2 text-[13px] text-ink outline-none focus:border-violet/60" />
               )}
               <div className="flex justify-end gap-2">
-                <button type="button" className="chip" onClick={() => cur?.done(null)}>取消</button>
-                <button type="submit" autoFocus={cur?.input === undefined} className={`chip ${cur?.danger ? "text-red" : "text-ink"}`}>{cur?.confirm}</button>
+                <button type="button" className="btn" onClick={() => cur?.done(null)}>取消</button>
+                <button type="submit" autoFocus={cur?.input === undefined} className={`btn ${cur?.danger ? "text-red" : "text-ink"}`}>{cur?.confirm}</button>
               </div>
             </form>
           </Dialog.Content>
@@ -174,36 +177,36 @@ function Pane({ pane, index, side, storages, active, other, desktop, onFocus, on
       className={`card flex min-h-[460px] min-w-0 flex-col gap-2 p-4 transition-shadow ${active ? "ring-1 ring-violet/50" : ""} ${over === "" ? "ring-2 ring-green/60" : ""}`}>
       {!s ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-1 text-[12px] text-faint">
-          <span className="chip">{side}</span>
+          <span className="tag">{side}</span>
           <span>点左边的存储，会在这一栏打开</span>
         </div>
       ) : (
         <>
           <div className="flex items-center gap-2">
-            <span className={`chip shrink-0 ${active ? "text-ink" : "text-faint"}`} title="点左边的存储会打开到当前栏">{side}</span>
+            <span className={`tag shrink-0 ${active ? "text-ink" : "text-faint"}`} title="点左边的存储会打开到当前栏">{side}</span>
             <Crumbs label={s.label} path={st.path} onGo={(p) => open(s.id, p)} />
-            <button type="button" onClick={toggleHidden} className={`chip ml-auto shrink-0 ${st.hidden ? "text-ink" : "text-faint"}`} title="显示以点开头的文件，包括回收站 .trash（凭据文件始终隐藏）">.隐藏</button>
+            <button type="button" onClick={toggleHidden} className={`btn ml-auto shrink-0 ${st.hidden ? "text-ink" : "text-faint"}`} title="显示以点开头的文件，包括回收站 .trash（凭据文件始终隐藏）">.隐藏</button>
           </div>
           <div className="flex min-h-[26px] flex-wrap items-center gap-1.5 text-[11.5px]">
             {!writable ? <span className="text-faint">只读存储</span> : (
               <>
-                {desktop && <button type="button" className="chip" onClick={() => act.mkdir({ s: s.id, p: st.path })}>新建文件夹</button>}
-                <button type="button" className="chip" onClick={() => fileInput.current?.click()}>上传</button>
+                {desktop && <button type="button" className="btn" onClick={() => act.mkdir({ s: s.id, p: st.path })}>新建文件夹</button>}
+                <button type="button" className="btn" onClick={() => fileInput.current?.click()}>上传</button>
                 <input ref={fileInput} type="file" multiple hidden onChange={(e) => { const f = [...(e.target.files ?? [])]; e.target.value = ""; if (f.length) act.upload({ s: s.id, p: st.path }, f); }} />
               </>
             )}
             {desktop && sel.size > 0 && (
               <>
                 <span className="ml-1 text-faint">已选 {sel.size}</span>
-                {writable && sel.size === 1 && <button type="button" className="chip" onClick={() => act.rename(picked[0])}>重命名</button>}
-                {writable && <button type="button" className="chip text-red" onClick={() => act.trash(picked)}>删除</button>}
+                {writable && sel.size === 1 && <button type="button" className="btn" onClick={() => act.rename(picked[0])}>重命名</button>}
+                {writable && <button type="button" className="btn text-red" onClick={() => act.trash(picked)}>删除</button>}
                 {other && !other.readonly && (
                   <>
-                    <button type="button" className="chip" onClick={() => act.send("copy", picked, index)} title={`复制到另一栏（${other.label}）`}>复制到另一栏</button>
-                    {writable && <button type="button" className="chip" onClick={() => act.send("move", picked, index)} title={`移动到另一栏（${other.label}）`}>移动到另一栏</button>}
+                    <button type="button" className="btn" onClick={() => act.send("copy", picked, index)} title={`复制到另一栏（${other.label}）`}>复制到另一栏</button>
+                    {writable && <button type="button" className="btn" onClick={() => act.send("move", picked, index)} title={`移动到另一栏（${other.label}）`}>移动到另一栏</button>}
                   </>
                 )}
-                <button type="button" className="chip text-faint" onClick={pane.clearSel}>取消选择</button>
+                <button type="button" className="btn text-faint" onClick={pane.clearSel}>取消选择</button>
               </>
             )}
           </div>
@@ -271,8 +274,8 @@ function Preview({ target, onClose }: { target: { s: string; p: string } | null;
                   className="card pointer-events-auto flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden bg-[#140f2a]">
                   <div className="flex items-center gap-3 px-5 pt-4 pb-2">
                     <Dialog.Title className="label min-w-0 truncate">{name}</Dialog.Title>
-                    <a className="chip ml-auto shrink-0" href={fileUrl(target.s, target.p, true)} download>下载</a>
-                    <Dialog.Close className="rounded-md p-2 text-muted hover:bg-white/5 hover:text-ink"><IconClose size={18} /></Dialog.Close>
+                    <a className="btn ml-auto shrink-0" href={fileUrl(target.s, target.p, true)} download>下载</a>
+                    <Dialog.Close aria-label="关闭" className="rounded-md p-2 text-muted hover:bg-white/5 hover:text-ink focus-visible:outline-2 focus-visible:outline-violet"><IconClose size={18} /></Dialog.Close>
                   </div>
                   <div className="scroll-thin flex min-h-[240px] items-center justify-center overflow-auto px-5 pb-5">
                     {kind === "image" ? <img src={fileUrl(target.s, target.p)} alt={name} className="max-h-[78vh] max-w-full rounded-lg object-contain" />
@@ -323,7 +326,7 @@ function SpaceSheet({ target, onClose, onGo, label }: { target: { s: string; p: 
             <div className="flex items-center gap-3 px-5 pt-4 pb-2">
               <Dialog.Title className="label">空间分析</Dialog.Title>
               <span className="text-[11px] text-faint">按每晚的索引统计，filehub 自己的写入即时更新</span>
-              <Dialog.Close className="ml-auto rounded-md p-2 text-muted hover:bg-white/5 hover:text-ink"><IconClose size={18} /></Dialog.Close>
+              <Dialog.Close aria-label="关闭" className="ml-auto rounded-md p-2 text-muted hover:bg-white/5 hover:text-ink focus-visible:outline-2 focus-visible:outline-violet"><IconClose size={18} /></Dialog.Close>
             </div>
             <div className="scroll-thin overflow-auto px-5 pb-5">
               {target && <SpacePanel storage={target.s} path={target.p} label={label(target.s)} onGo={onGo} />}
@@ -349,7 +352,7 @@ function AuditLog({ open, onClose, label }: { open: boolean; onClose: () => void
             <div className="flex items-center gap-3 px-5 pt-4 pb-2">
               <Dialog.Title className="label">操作日志</Dialog.Title>
               <span className="text-[11px] text-faint">每次写入、下载和被拒绝的请求</span>
-              <Dialog.Close className="ml-auto rounded-md p-2 text-muted hover:bg-white/5 hover:text-ink"><IconClose size={18} /></Dialog.Close>
+              <Dialog.Close aria-label="关闭" className="ml-auto rounded-md p-2 text-muted hover:bg-white/5 hover:text-ink focus-visible:outline-2 focus-visible:outline-violet"><IconClose size={18} /></Dialog.Close>
             </div>
             <div className="scroll-thin overflow-auto px-5 pb-5">
               {!rows ? <div className="h-24 animate-pulse rounded bg-white/[0.03]" /> : rows.length === 0 ? <p className="text-[12px] text-faint">还没有记录</p> : (
@@ -367,7 +370,7 @@ function AuditLog({ open, onClose, label }: { open: boolean; onClose: () => void
                   </tbody>
                 </table>
               )}
-              {rows && rows.length > 0 && rows.length % 200 === 0 && <button type="button" className="chip mt-3" onClick={() => more(rows[rows.length - 1].id)}>更早的</button>}
+              {rows && rows.length > 0 && rows.length % 200 === 0 && <button type="button" className="btn mt-3" onClick={() => more(rows[rows.length - 1].id)}>更早的</button>}
             </div>
           </Dialog.Content>
         </div>
@@ -506,7 +509,8 @@ export default function Files() {
           <ul className="scroll-thin max-h-40 overflow-auto text-ink">{items.map((i) => <li key={i.p} className="truncate">• {base(i.p)}</li>)}</ul></div> });
       if (!ok) return;
       const r = await post("/trash", { items });
-      if (!r.j.ok) say(r.j.error || "删除失败");
+      const failed = (r.j.failed as { p: string; error: string }[] | undefined) ?? [];
+      if (!r.j.ok) say((r.j.error || "删除失败") + (failed.length ? `：${failed.map((f) => `${base(f.p)}（${f.error}）`).join("，")}` : ""));
       reloadRef.current();
     },
     send: (op, items, from) => {
@@ -566,9 +570,9 @@ export default function Files() {
             <span className="chip">jobs // {running}</span>
             <span className="min-w-0 flex-1">{desktop && wide ? "在两栏之间拖动 = 复制，按住 Shift 或 ⌘ 拖动 = 移动；从桌面拖文件进来 = 上传。覆盖前会先问。凭据文件（.ssh、.env、密钥等）始终隐藏，也不会被复制。" : "可以浏览、预览、下载和上传。复制、移动、改名和删除请用电脑。"}</span>
             {panes[wide ? active : 0].st.storage && (
-              <button type="button" className="chip" onClick={() => { const p = panes[wide ? active : 0].st; setSpace({ s: p.storage!, p: p.path }); }}>空间分析</button>
+              <button type="button" className="btn" onClick={() => { const p = panes[wide ? active : 0].st; setSpace({ s: p.storage!, p: p.path }); }}>空间分析</button>
             )}
-            <button type="button" className="chip" onClick={() => setShowLog(true)}>操作日志</button>
+            <button type="button" className="btn" onClick={() => setShowLog(true)}>操作日志</button>
           </div>
           {notice && <div className="text-red">{notice}</div>}
           {[...uploads.slice(0, 5).map((u) => (
@@ -589,7 +593,7 @@ export default function Files() {
                 <div className="h-1.5 overflow-hidden rounded bg-white/[0.06]"><div className={`h-full origin-left transition-transform ${j.state === "failed" ? "bg-red" : j.state === "done" ? "bg-green" : "bg-violet"}`} style={{ transform: `scaleX(${pct / 100})` }} /></div>
                 <span className="num flex items-center justify-end gap-1 text-faint">
                   {j.state === "running" && j.total ? `${Math.round(pct)}%` : STATE[j.state]}
-                  {(j.state === "running" || j.state === "queued") && <button type="button" title="取消" className="rounded px-1 hover:text-red" onClick={() => void post("/cancel", { id: j.id })}>×</button>}
+                  {(j.state === "running" || j.state === "queued") && <button type="button" title="取消" aria-label={`取消任务 ${base(j.spec.src.p)}`} className="rounded px-1 hover:text-red focus-visible:outline-2 focus-visible:outline-violet" onClick={() => void post("/cancel", { id: j.id })}>×</button>}
                 </span>
               </div>
             );

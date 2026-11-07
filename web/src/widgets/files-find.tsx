@@ -35,7 +35,7 @@ export function FileSearch({ labels, onOpen }: { labels: Record<string, string>;
       <div className="flex items-center gap-2">
         <span className="chip shrink-0">find</span>
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="在所有存储里按文件名搜索（每晚建索引，自己的改动即时更新）"
-          className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-faint" />
+          aria-label="按文件名搜索" className="min-w-0 flex-1 rounded bg-transparent text-[13px] text-ink outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-violet/60" />
         {busy && <span className="num text-[11px] text-faint">…</span>}
         {q && <button type="button" className="text-[11px] text-faint hover:text-ink" onClick={() => setQ("")}>清除</button>}
       </div>
@@ -103,7 +103,7 @@ export function SpacePanel({ storage, path, label, onGo }: { storage: string; pa
           ))}
         </div>
       </div>
-      {path && <button type="button" className="chip self-start" onClick={() => onGo(path.split("/").slice(0, -1).join("/"))}>↩ 上一级</button>}
+      {path && <button type="button" className="btn self-start" onClick={() => onGo(path.split("/").slice(0, -1).join("/"))}>↩ 上一级</button>}
     </div>
   );
 }
