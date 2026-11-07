@@ -8,8 +8,10 @@ import filehub_index as X
 
 
 def blocked(rel, is_dir=False):
+    """Like filehub.blocked(): every component but the last is a folder; the last one is if is_dir."""
     parts = rel.lower().split("/")
-    return any(p in (".ssh", ".env") for p in parts) or (is_dir and parts[-1] == "secrets.md")
+    folders = parts if is_dir else parts[:-1]
+    return any(p in (".ssh", ".env") for p in parts) or "secrets.md" in folders
 
 
 class Index(unittest.TestCase):
@@ -114,7 +116,7 @@ class Index(unittest.TestCase):
         os.makedirs(os.path.join(self.root, "docs", "secrets.md"))
         with open(os.path.join(self.root, "docs", "secrets.md", "inner.txt"), "w") as f:
             f.write("x")
-        self.ix.build("nas", X.walk_local(self.root), blocked)
+        self.ix.build("nas", X.walk_local(self.root, prune=lambda r: blocked(r, True)), blocked)
         self.assertEqual(self.paths("secrets"), [])  # the folder row itself is dropped, not only its contents
         self.assertEqual(self.paths("inner"), [])
 
