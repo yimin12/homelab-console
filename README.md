@@ -94,12 +94,15 @@ Enable the local gate once per clone: `git config core.hooksPath .githooks`. Pus
 runs `scripts/ci.sh` (tests, typecheck, build, Docker image) and `scripts/review.sh` (Claude reviews
 the change with your local login) and stops the push if either fails.
 
-The review runs only there, with your own Claude login; no Claude token is stored on GitHub.
-GitHub Actions then runs: test →
-image `ghcr.io/yimin12/homelab-dashboard:sha-<commit>` (private) → Trivy scan (fixable HIGH/CRITICAL
-block) → deploy, which sets `newTag` in `deploy/kustomization.yaml` and commits. Argo CD (app
-`dashboard`, homelab repo `82-argocd-apps-values.yaml`) syncs `deploy/` within a minute or so.
-Only commits that pass every job reach the cluster. Roll back by reverting the `Deploy sha-…` commit.
+The review runs only there, with your own Claude login; no Claude token is stored anywhere else.
+The primary repository is `https://git.dev.example.com/yimin12/homelab-dashboard` (Forgejo in the
+homelab); GitHub is a push mirror of `main` with Actions off, so never merge on GitHub.
+Forgejo Actions (`.forgejo/workflows/ci.yml`) then runs: test →
+image `git.dev.example.com/yimin12/homelab-dashboard:sha-<commit>` → Trivy scan (fixable HIGH/CRITICAL
+block) → deploy, which sets `newName`/`newTag` in `deploy/kustomization.yaml` and commits. Forgejo's
+push webhook makes Argo CD (app `dashboard`, homelab repo `82-argocd-apps-values.yaml`) sync `deploy/`
+right away. Only commits that pass every job reach the cluster. Roll back by reverting the
+`Deploy sha-…` commit.
 
 ## Add an app
 

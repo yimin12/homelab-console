@@ -1,0 +1,93 @@
+# Forgejo Actions on git.dev.example.com (runner "k8s-amd64", homelab-k3s develop.md 27):
+# test → image → scan → deploy (bump deploy/kustomization.yaml; Argo CD gets Forgejo's webhook).
+# The Claude review runs only locally, in the pre-push hook, with the developer's own Claude login.
+# Only commits that pass every job get deployed. Same gates as the old .github/workflows/ci.yml.
+name: ci
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["deploy/**"]
+  pull_request:
+
+env:
+  IMAGE: git.dev.example.com/yimin12/homelab-dashboard
+
+jobs:
+  test:
+    runs-on: k8s-amd64
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Python 3.13 from uv (the runner image only has Debian's 3.11); pnpm from corepack.
+      - uses: https://github.com/astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: Toolchain
+        run: |
+          uv venv -q -p 3.13 "$RUNNER_TEMP/py"
+          echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/bin"
+          corepack enable --install-directory "$RUNNER_TEMP/bin" pnpm
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: python3 --version && pnpm --version && CI_DOCKER=0 scripts/ci.sh
+
+  # Rootless BuildKit next to the runner (BUILDKIT_HOST). amd64 only, like the Deployment's nodeSelector.
+  image:
+    needs: test
+    if: github.event_name == 'push'
+    runs-on: k8s-amd64
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: build
+        env:
+          TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          SHA: ${{ github.sha }}
+        run: |
+          export DOCKER_CONFIG="$RUNNER_TEMP/docker-$SHA"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          mkdir -p "$DOCKER_CONFIG"
+          printf '{"auths":{"git.dev.example.com":{"auth":"%s"}}}' "$(printf 'yimin12:%s' "$TOKEN" | base64 -w0)" > "$DOCKER_CONFIG/config.json"
+          buildctl build --frontend dockerfile.v0 --local context=. --local dockerfile=. \
+            --opt platform=linux/amd64 \
+            --opt attest:sbom= --opt attest:provenance=mode=max \
+            --opt label:org.opencontainers.image.source=https://git.dev.example.com/yimin12/homelab-dashboard \
+            --opt label:org.opencontainers.image.revision=$SHA \
+            --output "type=image,\"name=$IMAGE:sha-$SHA,$IMAGE:main\",push=true" \
+            --metadata-file meta.json
+          digest=$(node -p 'require("./meta.json")["containerimage.digest"]')
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "pushed $IMAGE@$digest"
+
+  scan:
+    needs: image
+    runs-on: k8s-amd64
+    steps:
+      - name: Trivy (fixable HIGH/CRITICAL block the deploy)
+        env:
+          TRIVY_USERNAME: yimin12
+          TRIVY_PASSWORD: ${{ secrets.REGISTRY_TOKEN }}
+          REF: ${{ env.IMAGE }}@${{ needs.image.outputs.digest }}
+        run: trivy image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --no-progress --platform linux/amd64 "$REF"
+
+  # Pushes made with the automatic token do not start workflows, and deploy/** is ignored above.
+  deploy:
+    needs: scan
+    if: github.event_name == 'push'
+    runs-on: k8s-amd64
+    concurrency: deploy
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - name: Point deploy/ at the new image
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          f=deploy/kustomization.yaml
+          sed -i -E "s|^(    newName: ).*|\1${IMAGE}|; s/^(    newTag: ).*/\1sha-${SHA}/" "$f"
+          grep -q "^    newName: " "$f" || sed -i -E "s|^(  - name: ghcr.io/yimin12/homelab-dashboard)$|\1\n    newName: ${IMAGE}|" "$f"
+          grep -q "newName: ${IMAGE}$" "$f" && grep -q "newTag: sha-${SHA}$" "$f"
+          if git diff --quiet; then echo "already deployed"; exit 0; fi
+          git config user.name "forgejo-actions[bot]"
+          git config user.email "actions@git.dev.example.com"
+          git commit -am "Deploy sha-${SHA::7}"
+          git push origin HEAD:main

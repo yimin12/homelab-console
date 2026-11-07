@@ -14,7 +14,9 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
-      imagePullSecrets: [{name: ghcr-pull}]
+      # forgejo-registry: read-only pull credential for git.dev.example.com (homelab-k3s
+      # scripts/provision_forgejo_ci.py); ghcr-pull stays for rollbacks to old GHCR tags.
+      imagePullSecrets: [{name: forgejo-registry}, {name: ghcr-pull}]
       securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
       nodeSelector: {kubernetes.io/arch: amd64}
       # Stateless: may fall back to ubuntu-5090, the ephemeral node that can be switched off any time
