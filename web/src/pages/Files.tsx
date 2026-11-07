@@ -66,24 +66,30 @@ const empty: PaneState = { storage: null, path: "", entries: null, error: null, 
 function usePane(initial: string | null) {
   const [st, setSt] = useState<PaneState>({ ...empty, storage: initial });
   const [sel, setSel] = useState<Set<string>>(new Set());
-  const at = useRef({ storage: "", path: "" }); // what the pane shows now (a retry for another folder is dropped)
+  // Every load bumps the generation: a retry scheduled by an older load (another folder, or a chain that
+  // was restarted by navigating) is dropped, so there is one retry chain at most, cleared on unmount.
+  const gen = useRef(0);
+  const timer = useRef(0);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
   const load = useCallback((storage: string, path: string, hidden: boolean, keepSel = false, attempt = 0) => {
-    at.current = { storage, path };
+    const mine = ++gen.current;
+    window.clearTimeout(timer.current);
     setSt((x) => ({ ...x, storage, path, hidden, entries: keepSel && x.storage === storage && x.path === path ? x.entries : null,
       error: attempt ? RESTARTING : null }));
     if (!keepSel) setSel(new Set());
     // While filehub restarts (every deploy, 30–60 s) the folder is asked for again with backoff, as long as
     // the pane still shows it; then the listing simply appears where the user was.
-    const retry = () => window.setTimeout(() => {
-      if (at.current.storage === storage && at.current.path === path) load(storage, path, hidden, true, attempt + 1);
-    }, backoff(attempt));
+    const retry = () => {
+      timer.current = window.setTimeout(() => { if (gen.current === mine) load(storage, path, hidden, true, attempt + 1); }, backoff(attempt));
+    };
     fetch(api("/list", { s: storage, p: path, ...(hidden ? { hidden: "1" } : {}) }))
-      .then((r) => { if (r.status === 502 || r.status === 503) throw new Error("restarting"); return r.json(); })
+      .then((r) => { if (r.status === 502 || r.status === 503) throw new Error("restarting"); return r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` })); })
       .then((j) => {
+        if (gen.current !== mine) return;
         setSt((x) => (x.storage === storage && x.path === path ? { ...x, entries: j.ok ? j.entries : null, error: j.ok ? null : j.error || "读取失败" } : x));
         if (j.ok) setSel((cur) => new Set([...cur].filter((n) => j.entries.some((e: FileEntry) => e.name === n))));
       })
-      .catch(() => { setSt((x) => (x.storage === storage && x.path === path ? { ...x, error: RESTARTING } : x)); retry(); });
+      .catch(() => { if (gen.current !== mine) return; setSt((x) => (x.storage === storage && x.path === path ? { ...x, error: RESTARTING } : x)); retry(); });
   }, []);
   useEffect(() => { if (initial) load(initial, "", false); }, [initial, load]);
   const toggle = (name: string) => setSel((cur) => { const n = new Set(cur); if (n.has(name)) n.delete(name); else n.add(name); return n; });
@@ -409,7 +415,7 @@ export default function Files() {
   useEffect(() => {
     let alive = true, attempt = 0, timer = 0;
     const load = () => fetch("/api/files/storages")
-      .then((r) => { if (r.status === 502 || r.status === 503) throw new Error("restarting"); return r.json(); })
+      .then((r) => { if (r.status === 502 || r.status === 503) throw new Error("restarting"); return r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` })); })
       .then((j) => {
         if (!alive) return;
         if (j.ok) {
@@ -417,8 +423,8 @@ export default function Files() {
           setErr(null);
           if (attempt) reloadRef.current(); // back after a restart: refresh the open folders
           attempt = 0;
-          timer = window.setTimeout(load, 60000);
         } else setErr(j.error || "读取失败");
+        timer = window.setTimeout(load, 60000); // keep polling either way
       })
       .catch(() => {
         if (!alive) return;

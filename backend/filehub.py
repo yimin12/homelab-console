@@ -770,6 +770,10 @@ def rc_job(job, phase, method, args):
             if job["id"] in CANCEL:
                 try:
                     rc("job/stop", {"jobid": jid})
+                    for _ in range(60):  # wait until rclone has really stopped writing (up to 30 s)
+                        if rc("job/status", {"jobid": jid}).get("finished"):
+                            break
+                        time.sleep(0.5)
                 except IOError:
                     pass
                 raise Cancelled
@@ -870,6 +874,7 @@ def run_transfer(job):
     # if one differs, and a move keeps its source).
     sftp = "sftp" in (s1["type"], s2["type"])
     if job["op"] == "move" and s1["id"] == s2["id"] and not existing:
+        job["created_target"] = False  # a rename: the target is the only copy
         job["phase"] = "rename"
         save_job(job)
         same_storage_rename(s1, src, dst, is_dir)
