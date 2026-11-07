@@ -13,6 +13,7 @@ import { spring } from "../lib/motion";
 import type { FileAudit, FileEntry, FileJob, FileRef, FileStorage } from "../lib/types";
 import { bytes } from "../widgets/infra/kit";
 import { FileSearch, SpacePanel } from "../widgets/files-find";
+import { isObsidianNote, ObsidianToast, openInObsidian } from "../widgets/obsidian-open";
 
 const api = (path: string, q: Record<string, string>) => `/api/files${path}?${new URLSearchParams(q)}`;
 const fileUrl = (s: string, p: string, dl = false) => api("/file", { s, p, ...(dl ? { dl: "1" } : {}) });
@@ -561,7 +562,7 @@ export default function Files() {
             <div key={i} className={i === 1 ? "hidden xl:block" : ""}>
               <Pane pane={p} index={i} side={i === 0 ? "左栏" : "右栏"} storages={storages ?? []} active={wide && active === i} desktop={desktop}
                 other={wide ? storages?.find((s) => s.id === panes[1 - i].st.storage) ?? null : null}
-                onFocus={() => setActive(i)} onPreview={(s, path) => setPreview({ s, p: path })} act={act} />
+                onFocus={() => setActive(i)} onPreview={(s, path) => (isObsidianNote(s, path) ? openInObsidian(path) : setPreview({ s, p: path }))} act={act} />
             </div>
           ))}
         </div>
@@ -601,6 +602,7 @@ export default function Files() {
         </div>
       </div>
       <Preview target={preview} onClose={() => setPreview(null)} />
+      <ObsidianToast />
       <AuditLog open={showLog} onClose={() => setShowLog(false)} label={label} />
       <SpaceSheet target={space} onClose={() => setSpace(null)} label={label} onGo={(p) => setSpace((x) => (x ? { ...x, p } : x))} />
       {askNode}

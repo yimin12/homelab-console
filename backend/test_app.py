@@ -362,6 +362,43 @@ class FilesProxy(Base):
         self.assertEqual((code, json.loads(out)["conflicts"]), (409, ["a"]))  # filehub's answer, as is
         self.assertEqual((self.seen["path"], self.seen["user"], self.seen["body"]), ("/transfer", "alice", body))
 
+    def test_obsidian_open(self):
+        ok = {"X-Requested-With": "dashboard", "Content-Type": "application/json"}
+        seen = {}
+
+        class O(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                seen["body"] = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                out = b'{"ok": true, "file": "x"}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), O)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        saved, app.OBSIDIAN_OPEN_URL = app.OBSIDIAN_OPEN_URL, f"http://127.0.0.1:{srv.server_address[1]}/open"
+        try:
+            call = lambda body, h=ok, groups="homelab-admins": self.req("POST", "/api/obsidian/open", json.dumps(body).encode(), h, groups)
+            self.assertEqual(call({"p": "AI/a.md"}, groups="users")[0], 403)          # not an admin
+            self.assertEqual(call({"p": "AI/a.md"}, h={"Content-Type": "application/json"})[0], 403)  # no CSRF header
+            self.assertEqual(call({"p": ""})[0], 400)
+            self.assertEqual(call({"p": 5})[0], 400)
+            self.assertEqual(call({"p": ".ssh/id_rsa"})[0], 403)                      # filehub's credential rule
+            self.assertEqual(call({"p": "notes/.env"})[0], 403)
+            self.assertNotIn("body", seen)                                             # none of these reached Obsidian
+            code, out = call({"p": "/Demo/Example.md"})
+            self.assertEqual((code, json.loads(out)["ok"]), (200, True))
+            self.assertEqual(seen["body"], {"file": "Demo/Example.md"})
+            srv.shutdown()
+            srv.server_close()
+            self.assertEqual(call({"p": "AI/a.md"})[0], 502)                         # Obsidian unreachable
+        finally:
+            app.OBSIDIAN_OPEN_URL = saved
+
     def test_upload(self):
         data = os.urandom(700_000)
         # Refused before the body is read (small bodies: a large unread one resets the connection).

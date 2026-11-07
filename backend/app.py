@@ -35,10 +35,12 @@ import infra
 import integrations
 import resources
 import sources
+import filehub  # blocked(): the credential-path rule, shared with the file service
 
 FILEHUB = os.environ.get("FILEHUB_URL", "http://filehub.dashboard.svc:8090")
 FILES_GROUP = os.environ.get("FILES_GROUP", "homelab-admins")
 ADMIN_TOPICS = {"cards"}  # personal data: streamed only to FILES_GROUP members
+OBSIDIAN_OPEN_URL = os.environ.get("OBSIDIAN_OPEN_URL", "http://obsidian.obsidian.svc:8765/open")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.environ.get("STATIC_DIR", os.path.join(HERE, "..", "web", "dist"))
@@ -467,6 +469,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(411, b'{"error":"length required"}')
         return self.files_call("PUT", "/upload", query, user, self.rfile, int(lengths[0]))
 
+    def obsidian_open(self, body):
+        """The 文件 page opens a note of the Obsidian vault (storage nas-obsidian) in the web Obsidian:
+        obsidian-open in the obsidian pod makes the running app switch to it (homelab develop.md
+        19.8). Same admin check as file writes; credential paths are refused with filehub's own
+        rule before anything is sent."""
+        try:
+            p = json.loads(body).get("p")
+        except Exception:
+            p = None
+        if not isinstance(p, str) or not p.strip("/") or len(p) > 1024:
+            return self.send(400, b'{"ok":false,"error":"bad path"}')
+        p = p.strip("/")
+        if filehub.blocked(p):
+            return self.send(403, '{"ok":false,"error":"这个路径受保护（凭据文件）"}'.encode())
+        req = urllib.request.Request(OBSIDIAN_OPEN_URL, data=json.dumps({"file": p}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return self.send(r.status, r.read())
+        except urllib.error.HTTPError as e:
+            return self.send(e.code, e.read()[:2000])
+        except Exception:
+            return self.send(502, '{"ok":false,"error":"连不上 Obsidian"}'.encode())
+
     def do_POST(self):
         if not self.body_guard("POST"):
             return
@@ -496,6 +522,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if out.get("ok"):
                 HUB.poke("cards")
             return self.send(code, json.dumps(out, ensure_ascii=False).encode())
+        if path == "/api/obsidian/open":
+            if not self.files_admin():
+                return
+            return self.obsidian_open(body)
         if path.startswith("/api/files/") and path[len("/api/files"):] in self.FILES_WRITES:
             if not self.files_admin():
                 return
