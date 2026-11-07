@@ -50,6 +50,41 @@ class Base(unittest.TestCase):
 
 
 class AuthAndStatic(Base):
+    def pipeline(self, raw):
+        """Send raw bytes on one connection and return everything the server answers."""
+        with socket.create_connection(("127.0.0.1", self.port), timeout=3) as c:
+            c.sendall(raw)
+            out = b""
+            try:
+                while chunk := c.recv(65536):
+                    out += chunk
+            except socket.timeout:
+                pass
+        return out
+
+    def test_unread_body_is_never_parsed_as_a_second_request(self):
+        smuggled = b"GET /api/whoami HTTP/1.1\r\nHost: x\r\nX-Authentik-Username: forged\r\n\r\n"
+        for first in (
+            # rejected POST (no X-Requested-With): body never read
+            b"POST /api/agents/messages HTTP/1.1\r\nHost: x\r\nX-Authentik-Username: alice\r\n"
+            b"Content-Type: text/plain\r\nContent-Length: %d\r\n\r\n" % len(smuggled),
+            # GET with a body: never read
+            b"GET /healthz HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % len(smuggled),
+        ):
+            out = self.pipeline(first + smuggled)
+            self.assertEqual(out.count(b"HTTP/1.1 "), 1, out[:300])
+            self.assertNotIn(b"forged", out)
+
+    def test_chunked_bodies_are_refused(self):
+        out = self.pipeline(b"GET /healthz HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+                            b"GET /api/whoami HTTP/1.1\r\nHost: x\r\nX-Authentik-Username: forged\r\n\r\n")
+        self.assertTrue(out.startswith(b"HTTP/1.1 400"), out[:100])
+        self.assertNotIn(b"forged", out)
+
+    def test_bodyless_get_keeps_the_connection_alive(self):
+        req = b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n"
+        self.assertEqual(self.pipeline(req + req).count(b"HTTP/1.1 200"), 2)
+
     def test_health_needs_no_auth(self):
         self.assertEqual(self.get("/healthz", user=None)[0], 200)
 

@@ -259,7 +259,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return {"username": name, "name": self.headers.get("X-Authentik-Name") or name}
         return {"username": "dev", "name": "Dev"} if DEV_NO_AUTH else None
 
+    def body_guard(self, method):
+        """Close the connection whenever a request body might be left unread.
+
+        The handler keeps connections alive (HTTP/1.1), and do_GET and the early returns in do_POST
+        never read the body. Unread body bytes would then be parsed as the next request on the same
+        connection, with headers of the sender's choosing (such as X-Authentik-Username), behind
+        Authentik's back. So: no chunked bodies at all, GET with a body closes, and POST always
+        closes (it is rare: dispatching an agent task)."""
+        if self.headers.get("Transfer-Encoding"):
+            self.close_connection = True
+            self.send(400, b'{"error":"transfer-encoding not supported"}')
+            return False
+        if method == "POST" or (self.headers.get("Content-Length") or "0").strip() != "0":
+            self.close_connection = True
+        return True
+
     def do_GET(self):
+        if not self.body_guard("GET"):
+            return
         path, _, query = self.path.partition("?")
         if path == "/healthz":
             return self.send(200, b"ok", "text/plain")
@@ -285,6 +303,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self.static(path)
 
     def do_POST(self):
+        if not self.body_guard("POST"):
+            return
         path = self.path.partition("?")[0]
         user = self.user()
         if user is None:
