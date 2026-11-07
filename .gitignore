@@ -7,3 +7,8 @@ __pycache__/
 # Local tool output
 logs/
 *.tsbuildinfo
+
+# Local environment files (never commit credentials)
+.env
+.env.*
+!.env.example
