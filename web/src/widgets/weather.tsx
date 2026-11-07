@@ -79,13 +79,14 @@ export function GreetingCard({ me, user }: { me: MeTopic; user: string }) {
           <Digits text={p.s} className="text-[22px] text-faint" />
         </div>
         <div className="mt-2 text-[15px] text-ink">{date}</div>
-        <div className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-line bg-white/[0.03] px-2.5 py-1 text-[12px] text-muted">
-          <IconPin size={13} className="text-violet" />
-          {me.home.name}
-          <span className="num text-faint">
+        {/* One line at any card width: the time zone gives way (ellipsis) before anything wraps. */}
+        <div className="mt-2 inline-flex max-w-full items-center gap-1.5 rounded-full border border-line bg-white/[0.03] px-2.5 py-1 text-[12px] whitespace-nowrap text-muted">
+          <IconPin size={13} className="shrink-0 text-violet" />
+          <span className="shrink-0">{me.home.name}</span>
+          <span className="num shrink-0 text-faint">
             {Math.abs(me.home.lat).toFixed(2)}°{ns} {Math.abs(me.home.lon).toFixed(2)}°{ew}
           </span>
-          <span className="text-faint">· {tz}</span>
+          <span className="min-w-0 truncate text-faint">· {tz}</span>
         </div>
       </div>
       <div className="grid grid-cols-3 gap-2">

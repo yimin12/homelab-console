@@ -7,7 +7,7 @@
 // Smoothness: hover, press and the card's pop are CSS transitions on transform/opacity, so they run
 // on the compositor. The card waits for the pointer to rest 120 ms, so sweeping across the grid
 // does not mount and unmount a dozen cards (that sweep used to stall a frame for ~250 ms).
-import { useEffect, useRef, useState, type FocusEvent, type MouseEvent, type ReactNode } from "react";
+import { type CSSProperties, useEffect, useRef, useState, type FocusEvent, type MouseEvent, type ReactNode } from "react";
 import { motion } from "motion/react";
 import { Num } from "../components/Num";
 import { spring } from "../lib/motion";
@@ -106,7 +106,7 @@ function Peek({ app, info, color, align }: { app: App; info?: AppInfo; color: st
 // Square tile, as on the old board, with the app's key numbers inside: a header line (small
 // icon, name, status dot), the main number in the middle (or the big icon for apps without an
 // integration) and two smaller numbers at the bottom. Hovering opens the full card (Peek).
-function Tile({ app, color, info }: { app: App; color: string; info?: AppInfo }) {
+function Tile({ app, color, info, fill = false }: { app: App; color: string; info?: AppInfo; fill?: boolean }) {
   const [peek, setPeek] = useState(false);
   const [align, setAlign] = useState<"left" | "center" | "right">("center");
   const timer = useRef(0);
@@ -141,7 +141,7 @@ function Tile({ app, color, info }: { app: App; color: string; info?: AppInfo })
   const value = (x: (typeof m)[number]) =>
     typeof x.value === "number" ? <Num value={x.value} format={(v) => compact(v, Number.isInteger(x.value))} /> : <span className="num">{x.value}</span>;
   return (
-    <div className={`relative ${peek ? "z-30" : ""}`}
+    <div className={`relative ${fill ? "h-full" : ""} ${peek ? "z-30" : ""}`}
       onPointerEnter={(e) => e.pointerType === "mouse" && show(e.currentTarget, 120)} onPointerLeave={hide}>
       <a
         href={app.href} target={app.href.startsWith("/") ? undefined : "_blank"} rel="noopener"
@@ -150,7 +150,7 @@ function Tile({ app, color, info }: { app: App; color: string; info?: AppInfo })
         onBlur={hide}
         onKeyDown={(e) => e.key === "Escape" && hide()}
         aria-describedby={peek ? `peek-${app.id}` : undefined}
-        className="card lift tile flex aspect-square min-w-0 flex-col gap-1 overflow-hidden p-2.5"
+        className={`card lift tile flex min-w-0 flex-col gap-1 overflow-hidden p-2.5 ${fill ? "h-full min-h-[104px]" : "aspect-square"}`}
       >
         <div className="flex min-w-0 items-center gap-1.5">
           <img src={app.icon} alt="" loading="lazy" className="tile-icon h-[18px] w-[18px] shrink-0 object-contain" />
@@ -171,7 +171,7 @@ function Tile({ app, color, info }: { app: App; color: string; info?: AppInfo })
         ) : (
           <>
             <div className="flex flex-1 items-center justify-center">
-              <img src={app.icon} alt="" loading="lazy" className="tile-icon h-[44%] w-[44%] object-contain"
+              <img src={app.icon} alt="" loading="lazy" className={`tile-icon object-contain ${fill ? "h-12 w-12" : "h-[44%] w-[44%]"}`}
                 style={{ filter: `drop-shadow(0 6px 14px ${color})` }} />
             </div>
             <div className="truncate text-center text-[10px] text-faint">{app.title}</div>
@@ -184,14 +184,43 @@ function Tile({ app, color, info }: { app: App; color: string; info?: AppInfo })
 }
 
 // A framed group with its `// label` chip on the border, like the old board's sections.
-function Frame({ label, aside, children, className = "" }: { label: string; aside?: string; children: ReactNode; className?: string }) {
+function Frame({ label, aside, children, className = "", style }: { label: string; aside?: string; children: ReactNode; className?: string; style?: CSSProperties }) {
   return (
-    <section className={`card relative mt-2 min-w-0 p-4 pt-6 ${className}`}>
+    <section className={`card relative mt-2 min-w-0 p-4 pt-6 ${className}`} style={style}>
       <span className="chip">{label}</span>
       {aside && <span className="num absolute top-2 right-4 text-[11px] text-faint">{aside}</span>}
       {children}
     </section>
   );
+}
+
+// Columns for n square tiles in a box `width` wide: any count whose tiles stay between 118 and 168 px,
+// preferring one that leaves the last row full (32 tiles -> 8 per row), then the most columns.
+function useColumns(n: number) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [cols, setCols] = useState(0);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const pick = () => {
+      const w = el.clientWidth, gap = 12;
+      const fits = (c: number) => (w - gap * (c - 1)) / c;
+      let best = Math.max(1, Math.floor((w + gap) / (118 + gap))), bestHole = Infinity;
+      for (let c = best; c >= 1 && fits(c) <= 168; c--) {
+        const hole = (c - (n % c)) % c;
+        if (hole < bestHole) { best = c; bestHole = hole; }
+        if (hole === 0) break;
+      }
+      setCols(best);
+    };
+    pick();
+    const ro = new ResizeObserver(pick);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [n]);
+  // Cells left empty in the last row (the last tile is widened over them).
+  const hole = cols ? (cols - (n % cols)) % cols : 0;
+  return { ref, hole, style: { gridTemplateColumns: cols ? `repeat(${cols}, minmax(0, 1fr))` : "repeat(auto-fill, minmax(118px, 1fr))" } };
 }
 
 export function Portal({ data }: { data: AppsTopic }) {
@@ -200,22 +229,33 @@ export function Portal({ data }: { data: AppsTopic }) {
   const internal = data.apps.filter((a) => !SIDE.includes(a.group));
   const up = internal.filter((a) => a.status?.up).length, checked = internal.filter((a) => a.status).length;
   const side = data.groups.filter((g) => SIDE.includes(g.id));
+  const grid = useColumns(internal.length);
 
   return (
     <>
-      <Frame label="// 内网服务（外部访问需 VPN）" aside={`${up}/${checked} 在线`} className="lg:col-span-9">
-        <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(118px, 1fr))" }}>
-          {internal.map((a) => <Tile key={a.id} app={a} color={colors[a.group]} info={info[a.id]} />)}
+      <Frame label="// 内网服务（外部访问需 VPN）" aside={`${up}/${checked} 在线`} className="lg:col-span-10">
+        <div ref={grid.ref} className="grid gap-3" style={grid.style}>
+          {internal.map((a, i) => {
+            const last = i === internal.length - 1 && grid.hole > 0;
+            const tile = <Tile key={a.id} app={a} color={colors[a.group]} info={info[a.id]} fill={last} />;
+            return last ? <div key={a.id} style={{ gridColumn: `span ${grid.hole + 1}` }}>{tile}</div> : tile;
+          })}
         </div>
       </Frame>
-      <div className="flex min-w-0 flex-col gap-4 lg:col-span-3">
-        {side.map((g) => (
-          <Frame key={g.id} label={`// ${g.id === "public" ? "公网服务" : g.name}`}>
-            <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(104px, 1fr))" }}>
-              {data.apps.filter((a) => a.group === g.id).map((a) => <Tile key={a.id} app={a} color={colors[a.group]} info={info[a.id]} />)}
-            </div>
-          </Frame>
-        ))}
+      {/* The side column is as tall as the internal frame (grid stretch) and one tile wide on desktop.
+          Each small group takes a share of that height by its number of tiles, and its tiles stretch to
+          fill the frame: no empty tracks and no space left under the last group. */}
+      <div className="flex min-w-0 flex-col gap-4 lg:col-span-2">
+        {side.map((g) => {
+          const list = data.apps.filter((a) => a.group === g.id);
+          return (
+            <Frame key={g.id} label={`// ${g.id === "public" ? "公网服务" : g.name}`} className="flex flex-col" style={{ flexGrow: Math.max(list.length, 1) }}>
+              <div className={`grid flex-1 gap-3 ${list.length > 1 ? "grid-cols-2 lg:grid-cols-1" : "grid-cols-1"}`} style={{ gridAutoRows: "minmax(104px, 1fr)" }}>
+                {list.map((a) => <Tile key={a.id} app={a} color={colors[a.group]} info={info[a.id]} fill />)}
+              </div>
+            </Frame>
+          );
+        })}
       </div>
     </>
   );

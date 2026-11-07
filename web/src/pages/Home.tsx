@@ -33,14 +33,14 @@ export default function Home() {
     <div className="rise grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-12">
       {/* The hero row: three cards side by side on desktop; on phones one row that you swipe through,
           snapping card by card (native scroll, so it follows the finger at full frame rate). */}
-      {/* Three across only from 1400 px, where each card gets ~370 px; below that the cards keep a
-          readable width (≤ 400 px) and the row scrolls sideways instead of squeezing them. */}
-      <div className="snap-row -mx-4 flex scroll-px-4 gap-3 overflow-x-auto px-4 pb-1 sm:-mx-6 sm:scroll-px-6 sm:px-6 md:-mx-8 md:scroll-px-8 md:px-8 lg:col-span-12 min-[1400px]:contents">
+      {/* From sm up the three cards share the row (no gaps between or after them); each keeps at least
+          300 px, so when three do not fit the row scrolls sideways instead of squeezing them. */}
+      <div className="snap-row -mx-4 flex scroll-px-4 gap-3 overflow-x-auto px-4 pb-1 sm:-mx-6 sm:scroll-px-6 sm:px-6 md:-mx-8 md:scroll-px-8 md:px-8 lg:col-span-12 lg:gap-4">
         {(me?.ok && me.home
           ? [<GreetingCard key="g" me={me} user={user} />, <WeatherCard key="w" me={me} />, <GlobeCard key="o" me={me} />]
           : HERO.map((l) => <Skeleton key={l} label={l} className="h-full" topic={me} />)
         ).map((card, i) => (
-          <div key={i} className="page-in flex w-[86%] shrink-0 flex-col sm:w-[400px] min-[1400px]:col-span-4 min-[1400px]:w-auto [&>*]:flex-1"
+          <div key={i} className="page-in flex w-[86%] shrink-0 flex-col sm:w-auto sm:min-w-[300px] sm:flex-1 sm:basis-0 [&>*]:flex-1"
             style={{ animationDelay: `${i * 25}ms` }}>
             <Boundary label={HERO[i]} className="card mt-2">{card}</Boundary>
           </div>
