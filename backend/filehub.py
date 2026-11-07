@@ -1,36 +1,61 @@
-"""filehub: the 文件 page's file service (homelab develop.md 23.1). Phase 2: browse, preview, download.
+"""filehub: the 文件 page's file service (homelab develop.md 23.1). Phase 3: browse, preview, download,
+and copy, move, rename, mkdir, upload and delete-to-trash.
 
 Storages come from FILEHUB_STORAGES (JSON, a ConfigMap): TrueNAS datasets mounted into the pod over
 NFS ("local") and the machines' home and data directories over SFTP ("sftp", through `rclone rcd`
-running next to this process on 127.0.0.1). The SFTP key is restricted on every host to
-`sftp-server -R`, so nothing can be written there in this phase; local mounts are read-only too.
+running next to this process on 127.0.0.1). A storage is writable only when its config says
+"readonly": false; app volumes ("kind": "app": Immich, Paperless) are read-only whatever the config
+says, and their NFS mounts are read-only too. Storages with "via": "tailscale" (the MacBook) are only
+offered when FILEHUB_TS_SOCKS names the Tailscale sidecar's SOCKS5 proxy.
 
-Every request is checked here before anything is read:
+Every request is checked here before anything is read or written:
   - the storage id must be configured, and the path is normalised inside the storage root (no "..");
   - credential paths are blocked anywhere in the tree (BLOCKED_DIRS / BLOCKED_FILES): they are not
-    listed and cannot be read, even if asked for by name. The SFTP key can technically read the whole
-    home, so this check is the boundary for those paths;
+    listed and cannot be read, written, renamed or created, even if asked for by name. Copies of a
+    directory exclude them (rclone filter, any depth), so they never leave their machine. The SFTP key
+    can technically reach the whole home, so this check is the boundary for those paths;
   - no path may pass through a symlink at any depth (check_no_links: lstat per component locally; over
     SFTP each component must be a real entry of its parent's listing, which rclone builds without links);
   - Windows tricks (trailing dots/spaces, ADS ":", 8.3 "~1" names) are refused;
-  - dotfiles are hidden unless ?hidden=1.
+  - dotfiles are hidden unless ?hidden=1. The per-storage trash is `.trash` (hidden).
 Only the dashboard backend may call this service (NetworkPolicy and Istio AuthorizationPolicy); it has
-already checked the Authentik login and passes the user in X-Filehub-User for the log.
+already checked the Authentik login and admin group, and passes the user in X-Filehub-User.
 
-  GET /storages                       configured storages, online state and free space where known
-  GET /list?s=<id>&p=<path>[&hidden=1] one directory
-  GET /file?s=<id>&p=<path>[&dl=1]     file content (Range supported), as a download with dl=1
+Writes:
+  - copy/move run as queued jobs (two at a time) through rclone: checksummed (hashes where both sides
+    have them, otherwise a byte-for-byte compare after the copy), and resumable (a job interrupted by a
+    restart is queued again and rclone skips what is already there). A move copies, verifies, and only
+    then removes the source. Within one storage, move is a plain rename.
+  - nothing is overwritten unless the request says overwrite (the UI asks first); what an overwrite
+    replaces goes to the trash.
+  - delete moves into <storage>/.trash/<UTC yyyymmdd-hhmmss>-<hex>/<original path>; batches older than
+    30 days are purged by a background thread. Only batches named like that are ever purged.
+  - every write, download and refused request goes to the audit log (SQLite on the state volume).
+
+  GET  /storages                        configured storages, online state, free space, writable
+  GET  /list?s=<id>&p=<path>[&hidden=1]  one directory
+  GET  /file?s=<id>&p=<path>[&dl=1]      file content (Range supported), as a download with dl=1
+  GET  /jobs                            recent jobs;  GET /events  the same as server-sent events
+  GET  /audit?[before=<id>]             audit log, newest first, 200 at a time
+  POST /mkdir    {s, p, name}            POST /rename {s, p, name}
+  POST /trash    {items: [{s, p}]}       POST /transfer {op: copy|move, items: [{s, p}], dst: {s, p}, overwrite}
+  POST /cancel   {id}
+  PUT  /upload?s=<id>&p=<dir>&name=<name>[&overwrite=1]   raw body, Content-Length required
 """
 import concurrent.futures
 import datetime
+import hashlib
 import http.server
 import json
 import mimetypes
 import os
 import posixpath
+import queue
 import re
+import secrets
 import shutil
 import socketserver
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -42,7 +67,15 @@ import urllib.request
 
 PORT = int(os.environ.get("PORT", "8090"))
 RCLONE = os.environ.get("RCLONE", "/usr/local/bin/rclone")
-RC = "http://127.0.0.1:5572"
+RC_PORT = int(os.environ.get("FILEHUB_RC_PORT", "5572"))
+RC = f"http://127.0.0.1:{RC_PORT}"
+RCLONE_CONF = os.environ.get("FILEHUB_RCLONE_CONF", "/tmp/rclone.conf")
+STATE_DB = os.environ.get("FILEHUB_STATE", "/state/filehub.db")
+TS_SOCKS = os.environ.get("FILEHUB_TS_SOCKS", "")  # host:port of the Tailscale sidecar's SOCKS5 proxy
+TRASH = ".trash"
+TRASH_DAYS = 30
+TRASH_BATCH = re.compile(r"^(\d{8}-\d{6})-[0-9a-f]{6}$")
+JOB_SLOTS = 2
 SSH_KEY = os.environ.get("FILEHUB_SSH_KEY", "/secret/ssh/id_ed25519")
 KNOWN_HOSTS = os.environ.get("FILEHUB_KNOWN_HOSTS", "/secret/ssh/known_hosts")
 CHUNK = 256 * 1024
@@ -64,13 +97,43 @@ BLOCKED_FILES = re.compile(
     r"terraform\.tfvars|.*\.ovpn|wg\d*\.conf|.*_history|\.(bash|zsh)rc|\.profile|\.zshenv|\.zprofile|\.bash_profile|\.bash_login|login data|cookies(\.sqlite)?|web data|key[34]\.db|logins\.json)$", re.I)
 
 
+class Blocked(PermissionError):
+    """A credential path (BLOCKED_DIRS / BLOCKED_FILES)."""
+
+
 def load_storages():
     with open(os.environ.get("FILEHUB_STORAGES", "/config/storages.json"), encoding="utf-8") as f:
         items = json.load(f)
-    return {s["id"]: s for s in items}
+    # The MacBook is reached through the Tailscale sidecar; without it, it is not offered at all.
+    return {s["id"]: s for s in items if s.get("via") != "tailscale" or TS_SOCKS}
 
 
 STORAGES = {}  # loaded in main(); tests set it directly
+
+
+# Writable homes make every auto-start or auto-executed location a way to run code on that machine. These
+# may be read (unless blocked above) but never written, created, renamed, moved, trashed or copied into, at
+# any depth; directory copies exclude them too. Components, matched case-insensitively.
+WRITE_BLOCKED_DIRS = [tuple(p.split("/")) for p in (
+    "library/launchagents", "library/launchdaemons", "library/startupitems", "library/loginitems",
+    ".config/systemd", ".config/autostart", ".config/environment.d", ".config/fish", ".config/git", ".config/nvim",
+    ".config/upstart", ".local/bin", ".vim", ".oh-my-zsh", ".bashrc.d", ".profile.d",
+    "appdata/roaming/microsoft/windows/start menu/programs/startup",
+    "documents/windowspowershell", "documents/powershell")]
+WRITE_BLOCKED_FILES = re.compile(
+    r"^(\.bash_logout|\.zlogin|\.zlogout|\.xprofile|\.xinitrc|\.xsession(rc)?|\.pam_environment|\.gitconfig|"
+    r"\.vimrc|\.gvimrc|\.exrc|\.tmux\.conf|\.inputrc|\.wgetrc|\.curlrc|\.zshenv|\.zlogin|\.mkshrc|\.kshrc|\.cshrc|\.tcshrc|"
+    r"\.condarc|\.pythonrc(\.py)?|\.irbrc|\.lesskey|\.mailcap|authorized_keys2?|environment|rc|crontab)$", re.I)
+
+
+def write_blocked(rel):
+    """True when writing at rel would touch an auto-start / auto-executed location (WRITE_BLOCKED_*)."""
+    parts = [p for p in rel.lower().split("/") if p]
+    for pat in WRITE_BLOCKED_DIRS:
+        n = len(pat)
+        if any(tuple(parts[i:i + n]) == pat for i in range(len(parts) - n + 1)):
+            return True
+    return bool(parts) and bool(WRITE_BLOCKED_FILES.match(parts[-1]))
 
 
 def blocked(rel):
@@ -98,7 +161,7 @@ def resolve(sid, path):
         if ":" in part or re.search(r"~\d", part) or part != part.rstrip(". ") or not part.strip(". "):
             raise ValueError("bad path")
     if blocked(rel):
-        raise PermissionError("blocked path")
+        raise Blocked("blocked path")
     return s, rel
 
 
@@ -179,15 +242,18 @@ def write_rclone_conf(path):
         lines += [f'[{s["id"]}]', "type = sftp", f'host = {s["host"]}', f'user = {s["user"]}', f"key_file = {SSH_KEY}",
                   f"known_hosts_file = {KNOWN_HOSTS}", "host_key_algorithms = ssh-ed25519",  # known_hosts pins ed25519 only
                   "shell_type = none", "disable_hashcheck = true",
-                  "skip_links = true", "idle_timeout = 2m", ""]
+                  "skip_links = true", "idle_timeout = 2m"]
+        if s.get("via") == "tailscale":
+            lines.append(f"socks_proxy = {TS_SOCKS}")
+        lines.append("")
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
 
 
 def start_rclone():
-    conf = "/tmp/rclone.conf"
+    conf = RCLONE_CONF
     write_rclone_conf(conf)
-    cmd = [RCLONE, "rcd", "--rc-addr", "127.0.0.1:5572", "--rc-no-auth", "--rc-serve", "--config", conf, "--skip-links",
+    cmd = [RCLONE, "rcd", "--rc-addr", f"127.0.0.1:{RC_PORT}", "--rc-no-auth", "--rc-serve", "--config", conf, "--skip-links",
            "--contimeout", "8s", "--timeout", "60s", "--log-level", "NOTICE", "--cache-dir", "/tmp/rclone-cache"]
     proc = subprocess.Popen(cmd)
     for _ in range(50):
@@ -246,7 +312,7 @@ def storages_view():
     out = []
     for s in STORAGES.values():
         row = {k: s.get(k) for k in ("id", "label", "group", "type", "readonly", "kind")}
-        row["readonly"] = True  # phase 2: everything is read-only
+        row["readonly"] = not writable(s)
         if s["type"] == "local":
             # A hard NFS mount blocks while TrueNAS is down: never wait on it in the request.
             fut = POOL.submit(os.statvfs, s["root"])
@@ -279,6 +345,692 @@ def probe_loop():
         time.sleep(60)
 
 
+# ---------------------------------------------------------------- writes: policy
+
+def writable(s):
+    return s.get("readonly") is False and s.get("kind") != "app"
+
+
+def in_trash(rel):
+    return rel == TRASH or rel.startswith(TRASH + "/")
+
+
+class Refused(Exception):
+    """A write the policy does not allow; the message is shown to the user."""
+
+
+class Conflict(Exception):
+    def __init__(self, names):
+        super().__init__("conflict")
+        self.names = names
+
+
+def check_name(name):
+    """A new file or folder name (mkdir, rename, upload): one path component."""
+    if not isinstance(name, str) or not name or len(name.encode()) > 255 or name in (".", "..") or "/" in name \
+            or "\\" in name or any(ord(c) < 32 or ord(c) == 127 for c in name):
+        raise Refused("名称不合法")
+    return name
+
+
+def resolve_write(sid, path, what="目标", allow_trash=False):
+    """resolve() plus: the storage takes writes, and the path is not in the trash (only move_to_trash writes
+    there; moving something back out of it is allowed)."""
+    s, rel = resolve(sid, path)
+    if not writable(s):
+        raise Refused(f"{s.get('label') or sid} 是只读的")
+    if in_trash(rel) and not (allow_trash and rel != TRASH):
+        raise Refused(f"{what}不能在回收站里")
+    if write_blocked(rel):
+        raise WriteBlocked(WRITE_BLOCKED_MSG)
+    return s, rel
+
+
+WRITE_BLOCKED_MSG = "这个位置不能写入（开机自启动或会被自动执行的配置）"
+
+
+class WriteBlocked(Refused):
+    pass
+
+
+def subtree_has(s, base, rest):
+    """True when base/rest[0]/rest[1]/… exists, each component matched ignoring case."""
+    cur = base
+    for comp in rest:
+        try:
+            if s["type"] == "local":
+                with os.scandir(os.path.join(s["root"], cur)) as it:
+                    names = [e.name for e in it if e.is_dir(follow_symlinks=False) or comp == rest[-1]]
+            else:
+                names = [n for n, d in real_entries(s, cur, fresh=True).items() if d or comp == rest[-1]]
+        except (OSError, NotADirectoryError):
+            return False
+        hit = next((n for n in names if n.lower() == comp), None)
+        if hit is None:
+            return False
+        cur = (cur + "/" + hit).lstrip("/")
+    return True
+
+
+def forms_write_blocked(s_src, src, target):
+    """Putting the tree at src (on s_src) at target would create a write-blocked path: target itself is
+    one, or target's last components start a pattern that continues inside src (renaming a folder that
+    holds systemd/user to ".config", or one holding LaunchAgents to "Library")."""
+    if write_blocked(target):
+        return True
+    tparts = [p for p in target.lower().split("/") if p]
+    for pat in WRITE_BLOCKED_DIRS:
+        for k in range(len(pat) - 1):
+            if len(tparts) > k and tuple(tparts[-(k + 1):]) == pat[:k + 1] and subtree_has(s_src, src, pat[k + 1:]):
+                return True
+    return False
+
+
+def kind_of(s, rel):
+    """'dir', 'file' or None (missing, or a symlink, which is never followed or replaced)."""
+    if rel == "":
+        return "dir"
+    if s["type"] == "local":
+        try:
+            st = os.lstat(os.path.join(s["root"], rel))
+        except FileNotFoundError:
+            return None
+        if stat.S_ISLNK(st.st_mode):
+            raise Refused("目标是符号链接")
+        return "dir" if stat.S_ISDIR(st.st_mode) else "file"
+    parent, name = posixpath.split(rel)
+    got = real_entries(s, parent, fresh=True).get(name)
+    return None if got is None else ("dir" if got else "file")
+
+
+def clash(s, rel, allow=None):
+    return clash_entry(s, rel, allow)[0]
+
+
+def clash_entry(s, rel, allow=None):
+    """(kind, actual name) of an existing entry, see clash(); (None, None) when there is none.
+
+    The kind of an existing entry whose name equals rel's last component ignoring case, or None.
+    Case-insensitive on purpose: on the Macs (APFS) and Windows (NTFS) "A.txt" would replace "a.txt", so
+    any such twin counts as a conflict. `allow` is a name that may match (the source of a case-only rename)."""
+    if rel == "":
+        return "dir", ""
+    parent, name = posixpath.split(rel)
+    if s["type"] == "local":
+        names = {}
+        with os.scandir(os.path.join(s["root"], parent)) as it:
+            for e in it:
+                names[e.name] = e.is_dir(follow_symlinks=False) if not e.is_symlink() else None
+    else:
+        names = dict(real_entries(s, parent, fresh=True))
+        for n in sftp_links(s, parent):  # rclone's listing leaves links out: put them back as links
+            names.setdefault(n, None)
+    for n, d in names.items():
+        if n.lower() == name.lower() and n != allow:
+            if d is None:
+                raise Refused("目标是符号链接")
+            return ("dir" if d else "file"), n
+    return None, None
+
+
+def sftp_links(s, parent):
+    """Names in an SFTP directory that are symlinks: present when rclone follows links, absent when it
+    skips them. A write must never land on one (it would follow the link on the host)."""
+    root = s["root"].rstrip("/")
+    linked = rc("operations/list", {"fs": f'{s["id"]},skip_links=false:{root}', "remote": parent,
+                                    "opt": {"noMimeType": True, "noModTime": True}}, timeout=45)
+    plain = real_entries(s, parent)
+    return [e["Name"] for e in linked.get("list") or [] if e["Name"] not in plain]
+
+
+def fs_of(s, rel):
+    """rclone fs string for a directory (or file) inside a storage."""
+    root = s["root"].rstrip("/")
+    path = root + ("/" + rel if rel else "")
+    return path if s["type"] == "local" else f'{s["id"]}:{path}'
+
+
+def forget(sid):
+    """Drop cached SFTP listings of a storage after a write."""
+    for k in [k for k in LISTING if k[0] == sid]:
+        LISTING.pop(k, None)
+
+
+def rclone_filter():
+    """Exclude credential and auto-start paths at any depth from a directory copy/move/check (ignoring case).
+    (No rule for the trash: a copy never starts at, or lands on, a storage root.)"""
+    rules = [d + "/**" for d in sorted(BLOCKED_DIRS)] + ["/".join(p) + "/**" for p in WRITE_BLOCKED_DIRS]
+    for rx in (BLOCKED_FILES, WRITE_BLOCKED_FILES):
+        rules.append("{{(?i)" + rx.pattern.removeprefix("^").removesuffix("$") + "}}")
+    return {"ExcludeRule": rules, "IgnoreCase": True}
+
+
+def trash_batch():
+    return time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + "-" + secrets.token_hex(3)
+
+
+# ---------------------------------------------------------------- state: audit log and jobs
+
+DB = None
+DB_LOCK = threading.Lock()
+
+
+def open_db(path):
+    global DB
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    DB = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+    DB.execute("PRAGMA journal_mode=WAL")
+    DB.execute("CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at INTEGER, user TEXT, action TEXT, storage TEXT,"
+               " path TEXT, dst_storage TEXT, dst_path TEXT, result TEXT, detail TEXT)")
+    DB.execute("CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, created INTEGER, user TEXT, op TEXT, spec TEXT,"
+               " state TEXT, phase TEXT, error TEXT, bytes INTEGER, total INTEGER, started INTEGER, finished INTEGER)")
+
+
+def audit(user, action, sid, rel, result, dst_sid=None, dst_rel=None, detail=None):
+    row = {"at": int(time.time()), "user": user, "action": action, "storage": sid, "path": rel, "result": result}
+    if dst_sid is not None:
+        row.update(dst_storage=dst_sid, dst_path=dst_rel)
+    if detail:
+        row["detail"] = str(detail)[:500]
+    print(json.dumps(row, ensure_ascii=False), flush=True)  # pod log too
+    if DB is None:
+        return
+    with DB_LOCK:
+        DB.execute("INSERT INTO audit(at,user,action,storage,path,dst_storage,dst_path,result,detail) VALUES(?,?,?,?,?,?,?,?,?)",
+                   (row["at"], user, action, sid, rel, dst_sid, dst_rel, result, row.get("detail")))
+
+
+def audit_view(before=None, limit=200):
+    with DB_LOCK:
+        rows = DB.execute("SELECT id,at,user,action,storage,path,dst_storage,dst_path,result,detail FROM audit"
+                          + (" WHERE id < ?" if before else "") + " ORDER BY id DESC LIMIT ?",
+                          ((before, limit) if before else (limit,))).fetchall()
+    keys = ("id", "at", "user", "action", "storage", "path", "dst_storage", "dst_path", "result", "detail")
+    return [dict(zip(keys, r)) for r in rows]
+
+
+JOBS = {}          # id -> job dict (recent ones; the table keeps all)
+JOBS_LOCK = threading.Lock()
+JOBS_CHANGED = threading.Condition()
+JOBS_VERSION = [0]
+QUEUE = queue.Queue()
+CANCEL = set()
+
+
+def notify():
+    with JOBS_CHANGED:
+        JOBS_VERSION[0] += 1
+        JOBS_CHANGED.notify_all()
+
+
+def save_job(job):
+    with DB_LOCK:
+        DB.execute("UPDATE jobs SET state=?, phase=?, error=?, bytes=?, total=?, started=?, finished=? WHERE id=?",
+                   (job["state"], job.get("phase"), job.get("error"), job.get("bytes", 0), job.get("total", 0),
+                    job.get("started"), job.get("finished"), job["id"]))
+    notify()
+
+
+def new_job(user, op, spec):
+    with DB_LOCK:
+        cur = DB.execute("INSERT INTO jobs(created,user,op,spec,state,bytes,total) VALUES(?,?,?,?,?,0,0)",
+                         (int(time.time()), user, op, json.dumps(spec, ensure_ascii=False), "queued"))
+        jid = cur.lastrowid
+    job = {"id": jid, "created": int(time.time()), "user": user, "op": op, "spec": spec, "state": "queued", "bytes": 0, "total": 0}
+    with JOBS_LOCK:
+        JOBS[jid] = job
+    QUEUE.put(jid)
+    notify()
+    return job
+
+
+def load_jobs():
+    """On start: show the last jobs, and queue again what a restart interrupted (rclone skips finished files)."""
+    with DB_LOCK:
+        rows = DB.execute("SELECT id,created,user,op,spec,state,phase,error,bytes,total,started,finished FROM jobs"
+                          " ORDER BY id DESC LIMIT 50").fetchall()
+    for r in reversed(rows):
+        job = dict(zip(("id", "created", "user", "op", "spec", "state", "phase", "error", "bytes", "total", "started", "finished"), r))
+        job["spec"] = json.loads(job["spec"])
+        JOBS[job["id"]] = job
+        if job["state"] in ("queued", "running"):
+            job.update(state="queued", phase=None, resumed=True)
+            QUEUE.put(job["id"])
+
+
+def jobs_view():
+    with JOBS_LOCK:
+        items = sorted(JOBS.values(), key=lambda j: j["id"], reverse=True)[:40]
+        return [{k: j.get(k) for k in ("id", "created", "user", "op", "state", "phase", "error", "bytes", "total", "speed",
+                                       "eta", "current", "started", "finished", "spec")} for j in items]
+
+
+def job_worker():
+    while True:
+        jid = QUEUE.get()
+        job = JOBS.get(jid)
+        if not job or job["state"] != "queued":
+            CANCEL.discard(jid)
+            continue
+        if jid in CANCEL:
+            job.update(state="cancelled", finished=int(time.time()))
+            save_job(job)
+            continue
+        job.update(state="running", started=int(time.time()), error=None)
+        save_job(job)
+        sp = job["spec"]
+        try:
+            run_transfer(job)
+            job.update(state="done", phase=None, current=None, speed=None, eta=None)
+            audit(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "ok", sp["dst"]["s"], sp["dst"]["p"])
+        except Cancelled:
+            job.update(state="cancelled", phase=None, current=None, speed=None, eta=None)
+            audit(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "cancelled", sp["dst"]["s"], sp["dst"]["p"])
+        except Exception as e:  # noqa: BLE001 - every failure ends the job with a message, not the worker
+            msg = str(e)[:400] or e.__class__.__name__
+            job.update(state="failed", error=msg, current=None, speed=None, eta=None)
+            audit(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "failed", sp["dst"]["s"], sp["dst"]["p"], msg)
+        finally:
+            CANCEL.discard(jid)
+            job["finished"] = int(time.time())
+            forget(sp["src"]["s"])
+            forget(sp["dst"]["s"])
+            save_job(job)
+
+
+class Cancelled(Exception):
+    pass
+
+
+def rc_job(job, phase, method, args):
+    """Run one rclone call as an async job, following its progress until it ends."""
+    group = f"fh-{job['id']}-{phase}"
+    job["phase"] = phase
+    save_job(job)
+    jid = rc(method, {**args, "_async": True, "_group": group})["jobid"]
+    last = 0
+    try:
+        while True:
+            if job["id"] in CANCEL:
+                try:
+                    rc("job/stop", {"jobid": jid})
+                except IOError:
+                    pass
+                raise Cancelled
+            st = rc("job/status", {"jobid": jid})
+            stats = rc("core/stats", {"group": group})
+            if phase == "copy":
+                job.update(bytes=stats.get("bytes") or 0, total=max(stats.get("totalBytes") or 0, stats.get("bytes") or 0),
+                           speed=int(stats.get("speed") or 0), eta=stats.get("eta"))
+            job["current"] = ((stats.get("transferring") or [{}])[0].get("name")) or None
+            if time.time() - last > 0.9:
+                notify()
+                last = time.time()
+            if st.get("finished"):
+                if not st.get("success"):
+                    raise IOError(st.get("error") or "rclone failed")
+                return st.get("output") or {}
+            time.sleep(1)
+    finally:
+        try:
+            rc("core/stats-delete", {"group": group})
+        except IOError:
+            pass
+
+
+def file_digest(s, rel):
+    """sha256 of a file, read through rclone's HTTP serving (SFTP) or directly (local)."""
+    h = hashlib.sha256()
+    if s["type"] == "local":
+        f = open(os.path.join(s["root"], rel), "rb")
+    else:
+        fs, path = remote(s, rel)
+        f = urllib.request.urlopen(f"{RC}/[{urllib.parse.quote(fs, safe='')}]/{urllib.parse.quote(path)}", timeout=120)
+    with f:
+        while True:
+            buf = f.read(1 << 20)
+            if not buf:
+                return h.hexdigest()
+            h.update(buf)
+
+
+def same_storage_rename(s, src, dst, is_dir):
+    """Rename within one storage (server side; nothing is copied). dst must not exist."""
+    if s["type"] == "local":
+        a, b = os.path.join(s["root"], src), os.path.join(s["root"], dst)
+        os.makedirs(os.path.dirname(b), exist_ok=True)
+        if os.path.lexists(b) and os.lstat(b).st_ino != os.lstat(a).st_ino:  # same inode: a case-only rename
+            raise Conflict([posixpath.basename(dst)])
+        os.rename(a, b)
+        return
+    if is_dir:  # no filter, so rclone uses the server's rename for the whole directory
+        rc("sync/move", {"srcFs": fs_of(s, src), "dstFs": fs_of(s, dst), "deleteEmptySrcDirs": True}, timeout=600)
+        forget(s["id"])
+        if kind_of(s, src) == "dir":  # left behind only if rclone had to move file by file
+            rc("operations/rmdir", {"fs": fs_of(s, posixpath.dirname(src)), "remote": posixpath.basename(src)}, timeout=60)
+    else:
+        rc("operations/movefile", {"srcFs": fs_of(s, posixpath.dirname(src)), "srcRemote": posixpath.basename(src),
+                                   "dstFs": fs_of(s, posixpath.dirname(dst)), "dstRemote": posixpath.basename(dst)}, timeout=600)
+
+
+def run_transfer(job):
+    sp = job["spec"]
+    s1, src = resolve(sp["src"]["s"], sp["src"]["p"])
+    s2, dst_dir = resolve_write(sp["dst"]["s"], sp["dst"]["p"])
+    if job["op"] == "move":
+        resolve_write(sp["src"]["s"], sp["src"]["p"], "源", allow_trash=True)
+    name = posixpath.basename(src)
+    dst = (dst_dir + "/" + name).lstrip("/")
+    is_dir = sp["dir"]
+    if job.get("resumed") and job["op"] == "move" and kind_of(s1, src) is None and kind_of(s2, dst):
+        return  # moved before the restart; only the job's state was not saved
+    check_no_links(s1, src, want_dir=is_dir)
+    if forms_write_blocked(s1, src, dst):
+        raise WriteBlocked(WRITE_BLOCKED_MSG)
+    check_no_links(s2, dst_dir, want_dir=True)
+    existing = clash(s2, dst)
+    if existing and existing != ("dir" if is_dir else "file"):
+        raise Refused("目标已存在同名的" + ("文件" if existing == "file" else "文件夹"))
+    if existing == "file" and not sp.get("overwrite"):
+        raise Refused(f"目标已存在：{name}（没有确认覆盖）")
+    # Without overwrite, rclone runs with IgnoreExisting: a folder that appeared meanwhile, or a partial
+    # copy from before a restart, is completed but no existing file is ever replaced (verify then fails
+    # if one differs, and a move keeps its source).
+    sftp = "sftp" in (s1["type"], s2["type"])
+    if job["op"] == "move" and s1["id"] == s2["id"] and not existing:
+        job["phase"] = "rename"
+        save_job(job)
+        same_storage_rename(s1, src, dst, is_dir)
+        return
+    batch = trash_batch()
+    cfg = {} if sp.get("overwrite") else {"IgnoreExisting": True}
+    if sp.get("overwrite"):  # whatever an overwrite replaces goes to the trash, at its own path
+        cfg["BackupDir"] = fs_of(s2, f"{TRASH}/{batch}/{dst if is_dir else dst_dir}".rstrip("/"))
+    if is_dir:
+        flt = rclone_filter()
+        rc_job(job, "copy", "sync/copy", {"srcFs": fs_of(s1, src), "dstFs": fs_of(s2, dst), "createEmptySrcDirs": True,
+                                          "_filter": flt, "_config": cfg})
+        out = rc_job(job, "verify", "operations/check", {"srcFs": fs_of(s1, src), "dstFs": fs_of(s2, dst), "oneWay": True,
+                                                         "download": sftp, "_filter": flt})
+        bad = len(out.get("differ") or []) + len(out.get("missingOnDst") or []) + len(out.get("error") or [])
+        if bad or out.get("success") is False:
+            raise IOError(f"校验失败：{bad} 个文件不一致")
+        if job["op"] == "move":  # verified: every file is on the target, so rclone only deletes the source copies
+            rc_job(job, "cleanup", "sync/move", {"srcFs": fs_of(s1, src), "dstFs": fs_of(s2, dst), "deleteEmptySrcDirs": True,
+                                                 "_filter": flt})
+            if s1["type"] == "local":
+                try:
+                    os.rmdir(os.path.join(s1["root"], src))
+                except OSError:
+                    pass  # protected files stay behind
+            else:
+                try:
+                    rc("operations/rmdir", {"fs": fs_of(s1, posixpath.dirname(src)), "remote": name})
+                except IOError:
+                    pass
+        return
+    rc_job(job, "copy", "operations/copyfile", {"srcFs": fs_of(s1, posixpath.dirname(src)), "srcRemote": name,
+                                                "dstFs": fs_of(s2, dst_dir), "dstRemote": name, "_config": cfg})
+    if sftp:  # no common hash: compare the bytes (local to local was hash-checked by rclone)
+        job["phase"] = "verify"
+        save_job(job)
+        if file_digest(s1, src) != file_digest(s2, dst):
+            raise IOError("校验失败：内容不一致")
+    if job["op"] == "move":
+        job["phase"] = "cleanup"
+        save_job(job)
+        rc("operations/deletefile", {"fs": fs_of(s1, posixpath.dirname(src)), "remote": name}, timeout=120)
+
+
+# ---------------------------------------------------------------- writes: requests
+
+def plan_transfer(user, body):
+    """Check a copy/move request and queue one job per item. Raises Refused or Conflict (nothing queued)."""
+    op = body.get("op")
+    if op not in ("copy", "move"):
+        raise Refused("未知操作")
+    items, dst = body.get("items") or [], body.get("dst") or {}
+    if not isinstance(items, list) or not 0 < len(items) <= 200 or not all(isinstance(i, dict) for i in items) \
+            or not isinstance(dst, dict):
+        raise ValueError("bad request")
+    s2, dst_dir = resolve_write(dst.get("s", ""), dst.get("p", ""))
+    check_no_links(s2, dst_dir, want_dir=True)
+    plans, conflicts, names = [], [], set()
+    for it in items:
+        if op == "move":
+            s1, src = resolve_write(it.get("s", ""), it.get("p", ""), "源", allow_trash=True)
+        else:
+            s1, src = resolve(it.get("s", ""), it.get("p", ""))
+        if src == "":
+            raise Refused("不能复制或移动整个存储，请选择其中的文件或文件夹")
+        name = posixpath.basename(src)
+        if name in names:
+            raise Refused(f"选中了两个同名的项目：{name}")
+        names.add(name)
+        k = kind_of(s1, src)
+        if k is None:
+            raise FileNotFoundError
+        check_no_links(s1, src, want_dir=k == "dir")
+        target = (dst_dir + "/" + name).lstrip("/")
+        if blocked(target):
+            raise Blocked("blocked path")
+        if forms_write_blocked(s1, src, target):
+            raise WriteBlocked(WRITE_BLOCKED_MSG)
+        if s1["id"] == s2["id"]:
+            if target == src:
+                raise Refused("源和目标相同")
+            if k == "dir" and (dst_dir == src or dst_dir.startswith(src + "/")):
+                raise Refused("不能把文件夹放进它自己里面")
+        existing = clash(s2, target)
+        if existing and existing != k:
+            raise Refused(f"目标已存在同名的{'文件' if existing == 'file' else '文件夹'}：{name}")
+        if existing:
+            conflicts.append(name)
+        plans.append({"src": {"s": s1["id"], "p": src}, "dst": {"s": s2["id"], "p": dst_dir}, "dir": k == "dir"})
+    if conflicts and not body.get("overwrite"):
+        raise Conflict(conflicts)
+    jobs = []
+    for p in plans:
+        p["overwrite"] = bool(body.get("overwrite"))
+        jobs.append(new_job(user, op, p)["id"])
+    return jobs
+
+
+def do_mkdir(s, rel):
+    if s["type"] == "local":
+        os.mkdir(os.path.join(s["root"], rel))
+    else:
+        rc("operations/mkdir", {"fs": fs_of(s, posixpath.dirname(rel)), "remote": posixpath.basename(rel)})
+    forget(s["id"])
+
+
+def make_dir(body):
+    s, parent = resolve_write(body.get("s", ""), body.get("p", ""))
+    name = check_name(body.get("name"))
+    s, rel = resolve_write(s["id"], (parent + "/" + name).lstrip("/"))
+    check_no_links(s, parent, want_dir=True)
+    if clash(s, rel):
+        raise Conflict([name])
+    do_mkdir(s, rel)
+    return s, rel
+
+
+def rename(body):
+    s, src = resolve_write(body.get("s", ""), body.get("p", ""), "源")
+    if src == "":
+        raise Refused("不能重命名存储根目录")
+    name = check_name(body.get("name"))
+    s, dst = resolve_write(s["id"], (posixpath.dirname(src) + "/" + name).lstrip("/"))
+    k = kind_of(s, src)
+    if k is None:
+        raise FileNotFoundError
+    check_no_links(s, src, want_dir=k == "dir")
+    if dst == src:
+        return s, src, dst
+    if clash(s, dst, allow=posixpath.basename(src)):  # a case-only rename of src itself is fine
+        raise Conflict([name])
+    if forms_write_blocked(s, src, dst):
+        raise WriteBlocked(WRITE_BLOCKED_MSG)
+    same_storage_rename(s, src, dst, k == "dir")
+    forget(s["id"])
+    return s, src, dst
+
+
+def move_to_trash(s, rel, batch):
+    """<root>/.trash/<batch>/<rel>; a rename on the same storage, nothing is copied."""
+    k = kind_of(s, rel)
+    if k is None:
+        raise FileNotFoundError
+    check_no_links(s, rel, want_dir=k == "dir")
+    target = f"{TRASH}/{batch}/{rel}"
+    if s["type"] == "sftp":  # the parent folders inside the batch
+        rc("operations/mkdir", {"fs": fs_of(s, TRASH), "remote": posixpath.dirname(f"{batch}/{rel}")})
+    same_storage_rename(s, rel, target, k == "dir")
+    forget(s["id"])
+    return target
+
+
+def purge_trash(now=None):
+    """Delete trash batches older than TRASH_DAYS on every writable storage. Returns what was purged."""
+    now = now or time.time()
+    gone = []
+    for s in [x for x in STORAGES.values() if writable(x)]:
+        if s["type"] == "sftp" and PROBE.get(s["id"]) is False:
+            continue
+        try:
+            if s["type"] == "local":
+                base = os.path.join(s["root"], TRASH)
+                names = [e.name for e in os.scandir(base) if e.is_dir(follow_symlinks=False)] if os.path.isdir(base) else []
+            else:
+                if TRASH not in real_entries(s, "", fresh=True):
+                    continue
+                names = [n for n, d in real_entries(s, TRASH, fresh=True).items() if d]
+        except Exception as e:  # noqa: BLE001 - one storage being down must not stop the others
+            print(f"purge {s['id']}: {e}", flush=True)
+            continue
+        for n in names:
+            m = TRASH_BATCH.match(n)
+            if not m:
+                continue  # not ours (someone's own .trash folder): never touched
+            t = datetime.datetime.strptime(m.group(1), "%Y%m%d-%H%M%S").replace(tzinfo=datetime.timezone.utc).timestamp()
+            if now - t < TRASH_DAYS * 86400:
+                continue
+            try:
+                if s["type"] == "local":
+                    shutil.rmtree(os.path.join(s["root"], TRASH, n))
+                else:
+                    rc("operations/purge", {"fs": fs_of(s, TRASH), "remote": n}, timeout=600)
+                audit("filehub", "purge", s["id"], f"{TRASH}/{n}", "ok")
+                gone.append((s["id"], n))
+            except Exception as e:  # noqa: BLE001
+                audit("filehub", "purge", s["id"], f"{TRASH}/{n}", "failed", detail=e)
+        forget(s["id"])
+    return gone
+
+
+def purge_loop():
+    time.sleep(300)
+    while True:
+        try:
+            purge_trash()
+        except Exception as e:  # noqa: BLE001
+            print(f"purge: {e}", flush=True)
+        time.sleep(6 * 3600)
+
+
+def upload_check(s, rel, overwrite):
+    """Before any byte is sent: may a file be uploaded to rel? Returns the existing twin's name, if any."""
+    k, twin = clash_entry(s, rel)
+    if k == "dir":
+        raise Refused("目标已存在同名的文件夹")
+    if k == "file" and not overwrite:
+        raise Conflict([twin])
+    return twin
+
+
+def upload(s, rel, size, stream, overwrite, user):
+    """Write `size` bytes from `stream` to rel. The bytes go to a hidden temporary file next to it first;
+    only once all of them arrived is an existing file (overwrite) moved to the trash and the new one
+    renamed into place, so a broken upload never costs the old file."""
+    upload_check(s, rel, overwrite)
+    parent = posixpath.dirname(rel)
+    part = (parent + "/" + f".fh-upload-{secrets.token_hex(4)}.part").lstrip("/")
+
+    def pump(write):
+        left = size
+        while left > 0:
+            buf = stream.read(min(CHUNK, left))
+            if not buf:
+                raise IOError("上传中断")
+            write(buf)
+            left -= len(buf)
+
+    try:
+        if s["type"] == "local":
+            with open(os.path.join(s["root"], part), "xb") as f:
+                pump(f.write)
+        else:
+            # rclone rcat streams stdin to the remote (itself via a .partial name, renamed at the end).
+            cmd = [RCLONE, "rcat", "--config", RCLONE_CONF, "--size", str(size), "--contimeout", "8s", "--timeout", "60s",
+                   "--log-level", "ERROR", fs_of(s, part)]
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                pump(proc.stdin.write)
+                proc.stdin.close()
+                err = proc.stderr.read().decode(errors="replace")
+                if proc.wait(timeout=600) != 0:
+                    raise IOError(err.strip()[-300:] or "上传失败")
+            except BaseException:
+                proc.kill()
+                proc.wait()
+                raise
+            got = rc("operations/stat", {"fs": fs_of(s, parent), "remote": posixpath.basename(part)})
+            if (got.get("item") or {}).get("Size") != size:
+                raise IOError("上传后大小不一致")
+        twin = upload_check(s, rel, overwrite)  # again: something may have appeared meanwhile
+        if twin:
+            old = (parent + "/" + twin).lstrip("/")  # the existing file, in its own spelling
+            moved = move_to_trash(s, old, trash_batch())
+            audit(user, "trash", s["id"], old, "ok", s["id"], moved, "overwritten by upload")
+        same_storage_rename(s, part, rel, False)
+        part = None
+    finally:
+        if part:
+            try:
+                if s["type"] == "local":
+                    os.unlink(os.path.join(s["root"], part))
+                else:
+                    rc("operations/deletefile", {"fs": fs_of(s, parent), "remote": posixpath.basename(part)})
+            except (OSError, IOError):
+                pass
+        forget(s["id"])
+
+
+class Counted:
+    """A request body that counts what was read from it."""
+    def __init__(self, f):
+        self.f, self.n = f, 0
+
+    def read(self, k):
+        buf = self.f.read(k)
+        self.n += len(buf)
+        return buf
+
+
+def drain(stream, size, cap=64 << 20):
+    """Read and drop what is left of a refused upload body (up to cap; beyond that the connection is
+    closed anyway). The page checks first (/upload-check), so this is the rare race."""
+    left = min(size, cap)
+    try:
+        while left > 0:
+            buf = stream.read(min(CHUNK, left))
+            if not buf:
+                return
+            left -= len(buf)
+    except OSError:
+        pass
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -294,10 +1046,174 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def audit(self, action, sid, rel, result):
-        user = self.headers.get("X-Filehub-User", "?")
-        print(json.dumps({"at": int(time.time()), "user": user, "action": action, "storage": sid, "path": rel, "result": result},
-                         ensure_ascii=False), flush=True)
+    def user(self):
+        return self.headers.get("X-Filehub-User", "?")
+
+    def audit(self, action, sid, rel, result, *rest, **kw):
+        if action == "read":  # previews (and every Range request of a video) go to the pod log only
+            print(json.dumps({"at": int(time.time()), "user": self.user(), "action": action, "storage": sid, "path": rel,
+                              "result": result}, ensure_ascii=False), flush=True)
+            return
+        audit(self.user(), action, sid, rel, result, *rest, **kw)
+
+    def events(self):
+        """Server-sent events: the job list whenever it changes, a comment every 15 s otherwise."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        seen = -1
+        try:
+            self.wfile.write(b"retry: 3000\n\n")
+            while True:
+                with JOBS_CHANGED:
+                    if JOBS_VERSION[0] == seen:
+                        JOBS_CHANGED.wait(timeout=15)
+                    version = JOBS_VERSION[0]
+                if version != seen:
+                    seen = version
+                    body = json.dumps({"jobs": jobs_view()}, ensure_ascii=False).encode()
+                    self.wfile.write(b"event: jobs\ndata: " + body + b"\n\n")
+                else:
+                    self.wfile.write(b": ping\n\n")
+                self.wfile.flush()
+                time.sleep(0.25)  # at most four updates a second
+        except OSError:
+            pass
+
+    def refuse(self, e, action, sid, rel, *rest):
+        """Map a policy or I/O error to a response, and log refusals."""
+        if isinstance(e, Conflict):
+            return self.send_json(409, {"ok": False, "error": "目标已存在", "conflicts": e.names})
+        if isinstance(e, Blocked):
+            self.audit(action, sid, rel, "blocked", *rest)
+            return self.send_json(403, {"ok": False, "error": "这个路径受保护（凭据文件）"})
+        if isinstance(e, PermissionError):  # the storage itself refused (file permissions)
+            self.audit(action, sid, rel, "failed", *rest, detail=str(e))
+            return self.send_json(403, {"ok": False, "error": "存储拒绝了这个操作（没有权限）"})
+        if isinstance(e, Refused):
+            self.audit(action, sid, rel, "refused", *rest, detail=str(e))
+            return self.send_json(403, {"ok": False, "error": str(e)})
+        if isinstance(e, (ValueError, AttributeError, TypeError, KeyError)):  # malformed request
+            return self.send_json(400, {"ok": False, "error": str(e) if isinstance(e, ValueError) else "bad request"})
+        if isinstance(e, FileNotFoundError):
+            return self.send_json(404, {"ok": False, "error": "不存在"})
+        if isinstance(e, (IOError, OSError)):
+            self.audit(action, sid, rel, "failed", *rest, detail=str(e))
+            return self.send_json(502, {"ok": False, "error": str(e)[:300] or "操作失败"})
+        raise e
+
+    def do_POST(self):
+        self.headers_sent = False
+        self.close_connection = True
+        path = urllib.parse.urlsplit(self.path).path
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if not 0 < n <= 64_000 or "Transfer-Encoding" in self.headers:
+            return self.send_json(400, {"ok": False, "error": "bad length"})
+        try:
+            body = json.loads(self.rfile.read(n))
+            assert isinstance(body, dict)
+        except Exception:
+            return self.send_json(400, {"ok": False, "error": "bad json"})
+        user = self.user()
+        sid, rel = str(body.get("s", "")), str(body.get("p", ""))
+        try:
+            if path == "/mkdir":
+                s, made = make_dir(body)
+                self.audit("mkdir", s["id"], made, "ok")
+                return self.send_json(200, {"ok": True, "path": made})
+            if path == "/rename":
+                s, src, dst = rename(body)
+                self.audit("rename", s["id"], src, "ok", s["id"], dst)
+                return self.send_json(200, {"ok": True, "path": dst})
+            if path == "/trash":
+                items = body.get("items") or []
+                if not isinstance(items, list) or not 0 < len(items) <= 200:
+                    raise Refused("请选择 1 到 200 项")
+                checked = []
+                for it in items:  # check every item before moving any (a failure midway leaves the earlier ones in the trash)
+                    sid, rel = str(it.get("s", "")), str(it.get("p", ""))
+                    s, r = resolve_write(sid, rel, "要删除的项目")
+                    if r == "":
+                        raise Refused("不能删除存储根目录")
+                    checked.append((s, r))
+                batch = trash_batch()
+                done = []
+                for s, r in checked:
+                    sid, rel = s["id"], r
+                    moved = move_to_trash(s, r, batch)
+                    self.audit("trash", s["id"], r, "ok", s["id"], moved)
+                    done.append(moved)
+                return self.send_json(200, {"ok": True, "trashed": done})
+            if path == "/transfer":
+                dst = body.get("dst") or {}
+                first = (body.get("items") or [{}])[0] if isinstance(body.get("items"), list) else {}
+                sid, rel = str(first.get("s", "")), str(first.get("p", ""))
+                jobs = plan_transfer(user, body)
+                return self.send_json(200, {"ok": True, "jobs": jobs})
+            if path == "/upload-check":  # before the browser sends any bytes
+                s, parent = resolve_write(sid, rel)
+                check_no_links(s, parent, want_dir=True)
+                names = body.get("names") or []
+                if not isinstance(names, list) or not 0 < len(names) <= 500:
+                    raise ValueError("bad request")
+                conflicts = []
+                for n in names:
+                    s, target = resolve_write(s["id"], (parent + "/" + check_name(n)).lstrip("/"))
+                    try:
+                        upload_check(s, target, False)
+                    except Conflict as c:
+                        conflicts += c.names
+                return self.send_json(200, {"ok": True, "conflicts": conflicts})
+            if path == "/cancel":
+                jid = body.get("id")
+                job = JOBS.get(jid) if isinstance(jid, int) else None
+                if not job or job["state"] not in ("queued", "running"):
+                    return self.send_json(404, {"ok": False, "error": "没有这个进行中的任务"})
+                CANCEL.add(jid)
+                if job["state"] == "queued":
+                    job.update(state="cancelled", finished=int(time.time()))
+                    save_job(job)
+                return self.send_json(200, {"ok": True})
+            return self.send_json(404, {"ok": False, "error": "not found"})
+        except Exception as e:  # noqa: BLE001 - refuse() re-raises what it does not know
+            extra = ()
+            if path == "/transfer":
+                d = body.get("dst") or {}
+                extra = (str(d.get("s", "")), str(d.get("p", "")))
+            return self.refuse(e, path[1:], sid, rel, *extra)
+
+    def do_PUT(self):
+        self.headers_sent = False
+        self.close_connection = True
+        url = urllib.parse.urlsplit(self.path)
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+        if url.path != "/upload":
+            return self.send_json(404, {"ok": False, "error": "not found"})
+        sid, rel = q.get("s", ""), (q.get("p", "") + "/" + q.get("name", "")).strip("/")
+        try:
+            size = int(self.headers.get("Content-Length") or "x")
+        except ValueError:
+            return self.send_json(411, {"ok": False, "error": "Content-Length required"})
+        if size < 0 or "Transfer-Encoding" in self.headers:
+            return self.send_json(400, {"ok": False, "error": "bad length"})
+        body = Counted(self.rfile)
+        try:
+            s, parent = resolve_write(sid, q.get("p", ""))
+            name = check_name(q.get("name"))
+            s, rel = resolve_write(s["id"], (parent + "/" + name).lstrip("/"))
+            check_no_links(s, parent, want_dir=True)
+            upload(s, rel, size, body, q.get("overwrite") == "1", self.user())
+            self.audit("upload", s["id"], rel, "ok", detail=f"{size} bytes")
+            return self.send_json(200, {"ok": True, "path": rel})
+        except Exception as e:  # noqa: BLE001
+            drain(body, size - body.n)  # so the answer reaches the sender instead of a reset connection
+            return self.refuse(e, "upload", sid, rel)
 
     def do_GET(self):
         self.headers_sent = False  # the handler object is reused across keep-alive requests
@@ -308,6 +1224,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_json(200 if alive else 503, {"ok": alive})
         if url.path == "/storages":
             return self.send_json(200, {"ok": True, "storages": storages_view()})
+        if url.path == "/jobs":
+            return self.send_json(200, {"ok": True, "jobs": jobs_view()})
+        if url.path == "/events":
+            return self.events()
+        if url.path == "/audit":
+            before = q.get("before", "")
+            return self.send_json(200, {"ok": True, "entries": audit_view(int(before) if before.isdigit() else None)})
         if url.path not in ("/list", "/file"):
             return self.send_json(404, {"ok": False, "error": "not found"})
         sid = q.get("s", "")
@@ -415,10 +1338,15 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 def main():
     STORAGES.update(load_storages())
+    open_db(STATE_DB)
     global RCLONE_PROC
+    RCLONE_PROC = start_rclone()  # copy/move/check run through rclone for local storages too
     if any(s["type"] == "sftp" for s in STORAGES.values()):
-        RCLONE_PROC = start_rclone()
         threading.Thread(target=probe_loop, daemon=True).start()
+    load_jobs()
+    for _ in range(JOB_SLOTS):
+        threading.Thread(target=job_worker, daemon=True).start()
+    threading.Thread(target=purge_loop, daemon=True).start()
     print(f"filehub: {len(STORAGES)} storages on :{PORT}", flush=True)
     Server(("0.0.0.0", PORT), Handler).serve_forever()
 

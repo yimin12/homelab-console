@@ -16,6 +16,7 @@ interval; a topic is pushed only when its JSON changed. Python standard library 
 """
 import concurrent.futures
 import hashlib
+import http.client
 import http.server
 import json
 import mimetypes
@@ -327,15 +328,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(404, b'{"error":"not found"}')
         return self.static(path)
 
-    def files_proxy(self, sub, query, user):
-        """文件 page: pass a GET through to filehub (same pod network, never exposed itself). Streams the
-        body so large downloads and video seeking (Range) work without buffering here."""
-        if sub not in ("/storages", "/list", "/file"):
-            return self.send(404, b'{"error":"not found"}')
-        # Every machine's home directory is behind this page: admins only, not just any Authentik login.
+    def files_admin(self):
+        """Every machine's home directory is behind the 文件 page: admins only, not just any Authentik
+        login. Sends the 403 itself and returns False when the user is not one."""
         groups = [g.strip() for g in (self.headers.get("X-Authentik-Groups") or "").split("|")]
         if not DEV_NO_AUTH and FILES_GROUP not in groups:
-            return self.send(403, b'{"ok":false,"error":"\u53ea\u6709\u7ba1\u7406\u5458\u53ef\u4ee5\u4f7f\u7528\u6587\u4ef6\u9875"}')
+            self.send(403, b'{"ok":false,"error":"\u53ea\u6709\u7ba1\u7406\u5458\u53ef\u4ee5\u4f7f\u7528\u6587\u4ef6\u9875"}')
+            return False
+        return True
+
+    def files_proxy(self, sub, query, user):
+        """文件 page: pass a GET through to filehub (same pod network, never exposed itself). Streams the
+        body so large downloads, video seeking (Range) and the job event stream work without buffering."""
+        if sub not in ("/storages", "/list", "/file", "/jobs", "/audit", "/events"):
+            return self.send(404, b'{"error":"not found"}')
+        if not self.files_admin():
+            return
         headers = {"X-Filehub-User": user.get("username") or "?"}
         if self.headers.get("Range"):
             headers["Range"] = self.headers["Range"]
@@ -355,15 +363,86 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not up.headers.get("Content-Length"):  # HTTP/1.1 keep-alive needs a length; else end with the body
                 self.send_header("Connection", "close")
                 self.close_connection = True
+            if sub == "/events":
+                self.send_header("X-Accel-Buffering", "no")
             self.end_headers()
+            read = getattr(up, "read1", up.read)  # read1: pass on what has arrived (events) without waiting for more
             try:
                 while True:
-                    buf = up.read(256 * 1024)
+                    buf = read(256 * 1024)
                     if not buf:
                         break
                     self.wfile.write(buf)
+                    if sub == "/events":
+                        self.wfile.flush()
             except OSError:  # the browser stopped (seek, closed preview) or filehub stalled (timeout)
                 self.close_connection = True
+
+    FILES_WRITES = ("/mkdir", "/rename", "/trash", "/transfer", "/cancel", "/upload-check")
+
+    def files_call(self, method, sub, query, user, body, length):
+        """A write to filehub. `body` is bytes or a stream of `length` bytes (an upload); answers with
+        filehub's JSON as is."""
+        conn = http.client.HTTPConnection(urllib.parse.urlsplit(FILEHUB).hostname, urllib.parse.urlsplit(FILEHUB).port or 80,
+                                          timeout=120)
+        try:
+            conn.putrequest(method, sub + ("?" + query if query else ""))
+            conn.putheader("X-Filehub-User", user.get("username") or "?")
+            conn.putheader("Content-Type", "application/json" if method == "POST" else "application/octet-stream")
+            conn.putheader("Content-Length", str(length))
+            conn.endheaders()
+            left = 0
+            try:
+                if isinstance(body, bytes):
+                    conn.send(body)
+                else:
+                    left = length
+                    while left > 0:
+                        buf = body.read(min(256 * 1024, left))
+                        if not buf:
+                            raise OSError("upload body ended early")
+                        left -= len(buf)  # read from the browser, whether or not filehub still takes it
+                        conn.send(buf)
+            except OSError:
+                # filehub may answer early (refused upload) and close; its answer is still in the socket.
+                self.close_connection = True
+            r = conn.getresponse()
+            out = r.read()
+            # The rest of the browser's body, unread after an early answer: drop it (up to 64 MB) so the
+            # browser gets the answer instead of a reset. The page asks /upload-check first, so this is rare.
+            left = min(left, 64 << 20)
+            while left > 0:
+                buf = body.read(min(256 * 1024, left))
+                if not buf:
+                    break
+                left -= len(buf)
+            return self.send(r.status, out)
+        except OSError:
+            self.close_connection = True
+            return self.send(502, b'{"ok":false,"error":"filehub unavailable"}')
+        finally:
+            conn.close()
+
+    def do_PUT(self):
+        """文件 page upload: the body streams through to filehub (no size limit here, nothing buffered)."""
+        self.close_connection = True  # the body may be left unread on any early answer
+        path, _, query = self.path.partition("?")
+        if "Transfer-Encoding" in self.headers:
+            return self.send(400, b'{"error":"transfer-encoding not supported"}')
+        user = self.user()
+        if user is None:
+            return self.send(401, b'{"error":"unauthorized"}')
+        # Same-origin guard: a cross-site page cannot send this header without a CORS preflight we never allow.
+        if self.headers.get("X-Requested-With") != "dashboard":
+            return self.send(403, b'{"error":"forbidden"}')
+        if path != "/api/files/upload":
+            return self.send(404, b'{"error":"not found"}')
+        if not self.files_admin():
+            return
+        lengths = self.headers.get_all("Content-Length") or []
+        if len(lengths) != 1 or not lengths[0].strip().isdigit():
+            return self.send(411, b'{"error":"length required"}')
+        return self.files_call("PUT", "/upload", query, user, self.rfile, int(lengths[0]))
 
     def do_POST(self):
         if not self.body_guard("POST"):
@@ -383,6 +462,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not 0 <= n <= 64_000:
             return self.send(413 if n > 0 else 400, b'{"error":"bad length"}')
         body = self.rfile.read(n)
+        if path.startswith("/api/files/") and path[len("/api/files"):] in self.FILES_WRITES:
+            if not self.files_admin():
+                return
+            return self.files_call("POST", path[len("/api/files"):], "", user, body, len(body))
         target = None
         if path == "/api/agents/messages":
             target = "/api/messages"

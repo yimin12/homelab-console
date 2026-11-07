@@ -1,6 +1,17 @@
-"""filehub path policy (filehub.py). No network."""
+"""filehub (filehub.py): path policy and phase-3 writes against temporary local storages.
+
+The transfer tests (copy/move jobs) need an rclone binary: $RCLONE or rclone on PATH; they are skipped
+without one (the CI runner has none; run them locally or in the image)."""
+import datetime
+import http.client
+import io
+import json
 import os
+import shutil
+import socket
 import tempfile
+import threading
+import time
 import unittest
 
 import filehub as F
@@ -90,6 +101,339 @@ class Policy(unittest.TestCase):
         self.assertEqual(names, ["docs", "a.txt"])
         names = [e["name"] for e in F.list_dir(F.STORAGES["nas"], "", hidden=True)]
         self.assertEqual(names, ["docs", ".hidden", "a.txt"])
+
+
+def write(path, text="x"):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def read(path):
+    with open(path) as f:
+        return f.read()
+
+
+class LocalWrites(unittest.TestCase):
+    """Writes on local (NFS) storages: pure Python, no rclone."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.a, self.b, self.app = (os.path.join(self.tmp, n) for n in ("a", "b", "app"))
+        for d in (self.a, self.b, self.app):
+            os.makedirs(d)
+        F.STORAGES.clear()
+        F.STORAGES.update({"a": {"id": "a", "type": "local", "root": self.a, "readonly": False, "kind": "data"},
+                           "b": {"id": "b", "type": "local", "root": self.b, "readonly": False, "kind": "data"},
+                           "ro": {"id": "ro", "type": "local", "root": self.b, "readonly": True, "kind": "data"},
+                           "app": {"id": "app", "type": "local", "root": self.app, "readonly": False, "kind": "app"}})
+        F.open_db(os.path.join(self.tmp, "state", "fh.db"))
+
+    def tearDown(self):
+        F.DB.close()
+        F.DB = None
+        shutil.rmtree(self.tmp)
+
+    def test_writable(self):
+        self.assertTrue(F.writable(F.STORAGES["a"]))
+        self.assertFalse(F.writable(F.STORAGES["ro"]))
+        self.assertFalse(F.writable(F.STORAGES["app"]))  # app volumes: read-only whatever the config says
+        self.assertFalse(F.writable({"id": "x", "type": "local", "root": "/"}))  # default: read-only
+        for sid in ("ro", "app"):
+            with self.assertRaises(F.Refused):
+                F.make_dir({"s": sid, "p": "", "name": "new"})
+
+    def test_names(self):
+        for bad in ["", ".", "..", "a/b", "a\\b", "x\x00", "tab\there", "x" * 256]:
+            with self.assertRaises(F.Refused, msg=repr(bad)):
+                F.check_name(bad)
+        self.assertEqual(F.check_name("报告 2026.pdf"), "报告 2026.pdf")
+        for blocked in [".ssh", ".env", "id_rsa", "x.pem", ".git"]:
+            with self.assertRaises(F.Blocked, msg=blocked):
+                F.make_dir({"s": "a", "p": "", "name": blocked})
+        with self.assertRaises(ValueError):  # Windows tricks stay refused for new names too
+            F.make_dir({"s": "a", "p": "", "name": "KUBE~1"})
+
+    def test_mkdir_rename_conflict(self):
+        F.make_dir({"s": "a", "p": "", "name": "docs"})
+        self.assertTrue(os.path.isdir(os.path.join(self.a, "docs")))
+        with self.assertRaises(F.Conflict):
+            F.make_dir({"s": "a", "p": "", "name": "docs"})
+        write(os.path.join(self.a, "docs", "r.txt"), "1")
+        write(os.path.join(self.a, "docs", "s.txt"), "2")
+        F.rename({"s": "a", "p": "docs/r.txt", "name": "r2.txt"})
+        self.assertEqual(read(os.path.join(self.a, "docs", "r2.txt")), "1")
+        with self.assertRaises(F.Conflict):  # never replaces by renaming
+            F.rename({"s": "a", "p": "docs/r2.txt", "name": "s.txt"})
+        with self.assertRaises(F.Blocked):
+            F.rename({"s": "a", "p": "docs/r2.txt", "name": ".env"})
+        with self.assertRaises(F.Refused):
+            F.rename({"s": "a", "p": "", "name": "x"})
+        F.rename({"s": "a", "p": "docs", "name": "papers"})
+        self.assertTrue(os.path.isfile(os.path.join(self.a, "papers", "s.txt")))
+
+    def test_trash_and_purge(self):
+        write(os.path.join(self.a, "d", "f.txt"), "keep me")
+        write(os.path.join(self.a, ".trash", "someones-own-folder", "x"), "not ours")  # e.g. media/.trash/ai-manju-…
+        batch = F.trash_batch()
+        moved = F.move_to_trash(F.STORAGES["a"], "d/f.txt", batch)
+        self.assertEqual(moved, f".trash/{batch}/d/f.txt")
+        self.assertFalse(os.path.exists(os.path.join(self.a, "d", "f.txt")))
+        self.assertEqual(read(os.path.join(self.a, moved)), "keep me")
+        with self.assertRaises(F.Refused):  # nothing may be written into the trash by hand
+            F.resolve_write("a", f".trash/{batch}")
+        with self.assertRaises(F.Refused):
+            F.make_dir({"s": "a", "p": ".trash", "name": "x"})
+        self.assertEqual(F.purge_trash(), [])  # fresh: kept
+        later = time.time() + 31 * 86400
+        self.assertEqual(F.purge_trash(now=later), [("a", batch)])
+        self.assertFalse(os.path.exists(os.path.join(self.a, ".trash", batch)))
+        self.assertEqual(read(os.path.join(self.a, ".trash", "someones-own-folder", "x")), "not ours")
+        # The hidden trash is not listed unless asked for.
+        self.assertNotIn(".trash", [e["name"] for e in F.list_dir(F.STORAGES["a"], "", hidden=False)])
+
+    def test_upload(self):
+        F.upload(F.STORAGES["a"], "u.bin", 5, io.BytesIO(b"hello"), False, "t")
+        self.assertEqual(read(os.path.join(self.a, "u.bin")), "hello")
+        with self.assertRaises(F.Conflict):
+            F.upload(F.STORAGES["a"], "u.bin", 3, io.BytesIO(b"new"), False, "t")
+        F.upload(F.STORAGES["a"], "u.bin", 3, io.BytesIO(b"new"), True, "t")
+        self.assertEqual(read(os.path.join(self.a, "u.bin")), "new")
+        old = [os.path.join(dp, f) for dp, _, fs in os.walk(os.path.join(self.a, ".trash")) for f in fs]
+        self.assertEqual([read(p) for p in old], ["hello"])  # the replaced file went to the trash
+        with self.assertRaises(IOError):  # body shorter than its length: nothing is left behind
+            F.upload(F.STORAGES["a"], "short.bin", 10, io.BytesIO(b"abc"), False, "t")
+        self.assertEqual(sorted(os.listdir(self.a)), [".trash", "u.bin"])
+
+    def test_case_twins_conflict(self):
+        """On the Macs and Windows "A.txt" would replace "a.txt": a twin that differs only in case conflicts."""
+        write(os.path.join(self.a, "Report.pdf"), "old")
+        with self.assertRaises(F.Conflict) as c:
+            F.upload(F.STORAGES["a"], "report.PDF", 3, io.BytesIO(b"new"), False, "t")
+        self.assertEqual(c.exception.names, ["Report.pdf"])
+        with self.assertRaises(F.Conflict):
+            F.make_dir({"s": "a", "p": "", "name": "REPORT.pdf"})
+        F.rename({"s": "a", "p": "Report.pdf", "name": "report.pdf"})  # case-only rename of itself: fine
+        self.assertEqual(os.listdir(self.a), ["report.pdf"])
+        F.upload(F.STORAGES["a"], "REPORT.pdf", 3, io.BytesIO(b"new"), True, "t")  # overwrite trashes the twin
+        self.assertEqual(sorted(os.listdir(self.a)), [".trash", "REPORT.pdf"])
+
+    def test_transfer_plan_checks(self):
+        write(os.path.join(self.a, "d", "f.txt"))
+        write(os.path.join(self.b, "d", "f.txt"))
+        F.QUEUE.queue.clear()
+        with self.assertRaises(F.Refused):  # into itself
+            F.plan_transfer("t", {"op": "move", "items": [{"s": "a", "p": "d"}], "dst": {"s": "a", "p": "d"}})
+        with self.assertRaises(F.Refused):  # read-only target
+            F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "d"}], "dst": {"s": "app", "p": ""}})
+        with self.assertRaises(F.Refused):  # moving out of a read-only storage
+            F.plan_transfer("t", {"op": "move", "items": [{"s": "ro", "p": "d"}], "dst": {"s": "a", "p": ""}})
+        with self.assertRaises(F.Refused):  # a whole storage
+            F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": ""}], "dst": {"s": "b", "p": ""}})
+        with self.assertRaises(F.Conflict) as c:  # exists: ask first
+            F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "d"}], "dst": {"s": "b", "p": ""}})
+        self.assertEqual(c.exception.names, ["d"])
+        self.assertTrue(F.QUEUE.empty())  # nothing queued when refused
+        jobs = F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "d"}], "dst": {"s": "b", "p": ""}, "overwrite": True})
+        self.assertEqual(len(jobs), 1)
+        F.QUEUE.queue.clear()
+
+    def test_rclone_filter_matches_blocklist(self):
+        flt = F.rclone_filter()
+        self.assertIn(".ssh/**", flt["ExcludeRule"])
+        self.assertIn("library/launchagents/**", flt["ExcludeRule"])
+        self.assertTrue(flt["IgnoreCase"])
+        self.assertEqual(sum(r.startswith("{{(?i)") for r in flt["ExcludeRule"]), 2)
+
+    def test_write_blocked(self):
+        """Auto-start and auto-executed locations: readable, never writable, at any depth."""
+        for p in ["Library/LaunchAgents/x.plist", "library/launchagents", ".config/systemd/user/a.service", ".local/bin/x",
+                  "AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/a.lnk", ".gitconfig", "old/.bash_logout",
+                  "Documents/WindowsPowerShell/profile.ps1", ".config/autostart/x.desktop"]:
+            self.assertTrue(F.write_blocked(p), p)
+        for p in ["Library/Mobile Documents/x", ".config/nvim2", "bin/tool", "projects/.local/share/x", "Documents/a.ps1"]:
+            self.assertFalse(F.write_blocked(p), p)
+        os.makedirs(os.path.join(self.a, "Library"))
+        with self.assertRaises(F.WriteBlocked):
+            F.make_dir({"s": "a", "p": "Library", "name": "LaunchAgents"})
+        with self.assertRaises(F.WriteBlocked):
+            F.resolve_write("a", ".gitconfig")
+        # A folder holding systemd/user may not become .config, nor one holding LaunchAgents become Library.
+        write(os.path.join(self.a, "cfg", "systemd", "user", "evil.service"))
+        write(os.path.join(self.a, "u", "lib", "LaunchAgents", "x.plist"))
+        with self.assertRaises(F.WriteBlocked):
+            F.rename({"s": "a", "p": "cfg", "name": ".config"})
+        with self.assertRaises(F.WriteBlocked):
+            F.rename({"s": "a", "p": "u/lib", "name": "library"})
+        F.rename({"s": "a", "p": "u/lib", "name": "lib2"})  # any other name is fine
+        with self.assertRaises(F.WriteBlocked):  # trashing a launch agent is a write there too
+            F.resolve_write("a", "Library/LaunchAgents/x.plist")
+
+    def test_malformed_requests(self):
+        for body in [{"op": "copy", "items": ["a"], "dst": {"s": "a", "p": ""}}, {"op": "copy", "items": [{"s": "a", "p": "x"}], "dst": "a"}]:
+            with self.assertRaises(ValueError):
+                F.plan_transfer("t", body)
+
+    def test_audit_persisted(self):
+        F.audit("demo-user", "mkdir", "a", "docs", "ok")
+        F.audit("demo-user", "copy", "a", "docs", "ok", "b", "")
+        rows = F.audit_view()
+        self.assertEqual([r["action"] for r in rows], ["copy", "mkdir"])
+        self.assertEqual(rows[0]["dst_storage"], "b")
+
+
+RCLONE_BIN = os.environ.get("RCLONE") or shutil.which("rclone")
+
+
+@unittest.skipUnless(RCLONE_BIN, "no rclone binary")
+class Transfers(unittest.TestCase):
+    """copy/move jobs through a real `rclone rcd`, between two local storages, and the HTTP layer."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        with socket.socket() as so:
+            so.bind(("127.0.0.1", 0))
+            port = so.getsockname()[1]
+        F.RCLONE, F.RC_PORT, F.RC = RCLONE_BIN, port, f"http://127.0.0.1:{port}"
+        F.RCLONE_CONF = os.path.join(cls.tmp, "rclone.conf")
+        F.STORAGES.clear()
+        F.open_db(os.path.join(cls.tmp, "fh.db"))
+        cls.proc = F.start_rclone()
+        for _ in range(F.JOB_SLOTS):
+            threading.Thread(target=F.job_worker, daemon=True).start()
+        cls.server = F.Server(("127.0.0.1", 0), F.Handler)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.proc.terminate()
+        cls.proc.wait()
+        F.DB.close()
+        F.DB = None
+        shutil.rmtree(cls.tmp)
+
+    def setUp(self):
+        self.a, self.b = tempfile.mkdtemp(dir=self.tmp), tempfile.mkdtemp(dir=self.tmp)
+        F.STORAGES.clear()
+        F.STORAGES.update({"a": {"id": "a", "type": "local", "root": self.a, "readonly": False, "kind": "data"},
+                           "b": {"id": "b", "type": "local", "root": self.b, "readonly": False, "kind": "data"}})
+
+    def wait(self, ids):
+        for _ in range(200):
+            states = [F.JOBS[i]["state"] for i in ids]
+            if all(s in ("done", "failed", "cancelled") for s in states):
+                return [F.JOBS[i] for i in ids]
+            time.sleep(0.1)
+        self.fail("jobs did not finish")
+
+    def tree(self, root):
+        return sorted(os.path.relpath(os.path.join(dp, f), root) for dp, _, fs in os.walk(root) for f in fs)
+
+    def test_copy_dir_skips_credentials(self):
+        write(os.path.join(self.a, "proj", "readme.md"), "hi")
+        write(os.path.join(self.a, "proj", "sub", "data.csv"), "1,2")
+        write(os.path.join(self.a, "proj", ".git", "config"), "secret")
+        write(os.path.join(self.a, "proj", "sub", ".ENV"), "TOKEN=1")
+        write(os.path.join(self.a, "proj", "sub", ".SSH", "id_rsa"), "k")
+        write(os.path.join(self.a, "proj", "certs", "server.pem"), "k")
+        os.makedirs(os.path.join(self.a, "proj", "empty"))
+        os.symlink("/etc", os.path.join(self.a, "proj", "etc-link"))
+        [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "proj"}], "dst": {"s": "b", "p": ""}}))
+        self.assertEqual(job["state"], "done", job.get("error"))
+        self.assertEqual(self.tree(os.path.join(self.b, "proj")), ["readme.md", "sub/data.csv"])
+        self.assertTrue(os.path.isdir(os.path.join(self.b, "proj", "empty")))
+        self.assertTrue(os.path.exists(os.path.join(self.a, "proj", "readme.md")))  # a copy keeps the source
+
+    def test_dir_overwrite_keeps_path_in_trash(self):
+        write(os.path.join(self.a, "proj", "sub", "f.txt"), "new")
+        write(os.path.join(self.b, "proj", "sub", "f.txt"), "old")
+        [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "proj"}], "dst": {"s": "b", "p": ""},
+                                                "overwrite": True}))
+        self.assertEqual(job["state"], "done", job.get("error"))
+        trashed = [p for p in self.tree(self.b) if p.startswith(".trash/")]
+        self.assertEqual(len(trashed), 1)
+        self.assertTrue(trashed[0].endswith("/proj/sub/f.txt"), trashed)  # the folder name is kept
+
+    def test_overwrite_goes_to_trash(self):
+        write(os.path.join(self.a, "f.txt"), "new")
+        write(os.path.join(self.b, "f.txt"), "old")
+        with self.assertRaises(F.Conflict):
+            F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "f.txt"}], "dst": {"s": "b", "p": ""}})
+        [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "f.txt"}], "dst": {"s": "b", "p": ""},
+                                                "overwrite": True}))
+        self.assertEqual(job["state"], "done", job.get("error"))
+        self.assertEqual(read(os.path.join(self.b, "f.txt")), "new")
+        trashed = [p for p in self.tree(self.b) if p.startswith(".trash/")]
+        self.assertEqual(len(trashed), 1)
+        self.assertEqual(read(os.path.join(self.b, trashed[0])), "old")
+
+    def test_move_across_storages_leaves_credentials(self):
+        write(os.path.join(self.a, "m", "a.txt"), "a")
+        write(os.path.join(self.a, "m", "deep", "b.txt"), "b")
+        write(os.path.join(self.a, "m", ".aws", "credentials"), "k")
+        write(os.path.join(self.a, "solo.txt"), "s")
+        ids = F.plan_transfer("t", {"op": "move", "items": [{"s": "a", "p": "m"}, {"s": "a", "p": "solo.txt"}],
+                                    "dst": {"s": "b", "p": ""}})
+        for job in self.wait(ids):
+            self.assertEqual(job["state"], "done", job.get("error"))
+        self.assertEqual(self.tree(self.b), ["m/a.txt", "m/deep/b.txt", "solo.txt"])
+        self.assertEqual(self.tree(self.a), ["m/.aws/credentials"])  # protected files never leave
+
+    def test_move_within_storage_is_rename(self):
+        write(os.path.join(self.a, "x", "big.bin"), "data")
+        os.makedirs(os.path.join(self.a, "into"))
+        ino = os.stat(os.path.join(self.a, "x", "big.bin")).st_ino
+        [job] = self.wait(F.plan_transfer("t", {"op": "move", "items": [{"s": "a", "p": "x"}], "dst": {"s": "a", "p": "into"}}))
+        self.assertEqual(job["state"], "done", job.get("error"))
+        self.assertEqual(os.stat(os.path.join(self.a, "into", "x", "big.bin")).st_ino, ino)  # not copied
+
+    def test_move_out_of_trash(self):
+        write(os.path.join(self.a, "keep.txt"), "k")
+        moved = F.move_to_trash(F.STORAGES["a"], "keep.txt", F.trash_batch())
+        [job] = self.wait(F.plan_transfer("t", {"op": "move", "items": [{"s": "a", "p": moved}], "dst": {"s": "a", "p": ""}}))
+        self.assertEqual(job["state"], "done", job.get("error"))
+        self.assertEqual(read(os.path.join(self.a, "keep.txt")), "k")
+
+    def call(self, method, path, body=None, headers=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=10)
+        c.request(method, path, body=body, headers={"X-Filehub-User": "tester", **(headers or {})})
+        r = c.getresponse()
+        out = r.status, json.loads(r.read() or b"{}")
+        c.close()
+        return out
+
+    def test_http(self):
+        js = {"Content-Type": "application/json"}
+        self.assertEqual(self.call("POST", "/mkdir", json.dumps({"s": "a", "p": "", "name": "inbox"}), js)[0], 200)
+        code, out = self.call("PUT", "/upload?s=a&p=inbox&name=hello.txt", b"hello")
+        self.assertEqual((code, out["path"]), (200, "inbox/hello.txt"))
+        code, out = self.call("PUT", "/upload?s=a&p=inbox&name=hello.txt", b"again")
+        self.assertEqual((code, out["conflicts"]), (409, ["hello.txt"]))
+        self.assertEqual(self.call("PUT", "/upload?s=a&p=&name=.env", b"x")[0], 403)
+        code, out = self.call("POST", "/transfer", json.dumps({"op": "copy", "items": [{"s": "a", "p": "inbox"}],
+                                                                "dst": {"s": "b", "p": ""}}), js)
+        self.assertEqual(code, 200)
+        self.wait(out["jobs"])
+        self.assertEqual(read(os.path.join(self.b, "inbox", "hello.txt")), "hello")
+        code, out = self.call("POST", "/transfer", json.dumps({"op": "copy", "items": [{"s": "a", "p": "inbox"}],
+                                                                "dst": {"s": "b", "p": ""}}), js)
+        self.assertEqual((code, out["conflicts"]), (409, ["inbox"]))
+        # A large upload refused by a name clash still gets its 409 (the body is drained, not reset).
+        big = os.urandom(5 << 20)
+        code, out = self.call("PUT", "/upload?s=a&p=inbox&name=HELLO.txt", big)
+        self.assertEqual((code, out.get("conflicts")), (409, ["hello.txt"]))
+        code, out = self.call("POST", "/upload-check", json.dumps({"s": "a", "p": "inbox", "names": ["Hello.TXT", "new.bin"]}), js)
+        self.assertEqual((code, out["conflicts"]), (200, ["hello.txt"]))
+        self.assertEqual(self.call("POST", "/upload-check", json.dumps({"s": "a", "p": "", "names": [".gitconfig"]}), js)[0], 403)
+        self.assertEqual(self.call("POST", "/trash", json.dumps({"items": ["x"]}), js)[0], 400)
+        self.assertEqual(self.call("POST", "/trash", json.dumps({"items": [{"s": "a", "p": "inbox/hello.txt"}]}), js)[0], 200)
+        code, out = self.call("GET", "/audit")
+        actions = [(e["action"], e["result"]) for e in out["entries"]]
+        for want in [("mkdir", "ok"), ("upload", "ok"), ("upload", "blocked"), ("copy", "ok"), ("trash", "ok")]:
+            self.assertIn(want, actions)
+        self.assertEqual(self.call("GET", "/jobs")[1]["jobs"][0]["state"], "done")
 
 
 if __name__ == "__main__":

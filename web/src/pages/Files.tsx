@@ -1,18 +1,23 @@
 // 文件: one place for every storage (homelab develop.md 23.1). Left: the storages (TrueNAS datasets,
 // app volumes, each machine's home and data directories). Right: two panes side by side (one on
-// phones). Phase 2 is read-only: browse, preview, download. Dragging between panes to copy or move
-// comes in phase 3. Data: /api/files/* (backend/filehub.py through the dashboard backend).
-import { useCallback, useEffect, useMemo, useState } from "react";
+// phones). Phase 3: drag between the panes to copy (hold Shift or ⌘ to move), new folder, rename,
+// upload (buttons or drop files from the desktop), delete to the storage's .trash (purged after 30
+// days). Copies and moves are jobs on the server; their progress streams in at the bottom
+// (/api/files/events). Nothing is overwritten without asking. Phones: browse, preview, upload and
+// download only. Data: /api/files/* (backend/filehub.py through the dashboard backend).
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { AnimatePresence, motion } from "motion/react";
 import { IconClose } from "../components/icons";
 import { spring } from "../lib/motion";
-import type { FileEntry, FileStorage } from "../lib/types";
+import type { FileAudit, FileEntry, FileJob, FileRef, FileStorage } from "../lib/types";
 import { bytes } from "../widgets/infra/kit";
 
 const api = (path: string, q: Record<string, string>) => `/api/files${path}?${new URLSearchParams(q)}`;
 const fileUrl = (s: string, p: string, dl = false) => api("/file", { s, p, ...(dl ? { dl: "1" } : {}) });
 const join = (a: string, b: string) => (a ? `${a}/${b}` : b);
+const parent = (p: string) => p.split("/").slice(0, -1).join("/");
+const base = (p: string) => p.split("/").pop() ?? p;
 const date = (t: number) => (t ? new Date(t * 1000).toLocaleString("zh-CN", { year: "2-digit", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "");
 const ext = (n: string) => n.toLowerCase().split(".").pop() ?? "";
 const KIND = (n: string): "image" | "video" | "audio" | "pdf" | "text" | null => {
@@ -24,21 +29,92 @@ const KIND = (n: string): "image" | "video" | "audio" | "pdf" | "text" | null =>
   if (["txt", "md", "json", "yaml", "yml", "toml", "csv", "log", "py", "ts", "tsx", "js", "sh", "go", "rs", "html", "css", "xml", "ini", "conf", "srt", "tex", "bib"].includes(e)) return "text";
   return null;
 };
+const DRAG = "application/x-filehub";
+const MOVE_KEYS = (e: { shiftKey: boolean; metaKey: boolean }) => e.shiftKey || e.metaKey;
+
+type Reply = { status: number; j: { ok?: boolean; error?: string; conflicts?: string[]; [k: string]: unknown } };
+async function post(path: string, body: unknown): Promise<Reply> {
+  try {
+    const r = await fetch(`/api/files${path}`, { method: "POST", headers: { "X-Requested-With": "dashboard", "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    return { status: r.status, j: await r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` })) };
+  } catch {
+    return { status: 0, j: { ok: false, error: "网络错误" } };
+  }
+}
+
+function useMedia(q: string) {
+  const [m, setM] = useState(() => window.matchMedia(q).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(q);
+    const on = () => setM(mq.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, [q]);
+  return m;
+}
 
 type PaneState = { storage: string | null; path: string; entries: FileEntry[] | null; error: string | null; hidden: boolean };
 const empty: PaneState = { storage: null, path: "", entries: null, error: null, hidden: false };
 
 function usePane(initial: string | null) {
   const [st, setSt] = useState<PaneState>({ ...empty, storage: initial });
-  const load = useCallback((storage: string, path: string, hidden: boolean) => {
-    setSt((x) => ({ ...x, storage, path, hidden, entries: null, error: null }));
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const load = useCallback((storage: string, path: string, hidden: boolean, keepSel = false) => {
+    setSt((x) => ({ ...x, storage, path, hidden, entries: keepSel && x.storage === storage && x.path === path ? x.entries : null, error: null }));
+    if (!keepSel) setSel(new Set());
     fetch(api("/list", { s: storage, p: path, ...(hidden ? { hidden: "1" } : {}) }))
       .then((r) => r.json())
-      .then((j) => setSt((x) => (x.storage === storage && x.path === path ? { ...x, entries: j.ok ? j.entries : null, error: j.ok ? null : j.error || "读取失败" } : x)))
+      .then((j) => {
+        setSt((x) => (x.storage === storage && x.path === path ? { ...x, entries: j.ok ? j.entries : null, error: j.ok ? null : j.error || "读取失败" } : x));
+        if (j.ok) setSel((cur) => new Set([...cur].filter((n) => j.entries.some((e: FileEntry) => e.name === n))));
+      })
       .catch(() => setSt((x) => (x.storage === storage && x.path === path ? { ...x, error: "读取失败" } : x)));
   }, []);
   useEffect(() => { if (initial) load(initial, "", false); }, [initial, load]);
-  return { st, open: (s: string, p = "") => load(s, p, st.hidden), toggleHidden: () => st.storage && load(st.storage, st.path, !st.hidden) };
+  const toggle = (name: string) => setSel((cur) => { const n = new Set(cur); if (n.has(name)) n.delete(name); else n.add(name); return n; });
+  return {
+    st, sel, toggle, clearSel: () => setSel(new Set()), selectAll: () => setSel(new Set((st.entries ?? []).map((e) => e.name))),
+    open: (s: string, p = "") => load(s, p, st.hidden),
+    reload: () => { if (st.storage) load(st.storage, st.path, st.hidden, true); },
+    toggleHidden: () => st.storage && load(st.storage, st.path, !st.hidden),
+  };
+}
+type Pane = ReturnType<typeof usePane>;
+
+// ---------------------------------------------------------------- ask: confirm / name dialogs
+
+type AskOpts = { title: string; body?: ReactNode; input?: string; confirm: string; danger?: boolean };
+function useAsk(): [ReactNode, (o: AskOpts) => Promise<string | null>] {
+  const [cur, setCur] = useState<(AskOpts & { done: (v: string | null) => void }) | null>(null);
+  const [val, setVal] = useState("");
+  const ask = useCallback((o: AskOpts) => new Promise<string | null>((resolve) => {
+    setVal(o.input ?? "");
+    setCur({ ...o, done: (v) => { setCur(null); resolve(v); } });
+  }), []);
+  const node = (
+    <Dialog.Root open={Boolean(cur)} onOpenChange={(o) => !o && cur?.done(null)}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-40 bg-[#05030c]/80" />
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4">
+          <Dialog.Content aria-describedby={undefined} className="card pointer-events-auto flex w-full max-w-md flex-col gap-3 bg-[#140f2a] p-5">
+            <Dialog.Title className="label">{cur?.title}</Dialog.Title>
+            {cur?.body && <div className="text-[12.5px] text-muted">{cur.body}</div>}
+            <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); if (cur && (cur.input === undefined || val.trim())) cur.done(cur.input === undefined ? "ok" : val.trim()); }}>
+              {cur?.input !== undefined && (
+                <input autoFocus value={val} onChange={(e) => setVal(e.target.value)} onFocus={(e) => { const i = e.target.value.lastIndexOf("."); e.target.setSelectionRange(0, i > 0 ? i : e.target.value.length); }}
+                  className="rounded-md border border-white/10 bg-white/[0.04] px-3 py-2 text-[13px] text-ink outline-none focus:border-violet/60" />
+              )}
+              <div className="flex justify-end gap-2">
+                <button type="button" className="chip" onClick={() => cur?.done(null)}>取消</button>
+                <button type="submit" autoFocus={cur?.input === undefined} className={`chip ${cur?.danger ? "text-red" : "text-ink"}`}>{cur?.confirm}</button>
+              </div>
+            </form>
+          </Dialog.Content>
+        </div>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+  return [node, ask];
 }
 
 function Crumbs({ label, path, onGo }: { label: string; path: string; onGo: (p: string) => void }) {
@@ -56,41 +132,106 @@ function Crumbs({ label, path, onGo }: { label: string; path: string; onGo: (p: 
   );
 }
 
-function Pane({ pane, storages, active, onFocus, onPreview }: {
-  pane: ReturnType<typeof usePane>; storages: FileStorage[]; active: boolean; onFocus: () => void;
-  onPreview: (s: string, p: string) => void;
+type Actions = {
+  drop: (target: FileRef, e: React.DragEvent) => void;
+  mkdir: (dir: FileRef) => void;
+  upload: (dir: FileRef, files: File[]) => void;
+  rename: (item: FileRef) => void;
+  trash: (items: FileRef[]) => void;
+  send: (op: "copy" | "move", items: FileRef[], from: number) => void;
+};
+
+function Pane({ pane, index, side, storages, active, other, desktop, onFocus, onPreview, act }: {
+  pane: Pane; index: number; side: string; storages: FileStorage[]; active: boolean; other: FileStorage | null; desktop: boolean; onFocus: () => void;
+  onPreview: (s: string, p: string) => void; act: Actions;
 }) {
-  const { st, open, toggleHidden } = pane;
+  const { st, open, toggleHidden, sel, toggle } = pane;
   const s = storages.find((x) => x.id === st.storage);
+  const [over, setOver] = useState<string | null>(null); // "" = the pane itself, else a folder name
+  const fileInput = useRef<HTMLInputElement>(null);
+  const writable = Boolean(s && !s.readonly);
+  const picked = [...sel].map((n) => ({ s: st.storage!, p: join(st.path, n) }));
+  const dragOver = (target: string) => (e: React.DragEvent) => {
+    const t = e.dataTransfer.types;
+    if (!writable || !(t.includes(DRAG) || (t.includes("Files") && !t.includes(DRAG)))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = t.includes(DRAG) && MOVE_KEYS(e) ? "move" : "copy";
+    setOver(target);
+  };
+  const dropOn = (target: string) => (e: React.DragEvent) => {
+    if (!writable || !st.storage) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setOver(null);
+    act.drop({ s: st.storage, p: target ? join(st.path, target) : st.path }, e);
+  };
   return (
-    <section onMouseDown={onFocus} className={`card flex min-h-[460px] min-w-0 flex-col gap-2 p-4 transition-shadow ${active ? "ring-1 ring-violet/50" : ""}`}>
+    <section onMouseDown={onFocus} onDragOver={dragOver("")} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(null); }} onDrop={dropOn("")}
+      className={`card flex min-h-[460px] min-w-0 flex-col gap-2 p-4 transition-shadow ${active ? "ring-1 ring-violet/50" : ""} ${over === "" ? "ring-2 ring-green/60" : ""}`}>
       {!s ? (
-        <div className="flex flex-1 items-center justify-center text-[12px] text-faint">从左边选一个存储</div>
+        <div className="flex flex-1 flex-col items-center justify-center gap-1 text-[12px] text-faint">
+          <span className="chip">{side}</span>
+          <span>点左边的存储，会在这一栏打开</span>
+        </div>
       ) : (
         <>
           <div className="flex items-center gap-2">
+            <span className={`chip shrink-0 ${active ? "text-ink" : "text-faint"}`} title="点左边的存储会打开到当前栏">{side}</span>
             <Crumbs label={s.label} path={st.path} onGo={(p) => open(s.id, p)} />
-            <button type="button" onClick={toggleHidden} className={`chip ml-auto shrink-0 ${st.hidden ? "text-ink" : "text-faint"}`} title="显示以点开头的文件（凭据文件始终隐藏）">.隐藏</button>
+            <button type="button" onClick={toggleHidden} className={`chip ml-auto shrink-0 ${st.hidden ? "text-ink" : "text-faint"}`} title="显示以点开头的文件，包括回收站 .trash（凭据文件始终隐藏）">.隐藏</button>
           </div>
-          <div className="grid grid-cols-[minmax(0,1fr)_80px_120px] gap-2 border-b border-white/[0.06] pb-1 text-[10.5px] text-faint">
+          <div className="flex min-h-[26px] flex-wrap items-center gap-1.5 text-[11.5px]">
+            {!writable ? <span className="text-faint">只读存储</span> : (
+              <>
+                {desktop && <button type="button" className="chip" onClick={() => act.mkdir({ s: s.id, p: st.path })}>新建文件夹</button>}
+                <button type="button" className="chip" onClick={() => fileInput.current?.click()}>上传</button>
+                <input ref={fileInput} type="file" multiple hidden onChange={(e) => { const f = [...(e.target.files ?? [])]; e.target.value = ""; if (f.length) act.upload({ s: s.id, p: st.path }, f); }} />
+              </>
+            )}
+            {desktop && sel.size > 0 && (
+              <>
+                <span className="ml-1 text-faint">已选 {sel.size}</span>
+                {writable && sel.size === 1 && <button type="button" className="chip" onClick={() => act.rename(picked[0])}>重命名</button>}
+                {writable && <button type="button" className="chip text-red" onClick={() => act.trash(picked)}>删除</button>}
+                {other && !other.readonly && (
+                  <>
+                    <button type="button" className="chip" onClick={() => act.send("copy", picked, index)} title={`复制到另一栏（${other.label}）`}>复制到另一栏</button>
+                    {writable && <button type="button" className="chip" onClick={() => act.send("move", picked, index)} title={`移动到另一栏（${other.label}）`}>移动到另一栏</button>}
+                  </>
+                )}
+                <button type="button" className="chip text-faint" onClick={pane.clearSel}>取消选择</button>
+              </>
+            )}
+          </div>
+          <div className={`grid ${desktop ? "grid-cols-[18px_minmax(0,1fr)_80px_120px]" : "grid-cols-[minmax(0,1fr)_80px_120px]"} gap-2 border-b border-white/[0.06] pb-1 text-[10.5px] text-faint`}>
+            {desktop && <input type="checkbox" aria-label="全选" className="accent-violet" checked={Boolean(st.entries?.length) && sel.size === st.entries?.length}
+              onChange={(e) => (e.target.checked ? pane.selectAll() : pane.clearSel())} />}
             <span>名称</span><span className="text-right">大小</span><span className="hidden text-right sm:block">修改时间</span>
           </div>
           <div className="scroll-thin -mx-1 flex max-h-[62vh] flex-col overflow-y-auto">
             {st.path && (
               <button type="button" className="rounded px-1 py-1 text-left text-[12.5px] text-muted hover:bg-white/[0.04]"
-                onClick={() => open(s.id, st.path.split("/").slice(0, -1).join("/"))}>↩ 上一级</button>
+                onClick={() => open(s.id, parent(st.path))}>↩ 上一级</button>
             )}
             {st.error ? <div className="p-3 text-[12px] text-red">{st.error}</div>
               : !st.entries ? Array.from({ length: 6 }, (_, i) => <div key={i} className="m-1 h-5 animate-pulse rounded bg-white/[0.04]" />)
-              : st.entries.length === 0 ? <div className="p-3 text-[12px] text-faint">空文件夹</div>
+              : st.entries.length === 0 ? <div className="p-3 text-[12px] text-faint">空文件夹{writable ? (desktop ? "（可以把文件拖到这里）" : "") : ""}</div>
               : st.entries.map((e) => (
-                <button key={e.name} type="button" title={e.name}
-                  onClick={() => (e.dir ? open(s.id, join(st.path, e.name)) : onPreview(s.id, join(st.path, e.name)))}
-                  className="grid grid-cols-[minmax(0,1fr)_80px_120px] items-center gap-2 rounded px-1 py-1 text-left text-[12.5px] hover:bg-white/[0.04]">
-                  <span className={`truncate ${e.dir ? "text-ink" : "text-muted"}`}>{e.dir ? "📁 " : ""}{e.name}</span>
+                <div key={e.name} title={e.name} draggable={desktop}
+                  onDragStart={(ev) => {
+                    const items = sel.has(e.name) ? picked : [{ s: s.id, p: join(st.path, e.name) }];
+                    ev.dataTransfer.setData(DRAG, JSON.stringify(items));
+                    ev.dataTransfer.effectAllowed = "copyMove";
+                  }}
+                  onDragOver={e.dir ? dragOver(e.name) : undefined} onDrop={e.dir ? dropOn(e.name) : undefined}
+                  className={`grid ${desktop ? "grid-cols-[18px_minmax(0,1fr)_80px_120px]" : "grid-cols-[minmax(0,1fr)_80px_120px]"} items-center gap-2 rounded px-1 py-1 text-[12.5px] hover:bg-white/[0.04] ${sel.has(e.name) ? "bg-violet/10" : ""} ${over === e.name ? "ring-1 ring-green/70" : ""}`}>
+                  {desktop && <input type="checkbox" aria-label={`选择 ${e.name}`} className="accent-violet" checked={sel.has(e.name)} onChange={() => toggle(e.name)} />}
+                  <button type="button" className={`truncate text-left ${e.dir ? "text-ink" : "text-muted"}`}
+                    onClick={() => (e.dir ? open(s.id, join(st.path, e.name)) : onPreview(s.id, join(st.path, e.name)))}>{e.dir ? "📁 " : ""}{e.name}</button>
                   <span className="num text-right text-[11px] text-faint">{e.dir ? "" : bytes(e.size, 1)}</span>
                   <span className="num hidden text-right text-[11px] text-faint sm:block">{date(e.mtime)}</span>
-                </button>
+                </div>
               ))}
           </div>
         </>
@@ -148,11 +289,78 @@ function Preview({ target, onClose }: { target: { s: string; p: string } | null;
   );
 }
 
+const OPS: Record<string, string> = { copy: "复制", move: "移动", mkdir: "新建文件夹", rename: "重命名", trash: "删除", upload: "上传",
+  download: "下载", purge: "清理回收站", list: "浏览", file: "读取" };
+const PHASE: Record<string, string> = { copy: "传输", verify: "校验", cleanup: "删除源文件", rename: "改名" };
+const STATE: Record<string, string> = { queued: "排队", running: "进行中", done: "完成", failed: "失败", cancelled: "已取消" };
+
+type Upload = { id: number; name: string; loaded: number; total: number; state: "running" | "done" | "failed"; error?: string };
+
+function putFile(dir: FileRef, f: File, overwrite: boolean, onProgress: (n: number) => void): Promise<Reply> {
+  return new Promise((resolve) => {
+    const x = new XMLHttpRequest();
+    x.open("PUT", api("/upload", { s: dir.s, p: dir.p, name: f.name, ...(overwrite ? { overwrite: "1" } : {}) }));
+    x.setRequestHeader("X-Requested-With", "dashboard");
+    x.upload.onprogress = (e) => onProgress(e.loaded);
+    x.onload = () => { let j: Reply["j"]; try { j = JSON.parse(x.responseText); } catch { j = { ok: false, error: `HTTP ${x.status}` }; } resolve({ status: x.status, j }); };
+    x.onerror = () => resolve({ status: 0, j: { ok: false, error: "网络错误" } });
+    x.send(f);
+  });
+}
+
+function AuditLog({ open, onClose, label }: { open: boolean; onClose: () => void; label: (s: string) => string }) {
+  const [rows, setRows] = useState<FileAudit[] | null>(null);
+  const more = (before?: number) => fetch(api("/audit", before ? { before: String(before) } : {})).then((r) => r.json())
+    .then((j) => setRows((cur) => (before ? [...(cur ?? []), ...(j.entries ?? [])] : j.entries ?? []))).catch(() => setRows([]));
+  useEffect(() => { if (open) { setRows(null); more(); } }, [open]); // eslint-disable-line react-hooks/exhaustive-deps -- more() only sets state
+  return (
+    <Dialog.Root open={open} onOpenChange={(o) => !o && onClose()}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-40 bg-[#05030c]/85" />
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-8">
+          <Dialog.Content aria-describedby={undefined} className="card pointer-events-auto flex max-h-[88vh] w-full max-w-5xl flex-col overflow-hidden bg-[#140f2a]">
+            <div className="flex items-center gap-3 px-5 pt-4 pb-2">
+              <Dialog.Title className="label">操作日志</Dialog.Title>
+              <span className="text-[11px] text-faint">每次写入、下载和被拒绝的请求</span>
+              <Dialog.Close className="ml-auto rounded-md p-2 text-muted hover:bg-white/5 hover:text-ink"><IconClose size={18} /></Dialog.Close>
+            </div>
+            <div className="scroll-thin overflow-auto px-5 pb-5">
+              {!rows ? <div className="h-24 animate-pulse rounded bg-white/[0.03]" /> : rows.length === 0 ? <p className="text-[12px] text-faint">还没有记录</p> : (
+                <table className="w-full text-left text-[11.5px]">
+                  <tbody>
+                    {rows.map((r) => (
+                      <tr key={r.id} className="border-b border-white/[0.04] align-top">
+                        <td className="num py-1 pr-3 whitespace-nowrap text-faint">{date(r.at)}</td>
+                        <td className="py-1 pr-3 text-muted">{r.user}</td>
+                        <td className="py-1 pr-3 whitespace-nowrap text-ink">{OPS[r.action] ?? r.action}</td>
+                        <td className="py-1 pr-3 break-all text-muted">{label(r.storage)}:/{r.path}{r.dst_storage ? <span className="text-faint"> → {label(r.dst_storage)}:/{r.dst_path}</span> : null}</td>
+                        <td className={`py-1 whitespace-nowrap ${r.result === "ok" ? "text-green" : "text-red"}`} title={r.detail ?? ""}>{r.result}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+              {rows && rows.length > 0 && rows.length % 200 === 0 && <button type="button" className="chip mt-3" onClick={() => more(rows[rows.length - 1].id)}>更早的</button>}
+            </div>
+          </Dialog.Content>
+        </div>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
 export default function Files() {
   const [storages, setStorages] = useState<FileStorage[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [active, setActive] = useState(0);
   const [preview, setPreview] = useState<{ s: string; p: string } | null>(null);
+  const [jobs, setJobs] = useState<FileJob[]>([]);
+  const [uploads, setUploads] = useState<Upload[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [showLog, setShowLog] = useState(false);
+  const [askNode, ask] = useAsk();
+  const wide = useMedia("(min-width: 1280px)");
+  const desktop = useMedia("(min-width: 1024px) and (pointer: fine)");
   useEffect(() => {
     let alive = true;
     const load = () => fetch("/api/files/storages").then((r) => r.json())
@@ -163,27 +371,145 @@ export default function Files() {
     return () => { alive = false; clearInterval(t); };
   }, []);
   const panes = [usePane("nas-media"), usePane(null)];
+  const reloadRef = useRef(() => {});
+  reloadRef.current = () => panes.forEach((p) => p.reload());
+  const say = (m: string) => { setNotice(m); window.setTimeout(() => setNotice((c) => (c === m ? null : c)), 8000); };
+
+  // Job progress: server-sent events; a job that just ended refreshes the panes.
+  useEffect(() => {
+    const seen = new Map<number, string>();
+    const es = new EventSource("/api/files/events");
+    es.addEventListener("jobs", (e) => {
+      const list: FileJob[] = JSON.parse((e as MessageEvent).data).jobs ?? [];
+      let ended = false;
+      for (const j of list) {
+        const was = seen.get(j.id);
+        if (was && was !== j.state && ["done", "failed", "cancelled"].includes(j.state)) ended = true;
+        seen.set(j.id, j.state);
+      }
+      setJobs(list);
+      if (ended) reloadRef.current();
+    });
+    return () => es.close();
+  }, []);
+
+  const label = useCallback((id: string) => storages?.find((s) => s.id === id)?.label ?? id, [storages]);
   const groups = useMemo(() => {
     const m = new Map<string, FileStorage[]>();
     for (const s of storages ?? []) m.set(s.group, [...(m.get(s.group) ?? []), s]);
     return [...m.entries()];
   }, [storages]);
+
+  const transfer = async (op: "copy" | "move", items: FileRef[], dst: FileRef) => {
+    let r = await post("/transfer", { op, items, dst });
+    if (r.status === 409 && r.j.conflicts) {
+      const ok = await ask({
+        title: "目标里已有同名项目，覆盖吗？", confirm: "覆盖", danger: true,
+        body: <div className="flex flex-col gap-1"><span>被覆盖的旧文件会放进目标存储的回收站（30 天后清除）。</span>
+          <ul className="scroll-thin max-h-40 overflow-auto text-ink">{r.j.conflicts.map((n) => <li key={n} className="truncate">• {n}</li>)}</ul></div>,
+      });
+      if (!ok) return;
+      r = await post("/transfer", { op, items, dst, overwrite: true });
+    }
+    if (!r.j.ok) say(r.j.error || "操作失败");
+  };
+  const uploadSeq = useRef(1);
+  const upload = async (dir: FileRef, files: File[]) => {
+    const run = async (f: File, overwrite: boolean) => {
+      const id = uploadSeq.current++;
+      setUploads((u) => [{ id, name: f.name, loaded: 0, total: f.size, state: "running" as const }, ...u].slice(0, 20));
+      const r = await putFile(dir, f, overwrite, (n) => setUploads((u) => u.map((x) => (x.id === id ? { ...x, loaded: n } : x))));
+      setUploads((u) => (r.status === 409 ? u.filter((x) => x.id !== id)
+        : u.map((x) => (x.id === id ? { ...x, loaded: r.j.ok ? x.total : x.loaded, state: r.j.ok ? "done" : "failed", error: r.j.error } : x))));
+      return r;
+    };
+    // Ask filehub first, so a refusal or a name clash never waits for (or breaks) a large body.
+    const pre = await post("/upload-check", { ...dir, names: files.map((f) => f.name) });
+    if (!pre.j.ok) { say(pre.j.error || "不能上传到这里"); return; }
+    const taken = new Set((pre.j.conflicts ?? []).map((n) => n.toLowerCase()));
+    const conflicts: File[] = files.filter((f) => taken.has(f.name.toLowerCase()));
+    for (const f of files.filter((f) => !taken.has(f.name.toLowerCase()))) {
+      const r = await run(f, false);
+      if (r.status === 409) conflicts.push(f);
+    }
+    if (conflicts.length) {
+      const ok = await ask({ title: `${conflicts.length} 个文件已存在，覆盖吗？`, confirm: "覆盖", danger: true,
+        body: <div className="flex flex-col gap-1"><span>旧文件会放进回收站（30 天后清除）。</span>
+          <ul className="scroll-thin max-h-40 overflow-auto text-ink">{conflicts.map((f) => <li key={f.name} className="truncate">• {f.name}</li>)}</ul></div> });
+      if (ok) for (const f of conflicts) await run(f, true);
+    }
+    reloadRef.current();
+  };
+  const act: Actions = {
+    drop: (target, e) => {
+      const raw = e.dataTransfer.getData(DRAG);
+      if (raw) {
+        const items: FileRef[] = JSON.parse(raw);
+        const op = MOVE_KEYS(e) ? "move" : "copy";
+        if (items.some((i) => i.s === target.s && (parent(i.p) === target.p || i.p === target.p))) return; // dropped where it already is
+        void transfer(op, items, target);
+      } else if (e.dataTransfer.files.length) {
+        void upload(target, [...e.dataTransfer.files]);
+      }
+    },
+    mkdir: async (dir) => {
+      const name = await ask({ title: "新建文件夹", input: "新建文件夹", confirm: "创建" });
+      if (!name) return;
+      const r = await post("/mkdir", { ...dir, name });
+      if (!r.j.ok) say(r.status === 409 ? `已存在：${name}` : r.j.error || "失败");
+      reloadRef.current();
+    },
+    upload: (dir, files) => void upload(dir, files),
+    rename: async (item) => {
+      const name = await ask({ title: "重命名", input: base(item.p), confirm: "改名" });
+      if (!name || name === base(item.p)) return;
+      const r = await post("/rename", { ...item, name });
+      if (!r.j.ok) say(r.status === 409 ? `已存在：${name}` : r.j.error || "失败");
+      reloadRef.current();
+    },
+    trash: async (items) => {
+      const ok = await ask({ title: `删除 ${items.length} 项？`, confirm: "移到回收站", danger: true,
+        body: <div className="flex flex-col gap-1"><span>会移到这个存储的 .trash（打开“.隐藏”能看到），30 天后自动清除。</span>
+          <ul className="scroll-thin max-h-40 overflow-auto text-ink">{items.map((i) => <li key={i.p} className="truncate">• {base(i.p)}</li>)}</ul></div> });
+      if (!ok) return;
+      const r = await post("/trash", { items });
+      if (!r.j.ok) say(r.j.error || "删除失败");
+      reloadRef.current();
+    },
+    send: (op, items, from) => {
+      const other = panes[1 - from];
+      if (other.st.storage) void transfer(op, items, { s: other.st.storage, p: other.st.path });
+    },
+  };
+
+  // Where a click in the storage list opens: the focused pane, unless the other one is still empty.
+  const pick = (id: string) => {
+    let t = wide ? active : 0;
+    if (wide && panes[t].st.storage && !panes[1 - t].st.storage) t = 1 - t;
+    setActive(t);
+    panes[t].open(id);
+  };
+  const running = jobs.filter((j) => j.state === "running" || j.state === "queued").length + uploads.filter((u) => u.state === "running").length;
+  const shown = [...jobs.slice(0, 8)];
   if (err && !storages) return <div className="card mt-2 flex min-h-[140px] items-center justify-center p-5"><span className="num text-[12px] text-faint">$ {err}</span></div>;
   return (
     <div className="rise grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[220px_minmax(0,1fr)]">
       <aside className="card flex min-w-0 flex-col gap-3 p-4">
-        <span className="chip self-start">storage // {storages?.length ?? "…"}</span>
+        <div className="flex items-center gap-2">
+          <span className="chip self-start">storage // {storages?.length ?? "…"}</span>
+          {wide && <span className="ml-auto text-[10.5px] text-faint">打开到{active === 0 ? "左栏" : "右栏"}</span>}
+        </div>
         <div className="flex max-h-[30vh] flex-col gap-3 overflow-y-auto lg:max-h-none">
           {!storages ? <div className="h-40 animate-pulse rounded bg-white/[0.03]" /> : groups.map(([g, list]) => (
             <div key={g} className="flex flex-col gap-0.5">
               <div className="text-[10.5px] tracking-wide text-faint uppercase">{g}</div>
               {list.map((s) => (
-                <button key={s.id} type="button" onClick={() => panes[active].open(s.id)} disabled={s.online === false}
-                  className={`flex items-center gap-2 rounded px-2 py-1 text-left text-[12.5px] hover:bg-white/[0.05] disabled:cursor-not-allowed disabled:opacity-40 ${panes[active].st.storage === s.id ? "bg-white/[0.06] text-ink" : "text-muted"}`}>
+                <button key={s.id} type="button" onClick={() => pick(s.id)} disabled={s.online === false}
+                  className={`flex items-center gap-2 rounded px-2 py-1 text-left text-[12.5px] hover:bg-white/[0.05] disabled:cursor-not-allowed disabled:opacity-40 ${panes.some((p) => p.st.storage === s.id) ? "bg-white/[0.06] text-ink" : "text-muted"}`}>
                   <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${s.online === false ? "bg-faint" : s.online ? "bg-green" : "bg-amber"}`} />
                   <span className="min-w-0 truncate">{s.label}</span>
-                  {s.kind === "app" && <span className="num ml-auto shrink-0 text-[9.5px] text-faint">只读</span>}
-                  {s.total ? <span className="num ml-auto shrink-0 text-[10px] text-faint">{bytes(s.free ?? 0, 0)}</span> : null}
+                  {s.readonly && <span className="num ml-auto shrink-0 text-[9.5px] text-faint">只读</span>}
+                  {s.total ? <span className={`num shrink-0 text-[10px] text-faint ${s.readonly ? "" : "ml-auto"}`}>{bytes(s.free ?? 0, 0)}</span> : null}
                 </button>
               ))}
             </div>
@@ -194,16 +520,47 @@ export default function Files() {
         <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
           {panes.map((p, i) => (
             <div key={i} className={i === 1 ? "hidden xl:block" : ""}>
-              <Pane pane={p} storages={storages ?? []} active={active === i} onFocus={() => setActive(i)} onPreview={(s, path) => setPreview({ s, p: path })} />
+              <Pane pane={p} index={i} side={i === 0 ? "左栏" : "右栏"} storages={storages ?? []} active={wide && active === i} desktop={desktop}
+                other={wide ? storages?.find((s) => s.id === panes[1 - i].st.storage) ?? null : null}
+                onFocus={() => setActive(i)} onPreview={(s, path) => setPreview({ s, p: path })} act={act} />
             </div>
           ))}
         </div>
-        <div className="card flex items-center gap-3 px-4 py-2.5 text-[11.5px] text-faint">
-          <span className="chip">jobs // 0</span>
-          现在是只读阶段：可以浏览、预览、下载。在两栏之间拖动复制、移动和上传将在下一阶段开放。凭据文件（.ssh、.env、密钥等）始终隐藏。
+        <div className="card flex flex-col gap-2 px-4 py-2.5 text-[11.5px]">
+          <div className="flex flex-wrap items-center gap-3 text-faint">
+            <span className="chip">jobs // {running}</span>
+            <span className="min-w-0 flex-1">{desktop && wide ? "在两栏之间拖动 = 复制，按住 Shift 或 ⌘ 拖动 = 移动；从桌面拖文件进来 = 上传。覆盖前会先问。凭据文件（.ssh、.env、密钥等）始终隐藏，也不会被复制。" : "可以浏览、预览、下载和上传。复制、移动、改名和删除请用电脑。"}</span>
+            <button type="button" className="chip" onClick={() => setShowLog(true)}>操作日志</button>
+          </div>
+          {notice && <div className="text-red">{notice}</div>}
+          {[...uploads.slice(0, 5).map((u) => (
+            <div key={`u${u.id}`} className="grid grid-cols-[minmax(0,1fr)_minmax(80px,200px)_70px] items-center gap-3">
+              <span className="truncate text-muted">上传 {u.name}{u.error ? <span className="text-red"> · {u.error}</span> : null}</span>
+              <div className="h-1.5 overflow-hidden rounded bg-white/[0.06]"><div className={`h-full origin-left ${u.state === "failed" ? "bg-red" : "bg-violet"}`} style={{ transform: `scaleX(${u.total ? u.loaded / u.total : 1})` }} /></div>
+              <span className="num text-right text-faint">{u.state === "running" ? `${Math.round(u.total ? (100 * u.loaded) / u.total : 0)}%` : u.state === "done" ? "完成" : "失败"}</span>
+            </div>
+          )), ...shown.map((j) => {
+            const pct = j.total ? Math.min(100, (100 * j.bytes) / j.total) : j.state === "done" ? 100 : 0;
+            return (
+              <div key={j.id} className="grid grid-cols-[minmax(0,1fr)_minmax(80px,200px)_70px] items-center gap-3">
+                <span className="truncate text-muted" title={`${label(j.spec.src.s)}:/${j.spec.src.p} → ${label(j.spec.dst.s)}:/${j.spec.dst.p}${j.error ? "\n" + j.error : ""}`}>
+                  {OPS[j.op]} {base(j.spec.src.p)}{j.spec.dir ? "/" : ""} <span className="text-faint">{label(j.spec.src.s)} → {label(j.spec.dst.s)}{j.spec.dst.p ? `/${j.spec.dst.p}` : ""}</span>
+                  {j.state === "running" && j.phase ? <span className="text-faint"> · {PHASE[j.phase] ?? j.phase}{j.speed ? ` ${bytes(j.speed, 1)}/s` : ""}{j.current ? ` · ${base(j.current)}` : ""}</span> : null}
+                  {j.error ? <span className="text-red"> · {j.error}</span> : null}
+                </span>
+                <div className="h-1.5 overflow-hidden rounded bg-white/[0.06]"><div className={`h-full origin-left transition-transform ${j.state === "failed" ? "bg-red" : j.state === "done" ? "bg-green" : "bg-violet"}`} style={{ transform: `scaleX(${pct / 100})` }} /></div>
+                <span className="num flex items-center justify-end gap-1 text-faint">
+                  {j.state === "running" && j.total ? `${Math.round(pct)}%` : STATE[j.state]}
+                  {(j.state === "running" || j.state === "queued") && <button type="button" title="取消" className="rounded px-1 hover:text-red" onClick={() => void post("/cancel", { id: j.id })}>×</button>}
+                </span>
+              </div>
+            );
+          })]}
         </div>
       </div>
       <Preview target={preview} onClose={() => setPreview(null)} />
+      <AuditLog open={showLog} onClose={() => setShowLog(false)} label={label} />
+      {askNode}
     </div>
   );
 }

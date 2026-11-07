@@ -276,5 +276,103 @@ class AgentsProxy(Base):
             srv.shutdown()
 
 
+class FilesProxy(Base):
+    """文件 page writes: admin group, CSRF header, streamed upload, user forwarding, live events."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        seen = cls.seen = {}
+
+        class H(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def reply(self, code, body):
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                seen.update(method="POST", path=self.path, user=self.headers.get("X-Filehub-User"),
+                            body=self.rfile.read(int(self.headers["Content-Length"])))
+                self.reply(409, b'{"ok":false,"conflicts":["a"]}')
+
+            def do_PUT(self):
+                if "refuse" in self.path:  # answers early without reading the body, like filehub on a refusal
+                    self.close_connection = True
+                    return self.reply(409, b'{"ok":false,"conflicts":["big.bin"]}')
+                seen.update(method="PUT", path=self.path, user=self.headers.get("X-Filehub-User"),
+                            body=self.rfile.read(int(self.headers["Content-Length"])))
+                self.reply(200, b'{"ok":true}')
+
+            def do_GET(self):  # /events: one event, a pause, then a second one
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(b"event: jobs\ndata: 1\n\n")
+                self.wfile.flush()
+                time.sleep(1.5)
+                self.wfile.write(b"event: jobs\ndata: 2\n\n")
+                self.close_connection = True
+
+        port = free_port()
+        cls.fh = http.server.ThreadingHTTPServer(("127.0.0.1", port), H)
+        threading.Thread(target=cls.fh.serve_forever, daemon=True).start()
+        cls.saved = app.FILEHUB
+        app.FILEHUB = f"http://127.0.0.1:{port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        app.FILEHUB = cls.saved
+        cls.fh.shutdown()
+        super().tearDownClass()
+
+    def req(self, method, path, body, headers, groups="homelab-admins"):
+        h = {"X-Authentik-Username": "alice", "X-Authentik-Groups": groups, **headers}
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=body, method=method, headers=h)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as err:
+            return err.code, err.read()
+
+    def test_writes(self):
+        ok = {"X-Requested-With": "dashboard", "Content-Type": "application/json"}
+        body = json.dumps({"op": "copy"}).encode()
+        self.assertEqual(self.req("POST", "/api/files/transfer", body, ok, groups="users")[0], 403)
+        self.assertEqual(self.req("POST", "/api/files/transfer", body, {"Content-Type": "application/json"})[0], 403)
+        self.assertEqual(self.req("POST", "/api/files/nope", body, ok)[0], 404)
+        code, out = self.req("POST", "/api/files/transfer", body, ok)
+        self.assertEqual((code, json.loads(out)["conflicts"]), (409, ["a"]))  # filehub's answer, as is
+        self.assertEqual((self.seen["path"], self.seen["user"], self.seen["body"]), ("/transfer", "alice", body))
+
+    def test_upload(self):
+        data = os.urandom(700_000)
+        # Refused before the body is read (small bodies: a large unread one resets the connection).
+        self.assertEqual(self.req("PUT", "/api/files/upload?s=a&p=&name=x.bin", b"x", {})[0], 403)  # no CSRF header
+        self.assertEqual(self.req("PUT", "/api/files/upload?s=a", b"x", {"X-Requested-With": "dashboard"}, groups="")[0], 403)
+        code, _ = self.req("PUT", "/api/files/upload?s=a&p=&name=x.bin", data, {"X-Requested-With": "dashboard"})
+        self.assertEqual(code, 200)
+        self.assertEqual((self.seen["method"], self.seen["path"], self.seen["body"]), ("PUT", "/upload?s=a&p=&name=x.bin", data))
+
+    def test_early_answer_is_relayed(self):
+        code, out = self.req("PUT", "/api/files/upload?refuse=1", os.urandom(5 << 20), {"X-Requested-With": "dashboard"})
+        self.assertEqual((code, json.loads(out)["conflicts"]), (409, ["big.bin"]))
+
+    def test_events_are_not_buffered(self):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/files/events",
+                                     headers={"X-Authentik-Username": "alice", "X-Authentik-Groups": "homelab-admins"})
+        start = time.monotonic()
+        with urllib.request.urlopen(req, timeout=5) as r:
+            first = r.read1(100)
+            self.assertIn(b"data: 1", first)
+            self.assertLess(time.monotonic() - start, 1.2)  # arrived before the second event was written
+
+
 if __name__ == "__main__":
     unittest.main()

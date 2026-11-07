@@ -1,9 +1,17 @@
 # filehub: the 文件 page's file service (backend/filehub.py; homelab develop.md 23.1). Same image as the
 # dashboard, so CI bumps both. Runs on k8s02: the TrueNAS NFS exports allow that node (192.168.10.31),
-# and it sits on the same Proxmox host as TrueNAS. Phase 2 is read-only everywhere: NFS volumes are
-# mounted read-only and the SFTP key is restricted to `sftp-server -R` on every machine. Only the
-# dashboard pods may reach it (homelab 84-dashboard.yaml: NetworkPolicy and AuthorizationPolicy).
-# Secret filehub-ssh (key, known_hosts) comes from homelab scripts/setup_filehub.py.
+# and it sits on the same Proxmox host as TrueNAS. Phase 3 writes (copy, move, upload, trash): a storage
+# is writable when "readonly" is false here AND its mount/key allows it. Read-only on purpose: the app
+# volumes (Immich, Paperless; filehub refuses writes to kind "app" whatever this says, and they are
+# mounted read-only) and sync/skills (the receiving end of a send-only Syncthing folder; the TrueNAS
+# share itself is read-only). The SFTP key is `restrict,command="sftp-server"` (no -R) on every machine
+# since phase 3. NFS writes: media, reports and obsidian map every client to the dataset owner (mapall),
+# so uid 10001 writes as that owner; nas-a/b/c (root-owned Proxmox storage, maproot only) give uid 10001
+# an ACL (homelab scripts/setup_filehub.py --write). Writes to auto-start paths are refused in filehub.
+# "via": "tailscale" storages (the MacBook) stay hidden until FILEHUB_TS_SOCKS is set (develop.md 23.1).
+# Only the dashboard pods may reach it (homelab 84-dashboard.yaml: NetworkPolicy and AuthorizationPolicy).
+# Secret filehub-ssh (key, known_hosts) comes from homelab scripts/setup_filehub.py. PVC filehub-state
+# (jobs, audit log; local-path on k8s02) comes from homelab 84-dashboard.yaml.
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: filehub-config}
@@ -17,7 +25,7 @@ data:
         "type": "local",
         "root": "/mnt/nas/nas-media",
         "kind": "data",
-        "readonly": true
+        "readonly": false
       },
       {
         "id": "nas-a",
@@ -26,7 +34,7 @@ data:
         "type": "local",
         "root": "/mnt/nas/nas-a",
         "kind": "data",
-        "readonly": true
+        "readonly": false
       },
       {
         "id": "nas-b",
@@ -35,7 +43,7 @@ data:
         "type": "local",
         "root": "/mnt/nas/nas-b",
         "kind": "data",
-        "readonly": true
+        "readonly": false
       },
       {
         "id": "nas-c",
@@ -44,7 +52,7 @@ data:
         "type": "local",
         "root": "/mnt/nas/nas-c",
         "kind": "data",
-        "readonly": true
+        "readonly": false
       },
       {
         "id": "nas-reports",
@@ -53,7 +61,7 @@ data:
         "type": "local",
         "root": "/mnt/nas/nas-reports",
         "kind": "data",
-        "readonly": true
+        "readonly": false
       },
       {
         "id": "nas-obsidian",
@@ -62,7 +70,7 @@ data:
         "type": "local",
         "root": "/mnt/nas/nas-obsidian",
         "kind": "data",
-        "readonly": true
+        "readonly": false
       },
       {
         "id": "nas-skills",
@@ -100,7 +108,7 @@ data:
         "user": "debian",
         "root": "/home/debian",
         "kind": "host",
-        "readonly": true
+        "readonly": false
       },
       {
         "id": "orca02-home",
@@ -111,7 +119,7 @@ data:
         "user": "debian",
         "root": "/home/debian",
         "kind": "host",
-        "readonly": true
+        "readonly": false
       },
       {
         "id": "media01-home",
@@ -122,7 +130,7 @@ data:
         "user": "debian",
         "root": "/home/debian",
         "kind": "host",
-        "readonly": true
+        "readonly": false
       },
       {
         "id": "ubuntu-5090-home",
@@ -133,7 +141,7 @@ data:
         "user": "user",
         "root": "/home/user",
         "kind": "host",
-        "readonly": true
+        "readonly": false
       },
       {
         "id": "ubuntu-5090-data",
@@ -144,7 +152,7 @@ data:
         "user": "user",
         "root": "/mnt/data",
         "kind": "host",
-        "readonly": true
+        "readonly": false
       },
       {
         "id": "macmini-home",
@@ -155,7 +163,7 @@ data:
         "user": "user",
         "root": "/Users/user",
         "kind": "host",
-        "readonly": true
+        "readonly": false
       },
       {
         "id": "pve01-files",
@@ -166,7 +174,7 @@ data:
         "user": "files",
         "root": "/mnt/pve/hdd/files",
         "kind": "host",
-        "readonly": true
+        "readonly": false
       },
       {
         "id": "win-station-home",
@@ -177,7 +185,7 @@ data:
         "user": "demo-user",
         "root": "/C:/Users/demo-user",
         "kind": "host",
-        "readonly": true
+        "readonly": false
       },
       {
         "id": "win-station-y",
@@ -188,7 +196,19 @@ data:
         "user": "demo-user",
         "root": "/Y:",
         "kind": "host",
-        "readonly": true
+        "readonly": false
+      },
+      {
+        "id": "mbp-home",
+        "label": "MacBook ~",
+        "group": "mbp",
+        "type": "sftp",
+        "via": "tailscale",
+        "host": "100.64.0.10",
+        "user": "user",
+        "root": "/Users/user",
+        "kind": "host",
+        "readonly": false
       }
     ]
 ---
@@ -216,22 +236,24 @@ spec:
           env:
             - {name: PORT, value: "8090"}
             - {name: FILEHUB_STORAGES, value: /config/storages.json}
+            - {name: FILEHUB_STATE, value: /state/filehub.db}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           readinessProbe: {httpGet: {path: /healthz, port: 8090}, initialDelaySeconds: 3, periodSeconds: 10}
           livenessProbe: {httpGet: {path: /healthz, port: 8090}, initialDelaySeconds: 10, periodSeconds: 30}
           resources:
             requests: {cpu: 20m, memory: 64Mi}
-            limits: {memory: 512Mi}
+            limits: {memory: 1Gi}
           volumeMounts:
             - {name: config, mountPath: /config, readOnly: true}
             - {name: ssh, mountPath: /secret/ssh, readOnly: true}
             - {name: tmp, mountPath: /tmp}
-            - {name: nas-media, mountPath: /mnt/nas/nas-media, readOnly: true}
-            - {name: nas-a, mountPath: /mnt/nas/nas-a, readOnly: true}
-            - {name: nas-b, mountPath: /mnt/nas/nas-b, readOnly: true}
-            - {name: nas-c, mountPath: /mnt/nas/nas-c, readOnly: true}
-            - {name: nas-reports, mountPath: /mnt/nas/nas-reports, readOnly: true}
-            - {name: nas-obsidian, mountPath: /mnt/nas/nas-obsidian, readOnly: true}
+            - {name: state, mountPath: /state}
+            - {name: nas-media, mountPath: /mnt/nas/nas-media}
+            - {name: nas-a, mountPath: /mnt/nas/nas-a}
+            - {name: nas-b, mountPath: /mnt/nas/nas-b}
+            - {name: nas-c, mountPath: /mnt/nas/nas-c}
+            - {name: nas-reports, mountPath: /mnt/nas/nas-reports}
+            - {name: nas-obsidian, mountPath: /mnt/nas/nas-obsidian}
             - {name: nas-skills, mountPath: /mnt/nas/nas-skills, readOnly: true}
             - {name: app-immich, mountPath: /mnt/nas/app-immich, readOnly: true}
             - {name: app-paperless, mountPath: /mnt/nas/app-paperless, readOnly: true}
@@ -239,12 +261,13 @@ spec:
         - {name: config, configMap: {name: filehub-config}}
         - {name: ssh, secret: {secretName: filehub-ssh, defaultMode: 0440}}
         - {name: tmp, emptyDir: {sizeLimit: 1Gi}}
-        - {name: nas-media, nfs: {server: 192.168.10.58, path: /mnt/tank/media, readOnly: true}}
-        - {name: nas-a, nfs: {server: 192.168.10.58, path: /mnt/tank/nas-a, readOnly: true}}
-        - {name: nas-b, nfs: {server: 192.168.10.58, path: /mnt/tank/nas-b, readOnly: true}}
-        - {name: nas-c, nfs: {server: 192.168.10.58, path: /mnt/tank/nas-c, readOnly: true}}
-        - {name: nas-reports, nfs: {server: 192.168.10.58, path: /mnt/tank/reports, readOnly: true}}
-        - {name: nas-obsidian, nfs: {server: 192.168.10.58, path: /mnt/example/demo-vault, readOnly: true}}
+        - {name: state, persistentVolumeClaim: {claimName: filehub-state}}
+        - {name: nas-media, nfs: {server: 192.168.10.58, path: /mnt/tank/media}}
+        - {name: nas-a, nfs: {server: 192.168.10.58, path: /mnt/tank/nas-a}}
+        - {name: nas-b, nfs: {server: 192.168.10.58, path: /mnt/tank/nas-b}}
+        - {name: nas-c, nfs: {server: 192.168.10.58, path: /mnt/tank/nas-c}}
+        - {name: nas-reports, nfs: {server: 192.168.10.58, path: /mnt/tank/reports}}
+        - {name: nas-obsidian, nfs: {server: 192.168.10.58, path: /mnt/example/demo-vault}}
         - {name: nas-skills, nfs: {server: 192.168.10.58, path: /mnt/tank/sync/skills, readOnly: true}}
         - {name: app-immich, nfs: {server: 192.168.10.58, path: /mnt/tank/immich, readOnly: true}}
         - {name: app-paperless, nfs: {server: 192.168.10.58, path: /mnt/tank/paperless, readOnly: true}}
