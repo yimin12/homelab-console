@@ -383,7 +383,7 @@
    "name": "GitHub",
    "group": "personal",
    "title": "github.com/yimin12",
-   "desc": "代码仓库",
+   "desc": "代码镜像（主仓库已迁到 Forgejo）",
    "href": "https://github.com/yimin12",
    "ping": null,
    "icon": "/icons/github.png"
@@ -409,13 +409,23 @@
    "icon": "/icons/ai-usage.svg"
   },
   {
+   "id": "forgejo",
+   "name": "Forgejo",
+   "group": "dev",
+   "title": "git.dev.example.com",
+   "desc": "自建代码仓库（主仓库）",
+   "href": "https://git.dev.example.com/yimin12",
+   "ping": "https://git.dev.example.com/api/healthz",
+   "icon": "/icons/forgejo.svg"
+  },
+  {
    "id": "ci-cd",
    "name": "CI/CD",
    "group": "dev",
-   "title": "GitHub Actions",
+   "title": "Forgejo Actions",
    "desc": "star-monitor 的测试、镜像、部署流水线",
-   "href": "https://github.com/yimin12/star-monitor/actions",
-   "ping": null,
+   "href": "https://git.dev.example.com/yimin12/star-monitor/actions",
+   "ping": "https://git.dev.example.com/api/healthz",
    "icon": "/icons/ci-cd.svg"
   }
  ]
