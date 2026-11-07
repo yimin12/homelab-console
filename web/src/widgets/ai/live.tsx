@@ -2,7 +2,8 @@
 // pve01 polls every machine each minute (homelab hosts/pve/ai-usage, ai_usage.py live). Claude Code
 // reports each open session's own status: running (a turn in progress), background (the turn ended
 // but a command it started still runs, e.g. a backtest) or idle (waiting for a person). Codex is
-// running between task_started and task_complete. The detail sheet lists every session.
+// running between task_started and task_complete. One panel per instance (orca01, orca02, macmini, ...)
+// lists all of its sessions; the detail sheet shows the same lists untruncated.
 import { Card } from "../../components/Card";
 import type { AiLiveNode, AiLiveSession, AiLiveState, AiLiveTopic } from "../../lib/types";
 import { ago } from "./format";
@@ -43,40 +44,60 @@ function SessionRow({ s }: { s: AiLiveSession }) {
 const shown = (n: AiLiveNode, stale?: boolean): AiLiveNode => (stale && n.state !== "offline" ? { ...n, state: "unknown" } : n);
 const sessionKey = (x: AiLiveSession, i: number) => `${x.tool}:${x.id || x.project}:${i}`;
 
-function NodeTile({ n }: { n: AiLiveNode }) {
-  const s = STATE[n.state];
-  const busy = n.sessions.filter((x) => x.state !== "idle");  // running first, then background (server order)
+// Instances in a fixed order, so panels do not jump around as states change.
+const ORDER = ["orca01", "orca02", "macmini", "mbp"];
+const rank = (node: string) => (ORDER.includes(node) ? ORDER.indexOf(node) : ORDER.length);
+const byInstance = (a: AiLiveNode, b: AiLiveNode) => rank(a.node) - rank(b.node) || a.node.localeCompare(b.node);
+
+function TaskRow({ x }: { x: AiLiveSession }) {
+  const st = STATE[x.state];
+  const idle = x.state === "idle";
   return (
-    <div className="inner flex min-w-0 flex-col gap-2 px-3 py-2.5">
+    <div className="grid grid-cols-[8px_minmax(0,1fr)_auto] items-center gap-2 text-[12px]" title={x.title || x.project}>
+      <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
+      <span className={`min-w-0 truncate ${idle ? "text-faint" : "text-muted"}`}>
+        <span className={idle ? "text-faint" : "text-ink"}>{x.project}</span>{x.title ? ` · ${x.title}` : ""}
+      </span>
+      <span className="num shrink-0 text-right text-[10.5px]">
+        <span className={st.text}>{st.label}</span><span className="text-faint"> · {ago(x.last)}</span>
+      </span>
+    </div>
+  );
+}
+
+function InstancePanel({ n }: { n: AiLiveNode }) {
+  const s = STATE[n.state];
+  const counts: [number, string, string][] = [[n.running, "运行", "text-green"], [n.background, "后台", "text-cyan"], [n.idle, "空闲", "text-faint"]];
+  return (
+    <div className="inner flex min-w-0 flex-col gap-2.5 px-3.5 py-3">
       <div className="flex items-center gap-2">
         <Dot state={n.state} />
-        <span className="truncate text-[13px] text-ink">{n.node}</span>
-        <span className={`num ml-auto shrink-0 text-[11px] ${s.text}`}>
-          {s.label}{n.state === "running" && n.running > 1 ? ` ×${n.running}` : ""}{n.state === "running" && n.background ? ` · 后台 ${n.background}` : n.state === "background" && n.background > 1 ? ` ×${n.background}` : ""}
+        <span className="truncate text-[14px] text-ink">{n.node}</span>
+        <span className={`num text-[11px] ${s.text}`}>{s.label}</span>
+        <span className="num ml-auto shrink-0 text-[11px]">
+          {counts.map(([v, label, cls], i) => (
+            <span key={label} className={v ? cls : "text-faint/50"}>{i ? " · " : ""}{label} {v}</span>
+          ))}
         </span>
       </div>
-      {n.state === "running" || n.state === "background" ? (
-        <div className="flex min-w-0 flex-col gap-1">
-          {busy.slice(0, 3).map((x, i) => (
-            <div key={sessionKey(x, i)} className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted" title={x.title || x.project}>
-              <span className={`h-1 w-1 shrink-0 rounded-full ${STATE[x.state].dot}`} />
-              <span className="truncate">{x.project}{x.title ? ` · ${x.title}` : ""}</span>
-            </div>
-          ))}
-          {busy.length > 3 && <div className="text-[11px] text-faint">还有 {busy.length - 3} 个</div>}
+      <div className="h-px bg-white/[0.06]" />
+      {n.state === "offline" || n.state === "unknown" ? (
+        <div className="num text-[12px] text-faint">
+          {n.state === "offline" ? "连不上这台机器" : n.polled ? `上次轮询 ${ago(n.polled)}，状态未知` : "从未轮询"}
+        </div>
+      ) : n.sessions.length ? (
+        <div className="flex max-h-[232px] min-w-0 flex-col gap-1.5 overflow-y-auto pr-1">
+          {n.sessions.map((x, i) => <TaskRow key={sessionKey(x, i)} x={x} />)}
         </div>
       ) : (
-        <div className="num truncate text-[11px] text-faint">
-          {n.state === "offline" ? "连不上这台机器" : n.state === "unknown" ? (n.polled ? `上次轮询 ${ago(n.polled)}` : "从未轮询") :
-            n.idle ? `${n.idle} 个会话等待输入` : "没有打开的会话"}
-        </div>
+        <div className="text-[12px] text-faint">没有打开的会话</div>
       )}
     </div>
   );
 }
 
 export function LiveCard({ d }: { d: AiLiveTopic }) {
-  const nodes = d.nodes.map((n) => shown(n, d.stale));
+  const nodes = d.nodes.map((n) => shown(n, d.stale)).sort(byInstance);
   const idle = nodes.filter((n) => n.state === "idle").length;
   const detail = (
     <div className="flex flex-col gap-5">
@@ -98,8 +119,8 @@ export function LiveCard({ d }: { d: AiLiveTopic }) {
       aside={<span className="num text-[11px]">
         <span className="text-green">{d.running} 个运行中</span> <span className="text-cyan">· {d.background} 个后台</span> <span className="text-faint">· {idle} 台空闲{d.stale ? " · 数据过期" : ""}</span>
       </span>}>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
-        {nodes.map((n) => <NodeTile key={n.node} n={n} />)}
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+        {nodes.map((n) => <InstancePanel key={n.node} n={n} />)}
       </div>
     </Card>
   );
