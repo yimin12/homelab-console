@@ -106,7 +106,10 @@ def agents_call(method, path, user="dashboard", body=None):
                                           "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=15) as r:
-            return r.status, r.read(), r.headers.get("Content-Type", "application/json")
+            # Never pass the hub's content type through: reports are model-written, so anything that
+            # is not JSON is served as plain text (no HTML under the dashboard's origin).
+            up = (r.headers.get("Content-Type") or "").split(";")[0].strip()
+            return r.status, r.read(), ("application/json" if up == "application/json" else "text/plain; charset=utf-8")
     except urllib.error.HTTPError as err:
         return err.code, err.read() or b"{}", "application/json"
     except (urllib.error.URLError, OSError):
@@ -274,7 +277,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.stream(urllib.parse.parse_qs(query).get("topics", [""])[0])
         if path.startswith("/api/agents/tasks/"):
             rest = path[len("/api/agents/tasks/"):].split("/")
-            if rest[0].isdigit() and rest[1:] in ([], ["report"]):
+            if rest[0].isascii() and rest[0].isdigit() and rest[1:] in ([], ["report"]):
                 code, body, ctype = agents_call("GET", "/api/tasks/" + "/".join(rest), user["username"])
                 return self.send(code, body, ctype)
         if path.startswith("/api/"):
@@ -290,16 +293,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.headers.get("X-Requested-With") != "dashboard" or \
                 not (self.headers.get("Content-Type") or "").startswith("application/json"):
             return self.send(403, b'{"error":"forbidden"}')
-        n = int(self.headers.get("Content-Length") or 0)
-        if n > 64_000:
-            return self.send(413, b'{"error":"too large"}')
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self.send(400, b'{"error":"bad length"}')
+        if not 0 <= n <= 64_000:
+            return self.send(413 if n > 0 else 400, b'{"error":"bad length"}')
         body = self.rfile.read(n)
         target = None
         if path == "/api/agents/messages":
             target = "/api/messages"
         elif path.startswith("/api/agents/tasks/") and path.endswith("/messages"):
             tid = path[len("/api/agents/tasks/"):-len("/messages")]
-            target = f"/api/tasks/{tid}/messages" if tid.isdigit() else None
+            target = f"/api/tasks/{tid}/messages" if tid.isascii() and tid.isdigit() else None
         if not target:
             return self.send(404, b'{"error":"not found"}')
         code, out, ctype = agents_call("POST", target, user["username"], body)

@@ -133,8 +133,6 @@ class Ping(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(app.HERE, "..", "web", "public", a["icon"].lstrip("/"))), a["icon"])
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class AgentsProxy(Base):
@@ -192,3 +190,7 @@ class AgentsProxy(Base):
         finally:
             app.AGENTS_URL, app.AGENTS_TOKEN = saved
             srv.shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main()
