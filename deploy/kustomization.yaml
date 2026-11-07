@@ -6,4 +6,4 @@ namespace: dashboard
 resources: [dashboard.yaml]
 images:
   - name: ghcr.io/yimin12/homelab-dashboard
-    newTag: sha-e1a4ec94665514856cdca23f2638dbc9e55e4309
+    newTag: sha-1d1755b69aa565423580346bc9bc6bb2b48eca58
