@@ -5,6 +5,8 @@
   GET /api/topic/<name>          one snapshot, e.g. /api/topic/me
   GET /api/stream?topics=a,b     server-sent events: the current snapshot of each topic at once,
                                  then a new event whenever a topic's data changes
+  GET /api/media/item?s=&p=      文件 page: the Jellyfin item of a nas-media video (admins)
+  GET /api/media/hls/<id>/<sub>  文件 page: Jellyfin's HLS transcode of that item, proxied (admins)
   GET /<anything else>           the React app (web/dist); unknown paths get index.html
 
 Auth: the dashboard sits behind Authentik's proxy, which adds X-Authentik-Username to every request
@@ -22,10 +24,12 @@ import json
 import mimetypes
 import os
 import queue
+import re
 import socketserver
 import ssl
 import threading
 import time
+import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -50,7 +54,9 @@ HEARTBEAT = 20
 # Agent system hub (homelab develop.md 24); its API key comes from Secret dashboard/agents-hub.
 AGENTS_URL = os.environ.get("AGENTS_URL", "http://hub.agents.svc:8080")
 AGENTS_TOKEN = os.environ.get("AGENTS_TOKEN", "")
-CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; "
+# media-src blob: is for the 文件 page's transcoded videos: hls.js feeds the <video> through Media
+# Source Extensions, whose object URL is a blob:. Nothing else on the page creates media blobs.
+CSP = ("default-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; "
        "font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
@@ -130,6 +136,122 @@ def load_agents():
     if code != 200:
         return {"ok": False, "error": json.loads(body or b"{}").get("error", f"HTTP {code}")}
     return json.loads(body)
+
+
+# ---------------------------------------------------------------- videos the browser cannot decode
+
+# The 文件 page plays a video natively when it can. When the browser cannot decode it (MPEG-4 Part 2,
+# HEVC in Chrome, ...) and it lives on storage nas-media, Jellyfin on media01 (NVENC) transcodes it
+# to H.264 HLS. The browser never talks to Jellyfin (CSP media-src 'self', and the API key stays
+# here): it gets the item id from /api/media/item and then fetches the playlists and segments
+# through /api/media/hls/<id>/..., which only reaches Jellyfin's HLS paths of that one item.
+MEDIA_STORAGE = "nas-media"
+MEDIA_ROOT = "/media/"  # the Jellyfin container mounts TrueNAS tank/media (storage nas-media's root) here
+MEDIA_ITEM_RE = re.compile(r"[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# Everything Jellyfin's dynamic HLS answers with, relative to /Videos/<id>/: the master playlist, the
+# variant playlist, and segments (hls1/<playlist>/<n>.ts, or .mp4 with -1.mp4 as the fMP4 init part).
+MEDIA_HLS_RE = re.compile(r"(?:master|main)\.m3u8|hls1/[A-Za-z0-9_]{1,32}/-?\d{1,7}\.(?:ts|mp4|m4s)")
+MEDIA_SECRET_PARAMS = {"api_key", "apikey"}
+MEDIA_URI_ATTR = re.compile(r'URI="([^"]*)"')
+MEDIA_TYPES = {"m3u8": "application/vnd.apple.mpegurl", "ts": "video/mp2t", "mp4": "video/mp4", "m4s": "video/iso.segment"}
+
+
+def jellyfin_get(path, timeout=20):
+    """An authenticated GET to Jellyfin. The caller closes the response."""
+    req = urllib.request.Request(integrations.URL["jellyfin"] + path,
+                                 headers={"User-Agent": "homelab-dashboard", **integrations.jellyfin_auth()})
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def jellyfin_json(path):
+    with jellyfin_get(path) as r:
+        return json.loads(r.read())
+
+
+def media_lookup(p):
+    """The Jellyfin item id of nas-media path p (no leading slash), or None. A name search first (one
+    call); if Jellyfin's search misses it, walk down from the library folder that contains it."""
+    want = MEDIA_ROOT + p
+    stem = os.path.splitext(p.rsplit("/", 1)[-1])[0]
+    q = urllib.parse.urlencode({"Recursive": "true", "IncludeItemTypes": "Movie,Video,Episode,MusicVideo",
+                                "Fields": "Path", "searchTerm": stem, "Limit": "200"})
+    for it in jellyfin_json("/Items?" + q).get("Items") or []:
+        if it.get("Path") == want:
+            return it["Id"]
+    parent = None
+    for lib in jellyfin_json("/Library/VirtualFolders") or []:
+        for loc in lib.get("Locations") or []:
+            if want.startswith(loc.rstrip("/") + "/"):
+                parent = lib.get("ItemId")
+    for _ in range(40):  # folder depth bound
+        if not parent:
+            return None
+        q = urllib.parse.urlencode({"ParentId": parent, "Fields": "Path"})
+        nxt = None
+        for it in jellyfin_json("/Items?" + q).get("Items") or []:
+            path = it.get("Path") or ""
+            if path == want and not it.get("IsFolder"):
+                return it["Id"]
+            if it.get("IsFolder") and want.startswith(path.rstrip("/") + "/"):
+                nxt = it["Id"]
+        parent = nxt
+    return None
+
+
+def media_clean_query(query):
+    """Drop any API key parameter (Jellyfin may put one in playlist URLs; the browser must never see it,
+    and the proxy authenticates with the header instead)."""
+    pairs = urllib.parse.parse_qsl(query, keep_blank_values=True)
+    return urllib.parse.urlencode([(k, v) for k, v in pairs if k.lower() not in MEDIA_SECRET_PARAMS])
+
+
+def media_rel(uri, item):
+    """A URI from a Jellyfin playlist as a URL relative to /api/media/hls/<item>/ (which mirrors
+    /Videos/<item>/), or None if it points anywhere but that item's HLS paths."""
+    u = urllib.parse.urlsplit(uri)
+    path = urllib.parse.unquote(u.path)
+    if path.startswith("/"):
+        base = f"/videos/{item}/"
+        if not path.lower().startswith(base):
+            return None
+        path = path[len(base):]
+    if not MEDIA_HLS_RE.fullmatch(path):
+        return None
+    q = media_clean_query(u.query)
+    return path + ("?" + q if q else "")
+
+
+def media_rewrite(text, item):
+    """Point every URI in a playlist back through the proxy. Raises ValueError on a URI outside it."""
+    out = []
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("#"):
+            def attr(m):
+                r = media_rel(m.group(1), item)
+                if r is None:
+                    raise ValueError(m.group(1))
+                return f'URI="{r}"'
+            out.append(MEDIA_URI_ATTR.sub(attr, line))
+        elif s:
+            r = media_rel(s, item)
+            if r is None:
+                raise ValueError(s)
+            out.append(r)
+        else:
+            out.append(line)
+    return "\n".join(out) + "\n"
+
+
+def media_master_query(item):
+    """Jellyfin decides what to transcode from these; H.264 + AAC plays in every browser. A fresh device
+    and play session per playback, so two viewers never share (or kill) one transcode."""
+    session = uuid.uuid4().hex
+    return urllib.parse.urlencode({
+        "MediaSourceId": item, "DeviceId": "homelab-dashboard-" + session[:12], "PlaySessionId": session,
+        "VideoCodec": "h264", "AudioCodec": "aac", "SegmentContainer": "ts", "TranscodingMaxAudioChannels": "2",
+        "MaxStreamingBitrate": "20000000", "VideoBitrate": "8000000", "AudioBitrate": "192000",
+        "BreakOnNonKeyFrames": "true"})
 
 
 # ---------------------------------------------------------------- topics and the push hub
@@ -333,6 +455,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(404, b'{"error":"unknown machine"}')
             got = sources.CACHE.get("host:" + name, 30, lambda: resources.load_host(name))
             return self.send(200 if got.get("ok") else 502, json.dumps(got, ensure_ascii=False).encode())
+        if path == "/api/media/item":
+            return self.media_item(query)
+        if path.startswith("/api/media/hls/"):
+            return self.media_hls(path[len("/api/media/hls/"):], query)
         if path.startswith("/api/agents/tasks/"):
             rest = path[len("/api/agents/tasks/"):].split("/")
             if rest[0].isascii() and rest[0].isdigit() and rest[1:] in ([], ["report"]):
@@ -394,6 +520,71 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if sub == "/events":
                         self.wfile.flush()
             except OSError:  # the browser stopped (seek, closed preview) or filehub stalled (timeout)
+                self.close_connection = True
+
+    def media_item(self, query):
+        if not self.files_admin():
+            return
+        qs = urllib.parse.parse_qs(query)
+        s, p = qs.get("s", [""])[0], qs.get("p", [""])[0].strip("/")
+        if s != MEDIA_STORAGE:
+            return self.send(404, '{"ok":false,"error":"只有 media 存储里的视频能用 Jellyfin 转码"}'.encode())
+        if not p or len(p) > 2048 or "\x00" in p or ".." in p.split("/"):
+            return self.send(400, b'{"ok":false,"error":"bad path"}')
+        if filehub.blocked(p):
+            return self.send(403, '{"ok":false,"error":"这个路径受保护（凭据文件）"}'.encode())
+        try:
+            item = media_lookup(p)
+        except integrations.Missing:
+            return self.send(503, '{"ok":false,"error":"没有配置 Jellyfin"}'.encode())
+        except (OSError, ValueError):  # unreachable, HTTP error or a non-JSON answer
+            return self.send(502, '{"ok":false,"error":"连不上 Jellyfin"}'.encode())
+        if not item:
+            return self.send(404, '{"ok":false,"error":"Jellyfin 里没有这个视频（可能还没扫描）"}'.encode())
+        return self.send(200, json.dumps({"ok": True, "id": item}).encode())
+
+    def media_hls(self, rest, query):
+        """Jellyfin's HLS for one item, under /api/media/hls/<id>/<sub>: playlists rewritten (no key, no
+        URL outside this proxy), segments streamed. Only the HLS paths of /Videos/<id>/ are reachable."""
+        if not self.files_admin():
+            return
+        item, _, sub = rest.partition("/")
+        item = item.lower()
+        if not MEDIA_ITEM_RE.fullmatch(item) or not MEDIA_HLS_RE.fullmatch(sub):
+            return self.send(404, b'{"error":"not found"}')
+        item = item.replace("-", "")
+        q = media_master_query(item) if sub == "master.m3u8" else media_clean_query(query)
+        try:
+            # The first segment waits for the transcoder to start; later ones are usually ready.
+            up = jellyfin_get(f"/Videos/{item}/{sub}?{q}", timeout=90)
+        except integrations.Missing:
+            return self.send(503, b'{"ok":false,"error":"jellyfin not configured"}')
+        except urllib.error.HTTPError as e:
+            e.close()
+            return self.send(e.code if 400 <= e.code < 500 else 502, b'{"ok":false,"error":"jellyfin error"}')
+        except OSError:
+            return self.send(502, b'{"ok":false,"error":"jellyfin unavailable"}')
+        with up:
+            ext = sub.rsplit(".", 1)[-1]
+            if ext == "m3u8":
+                try:
+                    body = media_rewrite(up.read(4 << 20).decode("utf-8"), item).encode()
+                except (ValueError, UnicodeDecodeError, OSError):
+                    return self.send(502, b'{"ok":false,"error":"unexpected playlist"}')
+                return self.send(200, body, MEDIA_TYPES["m3u8"])
+            self.send_response(200)
+            self.headers_common(MEDIA_TYPES[ext], "no-store", up.headers.get("Content-Length"))
+            if self.close_connection or not up.headers.get("Content-Length"):
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            self.end_headers()
+            try:
+                while True:
+                    buf = up.read(256 * 1024)
+                    if not buf:
+                        break
+                    self.wfile.write(buf)
+            except OSError:  # the player went away (seek, closed preview) or Jellyfin stalled
                 self.close_connection = True
 
     FILES_WRITES = ("/mkdir", "/rename", "/trash", "/transfer", "/cancel", "/upload-check")

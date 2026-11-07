@@ -40,7 +40,7 @@ URL = {
     "pve": os.environ.get("PVE_URL", "https://pve01.homelab-external.svc:8006"),
     "pbs": os.environ.get("PBS_URL", "https://pbs.homelab-external.svc:8007"),
     "truenas": os.environ.get("TRUENAS_HOST", "truenas.homelab-external.svc"),
-    "jellyfin": "http://jellyfin.homelab-external.svc:8096",
+    "jellyfin": os.environ.get("JELLYFIN_URL", "http://jellyfin.homelab-external.svc:8096"),
     "immich": "http://server.immich.svc:2283",
     "sonarr": "http://sonarr.homelab-external.svc:8989",
     "radarr": "http://radarr.homelab-external.svc:7878",
@@ -396,9 +396,13 @@ def argocd():
 
 # ---------------------------------------------------------------- media
 
-def jellyfin():
+def jellyfin_auth():
     # Jellyfin 10.11 only accepts the MediaBrowser header (X-Emby-Token is legacy and off).
-    h = {"Authorization": f'MediaBrowser Token="{env("JELLYFIN_API_KEY")}"'}
+    return {"Authorization": f'MediaBrowser Token="{env("JELLYFIN_API_KEY")}"'}
+
+
+def jellyfin():
+    h = jellyfin_auth()
     sessions = req(URL["jellyfin"] + "/Sessions?activeWithinSeconds=900", h)
     playing = [s for s in sessions if s.get("NowPlayingItem")]
     counts = req(URL["jellyfin"] + "/Items/Counts", h)

@@ -14,6 +14,7 @@ import type { FileAudit, FileEntry, FileJob, FileRef, FileStorage } from "../lib
 import { bytes } from "../widgets/infra/kit";
 import { FileSearch, SpacePanel } from "../widgets/files-find";
 import { isObsidianNote, ObsidianToast, openInObsidian } from "../widgets/obsidian-open";
+import { VideoPreview } from "../widgets/video-preview";
 
 const api = (path: string, q: Record<string, string>) => `/api/files${path}?${new URLSearchParams(q)}`;
 const fileUrl = (s: string, p: string, dl = false) => api("/file", { s, p, ...(dl ? { dl: "1" } : {}) });
@@ -298,7 +299,7 @@ function Preview({ target, back, onClose }: { target: { s: string; p: string } |
                   </div>
                   <div className="scroll-thin flex min-h-[240px] items-center justify-center overflow-auto px-5 pb-5">
                     {kind === "image" ? <img src={fileUrl(target.s, target.p)} alt={name} className="max-h-[78vh] max-w-full rounded-lg object-contain" />
-                      : kind === "video" ? <video src={fileUrl(target.s, target.p)} controls className="max-h-[78vh] max-w-full rounded-lg" />
+                      : kind === "video" ? <VideoPreview key={`${target.s}:${target.p}`} s={target.s} p={target.p} src={fileUrl(target.s, target.p)} />
                       : kind === "audio" ? <audio src={fileUrl(target.s, target.p)} controls className="w-full" />
                       : kind === "pdf" ? <iframe title={name} src={fileUrl(target.s, target.p)} className="h-[78vh] w-full rounded-lg bg-white" />
                       : kind === "text" ? <pre className="num w-full self-start text-[12px] leading-relaxed whitespace-pre-wrap text-muted">{text ?? "读取中…"}</pre>

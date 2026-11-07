@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 
 os.environ.setdefault("STATIC_DIR", tempfile.mkdtemp())
@@ -436,6 +437,151 @@ class FilesProxy(Base):
             first = r.read1(100)
             self.assertIn(b"data: 1", first)
             self.assertLess(time.monotonic() - start, 1.2)  # arrived before the second event was written
+
+
+class MediaProxy(Base):
+    """文件 page fallback for videos the browser cannot decode: Jellyfin item lookup + HLS proxy."""
+    ITEM = "00000000000000000000000000000042"
+    KEY = "sekrit-key-123"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        seen = cls.seen = []
+        item = cls.ITEM
+
+        class J(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def reply(self, body, ctype="application/json", code=200):
+                body = body if isinstance(body, bytes) else json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                seen.append((self.path, self.headers.get("Authorization")))
+                path, _, q = self.path.partition("?")
+                qs = urllib.parse.parse_qs(q)
+                if path == "/Items" and "searchTerm" in qs:
+                    term = qs["searchTerm"][0]
+                    hits = {"a": [{"Id": "1" * 32, "Path": "/media/videos/x/a.mp4.bak"},   # near misses
+                                  {"Id": "2" * 32, "Path": "/media/other/a.mp4"},
+                                  {"Id": item, "Path": "/media/videos/x/a.mp4"}]}.get(term, [])
+                    return self.reply({"Items": hits})
+                if path == "/Library/VirtualFolders":
+                    return self.reply([{"Name": "视频", "Locations": ["/media/videos"], "ItemId": "f" * 32}])
+                if path == "/Items" and "ParentId" in qs:
+                    kids = {"f" * 32: [{"Id": "e" * 32, "IsFolder": True, "Path": "/media/videos/deep"},
+                                       {"Id": "d" * 32, "IsFolder": True, "Path": "/media/videos/dee"}],
+                            "e" * 32: [{"Id": "c" * 32, "IsFolder": False, "Path": "/media/videos/deep/b.mkv"}]}
+                    return self.reply({"Items": kids.get(qs["ParentId"][0], [])})
+                if path == f"/Videos/{item}/master.m3u8":
+                    return self.reply(("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n"
+                                       f"main.m3u8?MediaSourceId={item}&api_key={MediaProxy.KEY}&PlaySessionId=p1\n").encode(),
+                                      "application/vnd.apple.mpegurl")
+                if path == f"/Videos/{item}/main.m3u8":
+                    return self.reply(("#EXTM3U\n#EXT-X-MAP:URI=\"hls1/main/-1.mp4?ApiKey=" + MediaProxy.KEY + "\"\n"
+                                       "#EXTINF:3.0,\n"
+                                       f"hls1/main/0.ts?runtimeTicks=0&API_KEY={MediaProxy.KEY}\n"
+                                       "#EXTINF:3.0,\n"
+                                       f"http://jellyfin:8096/Videos/{item}/hls1/main/1.ts?a=1\n").encode(),
+                                      "application/vnd.apple.mpegurl")
+                if path == "/Videos/" + "a" * 32 + "/main.m3u8":  # a playlist pointing outside the item
+                    return self.reply(b"#EXTM3U\n/System/Info?x=1\n", "application/vnd.apple.mpegurl")
+                if path == f"/Videos/{item}/hls1/main/0.ts":
+                    return self.reply(b"\x47" * 500_000, "video/mp2t")
+                return self.reply({"error": "nope"}, code=404)
+
+        cls.jf = http.server.ThreadingHTTPServer(("127.0.0.1", 0), J)
+        threading.Thread(target=cls.jf.serve_forever, daemon=True).start()
+        cls.saved_url = app.integrations.URL["jellyfin"]
+        cls.saved_key = os.environ.get("JELLYFIN_API_KEY")
+        app.integrations.URL["jellyfin"] = f"http://127.0.0.1:{cls.jf.server_address[1]}"
+        os.environ["JELLYFIN_API_KEY"] = cls.KEY
+
+    @classmethod
+    def tearDownClass(cls):
+        app.integrations.URL["jellyfin"] = cls.saved_url
+        if cls.saved_key is None:
+            os.environ.pop("JELLYFIN_API_KEY", None)
+        else:
+            os.environ["JELLYFIN_API_KEY"] = cls.saved_key
+        cls.jf.shutdown()
+        super().tearDownClass()
+
+    def call(self, path, groups="homelab-admins"):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}",
+                                     headers={"X-Authentik-Username": "alice", "X-Authentik-Groups": groups})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, dict(r.headers), r.read()
+        except urllib.error.HTTPError as err:
+            return err.code, dict(err.headers), err.read()
+
+    def item(self, s, p, groups="homelab-admins"):
+        code, _, body = self.call("/api/media/item?" + urllib.parse.urlencode({"s": s, "p": p}), groups)
+        return code, json.loads(body)
+
+    def test_item_lookup(self):
+        self.assertEqual(self.item("nas-media", "videos/x/a.mp4", groups="users")[0], 403)   # not an admin
+        self.assertEqual(self.item("nas-home", "videos/x/a.mp4")[0], 404)                     # not a Jellyfin storage
+        self.assertEqual(self.item("nas-media", ".ssh/a.mp4")[0], 403)                        # credential path
+        self.assertEqual(self.item("nas-media", "videos/../x/a.mp4")[0], 400)
+        self.assertEqual(self.item("nas-media", "")[0], 400)
+        n = len(self.seen)
+        self.assertEqual(self.item("nas-media", "/videos/x/a.mp4"), (200, {"ok": True, "id": self.ITEM}))  # exact Path only
+        self.assertEqual(self.seen[n][1], f'MediaBrowser Token="{self.KEY}"')
+        self.assertEqual(self.item("nas-media", "videos/deep/b.mkv"), (200, {"ok": True, "id": "c" * 32}))  # search missed: walked
+        code, out = self.item("nas-media", "videos/deep/zz.mkv")
+        self.assertEqual((code, out["ok"]), (404, False))
+        self.assertIn("Jellyfin", out["error"])
+        self.assertEqual(self.item("nas-media", "music/a.mp3")[0], 404)                       # in no library
+
+    def test_hls_playlists_are_rewritten_without_the_key(self):
+        base = f"/api/media/hls/{self.ITEM}/"
+        self.assertEqual(self.call(base + "master.m3u8", groups="users")[0], 403)
+        code, h, body = self.call(base + "master.m3u8")
+        self.assertEqual((code, h["Content-Type"], h["Cache-Control"]), (200, "application/vnd.apple.mpegurl", "no-store"))
+        text = body.decode()
+        self.assertNotIn(self.KEY, text)
+        self.assertNotIn("api_key", text.lower())
+        self.assertIn("main.m3u8?MediaSourceId=" + self.ITEM + "&PlaySessionId=p1", text)
+        up_path = self.seen[-1][0]  # the proxy chose the transcode parameters, not the browser
+        self.assertIn("VideoCodec=h264", up_path)
+        self.assertIn("PlaySessionId=", up_path)
+        _, _, body = self.call(base + "main.m3u8?MediaSourceId=x&api_key=leak")
+        self.assertNotIn("api_key", self.seen[-1][0])  # a key from the browser is not passed on either
+        text = body.decode()
+        self.assertNotIn(self.KEY, text)
+        self.assertIn('#EXT-X-MAP:URI="hls1/main/-1.mp4"', text)
+        self.assertIn("\nhls1/main/0.ts?runtimeTicks=0\n", text)
+        self.assertIn("\nhls1/main/1.ts?a=1\n", text)  # absolute URL made relative to the proxy
+        self.assertNotIn("jellyfin:8096", text)
+        code, _, _ = self.call("/api/media/hls/" + "a" * 32 + "/main.m3u8")
+        self.assertEqual(code, 502)  # a playlist pointing outside the item is not passed on
+
+    def test_hls_segments_stream(self):
+        code, h, body = self.call(f"/api/media/hls/{self.ITEM}/hls1/main/0.ts?runtimeTicks=0")
+        self.assertEqual((code, h["Content-Type"], len(body)), (200, "video/mp2t", 500_000))
+        self.assertEqual(self.seen[-1], (f"/Videos/{self.ITEM}/hls1/main/0.ts?runtimeTicks=0", f'MediaBrowser Token="{self.KEY}"'))
+
+    def test_hls_allow_list(self):
+        n = len(self.seen)
+        for bad in (f"{self.ITEM}/../../System/Info", f"{self.ITEM}/hls1/main/../../../Items",
+                    f"{self.ITEM}/stream.mp4", f"{self.ITEM}/Subtitles/1/0/Stream.vtt", f"{self.ITEM}/master.m3u8/x",
+                    f"{self.ITEM}/hls1/main/0.ts/..", "not-an-id/master.m3u8", f"{self.ITEM}x/master.m3u8",
+                    f"{self.ITEM}/hls1/../main/0.ts", f"{self.ITEM}/%2e%2e/System/Info", f"{self.ITEM}"):
+            self.assertEqual(self.call("/api/media/hls/" + bad)[0], 404, bad)
+        self.assertEqual(len(self.seen), n)  # none of them reached Jellyfin
+        self.assertIsNone(app.media_rel("/System/Info", self.ITEM))
+        self.assertIsNone(app.media_rel(f"/Videos/{'1' * 32}/main.m3u8", self.ITEM))
+        self.assertIsNone(app.media_rel("hls1/main/../../x.ts", self.ITEM))
 
 
 if __name__ == "__main__":
