@@ -7,8 +7,9 @@ import unittest
 import filehub_index as X
 
 
-def blocked(rel):
-    return any(p in (".ssh", ".env") for p in rel.lower().split("/"))
+def blocked(rel, is_dir=False):
+    parts = rel.lower().split("/")
+    return any(p in (".ssh", ".env") for p in parts) or (is_dir and parts[-1] == "secrets.md")
 
 
 class Index(unittest.TestCase):
@@ -108,6 +109,14 @@ class Index(unittest.TestCase):
             return {"list": [{"Name": n, "IsDir": d, "Size": 0} for n, d in tree.get(args["remote"], [])]}
         with self.assertRaises(IOError):
             list(X.walk_rclone(rc, "h:/", lambda t: 0)())
+
+    def test_folder_judged_as_folder(self):
+        os.makedirs(os.path.join(self.root, "docs", "secrets.md"))
+        with open(os.path.join(self.root, "docs", "secrets.md", "inner.txt"), "w") as f:
+            f.write("x")
+        self.ix.build("nas", X.walk_local(self.root), blocked)
+        self.assertEqual(self.paths("secrets"), [])  # the folder row itself is dropped, not only its contents
+        self.assertEqual(self.paths("inner"), [])
 
     def test_failed_walk_keeps_old_index(self):
         def broken():

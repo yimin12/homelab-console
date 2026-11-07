@@ -1625,7 +1625,7 @@ def index_blocked(rel, is_dir=False):
 def index_walk(s, sub=""):
     """Entries below <storage>/<sub>, paths relative to sub. NFS: os.walk; SFTP: rclone, one folder at a time."""
     # prune gets paths relative to sub; blocked() needs them relative to the storage root.
-    prune = lambda rel: index_blocked(f"{sub}/{rel}" if sub else rel)
+    prune = lambda rel: index_blocked(f"{sub}/{rel}" if sub else rel, True)  # prune is only asked about folders
     if s["type"] == "local":
         return FX.walk_local(os.path.join(s["root"], sub) if sub else s["root"], prune)
     return FX.walk_rclone(rc, fs_of(s, sub), parse_time, prune)

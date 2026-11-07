@@ -59,7 +59,7 @@ class Index:
 
     def build(self, storage, walk, blocked):
         """Re-index one storage. walk() yields (rel_path, is_dir, size, mtime) for every entry below the
-        root (no symlinks) and should not descend into folders for which skip(name) is true. blocked(rel)
+        root (no symlinks) and should not descend into folders for which skip(name) is true. blocked(rel, is_dir)
         drops credential paths. Rows go to a staging table in batches (memory stays flat however big the
         storage is); the swap into the live tables is one transaction, so searches never see half an index.
         Only the per-folder totals are kept in memory (one entry per folder)."""
@@ -78,7 +78,7 @@ class Index:
         try:
             for rel, is_dir, size, mtime in walk():
                 parts = rel.split("/")
-                if any(skip(p) for p in parts) or blocked(rel):
+                if any(skip(p) for p in parts) or blocked(rel, bool(is_dir)):
                     continue
                 batch.append((rel, parts[-1], posixpath.dirname(rel), int(is_dir), int(size or 0), int(mtime or 0)))
                 if is_dir:
@@ -166,7 +166,7 @@ class Index:
         nightly builds: a walk that fails midway leaves that subtree out until the next build, and a
         write that lands while a build is walking is fixed by the following night's build."""
         self.remove(storage, rel)
-        if kind is None or blocked(rel) or any(skip(p) for p in rel.split("/")):
+        if kind is None or blocked(rel, kind == "dir") or any(skip(p) for p in rel.split("/")):
             return
         if kind != "dir":
             size, mtime = kind[1] if isinstance(kind, tuple) else (0, None)
@@ -176,7 +176,7 @@ class Index:
         rows, dirs, total = [(rel, True, 0, None)], {rel: [0, 0]}, [0, 0]
         for sub, is_dir, size, mtime in walk_below():
             path = f"{rel}/{sub}"
-            if blocked(path) or any(skip(p) for p in sub.split("/")):
+            if blocked(path, bool(is_dir)) or any(skip(p) for p in sub.split("/")):
                 continue
             rows.append((path, is_dir, size, mtime))
             if is_dir:
