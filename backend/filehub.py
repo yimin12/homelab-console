@@ -61,6 +61,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -104,31 +105,43 @@ BLOCKED_FILES = re.compile(
     r"\.vault-token|\.pgpass|\.my\.cnf|id_(rsa|dsa|ecdsa|ed25519)(-cert)?(\.pub)?|.*\.(pem|key|p12|pfx|kdbx|keychain-db)|"
     r"auth\.json|credentials(\.json)?|secrets?\.(json|ya?ml|toml)|kubeconfig|.*\.tfstate(\.backup)?|"
     r"terraform\.tfvars|.*\.ovpn|wg\d*\.conf|.*_history|\.(bash|zsh)rc|\.profile|\.zshenv|\.zprofile|\.bash_profile|\.bash_login|login data|cookies(\.sqlite)?|web data|key[34]\.db|logins\.json|"
-    # Generalised after QA (2026-11-07, two rounds). Names are checked whole and ignoring case; EXT is any
-    # config-like extension (a .md or .py with such a word stays readable):
-    #  - env files with any suffix: .env*, .envrc*, *.env, *.env.*, *.env-*
-    #  - with EXT: anything with token, secret, credential, password, passphrase, service-account or a
-    #    _key/-key/.key word in the name; bare (no extension, so folders too): such a word on its own
-    #  - key and key-store files: .keyring, .jks, .keystore, .gpg, .age, .asc, .kdb, .1pux
-    #  - .terraformrc, .claude.json* and .credentials.json* (backups too)
-    # Model files with "token" in the name (tokenizer.json, special_tokens_map.json, …) are allowed by
-    # BLOCKED_ALLOW, checked first.
-    r"\.env.*|.*\.env|.*\.env[._-].*|.*\.(keyring|jks|keystore|gpg|age|asc|kdb|1pux|ppk)|\.s3cfg|\.boto|\.dockercfg|\.htpasswd|"
-    r"\.git-credentials.*|\.terraformrc|terraform\.rc|\.claude\.json.*|\.credentials\.json.*|"
-    # bare names (no extension, so folders too): contains such a word (camelCase, digits and copy suffixes
-    # included: AccessToken, password1, token(1), secrets_backup). Known harmless words (tokenized,
-    # Secretary, …) are let through by BLOCKED_ALLOW instead of loosening this rule.
-    r"[^.]*(tokens?|secrets?|credentials?|passwords?|passphrase|[._ -]keys?|api[-_]?keys?|service[-_ ]?accounts?)[^.]*|keys?|"
-    r".*(tokens?|secrets?|credentials?|passwords?|passphrase|[._-]keys?|service[-_ ]?accounts?).*"
-    r"\.(json5?|jsonc|ya?ml|toml|env|ini|conf|cfg|txt|properties|xml|plist|db|sqlite3?|bak|enc|backup|old|orig|save|dat|csv)|"
-    r"keys?\.(json5?|jsonc|ya?ml|toml|txt|env|ini|conf|cfg))$", re.I)
-# Exempt from BLOCKED_FILES (only the name rule; a blocked folder still blocks them): Hugging Face model
-# files and plain words that merely contain a keyword (exact names only; "tokenized_secret" stays blocked).
+    # Exact file names and kinds (ignoring case): env files with any suffix (.env*, .envrc*, *.env, *.env.*),
+    # key and key-store files, .terraformrc, .claude.json* and .credentials.json* (backups too), wallets.
+    r"\.env.*|.*\.env|.*\.env[._-].*|.*\.(keyring|jks|keystore|gpg|age|asc|kdb|1pux|ppk|wallet)|\.s3cfg|\.boto|\.dockercfg|\.htpasswd|"
+    r"\.git-credentials.*|\.terraformrc|terraform\.rc|\.claude\.json.*|\.credentials\.json.*|wallet\.dat)$", re.I)
+# Credential words, in any path component (folders too), after QA rounds 2 and 3 (2026-11-07). Names are
+# matched whole and ignoring case, and "." "-" "_" and space all separate words, so dotted macOS bundle
+# names count: com.apple.Passwords, com.apple.PlatformSSOToken, com.apple.CryptoTokenKit.
+#  - contained anywhere: token, secret, credential, password, passphrase, mnemonic, api key, service-account,
+#    private-key, recovery/backup codes, seed phrase. "tokeniz…" and "secretar…" are not words of this kind.
+#  - key(s), seed(s), wallet(s) after a separator, anywhere ("aws.keydata", "x-keyfileStore"); at the start
+#    of a name only as their own word or with a key-type suffix (keyfile, keypair, keyring, keyset, keystore,
+#    keychain) and then a separator, digit, copy mark or the end (so not keyboard, monkey, seedling).
+#    Over-blocking on purpose: folders such as "Secret Garden" or "Key West" are hidden too.
+# A file whose extension is code or media (SAFE_EXT: .md, .py, .png, …) stays readable whatever its name;
+# documents (.txt, .pdf, .docx, .xlsx, .csv) and config files do not.
+CRED_WORDS = re.compile(
+    # (no inner "^" or "$": rclone_filter reuses these inside folder rules, where a "$" could never match)
+    r"^(.*(token|secret)|.*(token([^i]|i[^z])|secret([^a]|a[^r])|credential|password|passphrase|mnemonic|api[-_ .]?keys?|service[-_ .]?accounts?|"
+    r"private[-_ .]?keys?|(recovery|backup)[-_ .]?codes?|seed[-_ .]?phrases?).*|"
+    r".*[._ -](keys?|seeds?|wallets?).*|(keys?(file|pair|ring|set|store|chain)?s?|seeds?|wallets?)([._ ~(+,0-9-].*)?)$", re.I)
+# camelCase key/seed/wallet words (case-sensitive): apiKey, PrivateKey.json, sshKeys; not MacKeyboard.
+CAMEL_WORDS = re.compile(r"^.*[A-Za-z0-9](Key(file|pair|ring|set|store|chain|File|Pair|Ring|Set|Store|Chain)?s?|Seeds?|Wallets?)([^a-z].*)?$")
+CAMEL_HINT = re.compile(r"key|seed|wallet")  # words CAMEL_WORDS can match, on fold()ed names
+
+
+def fold(name):
+    """What a case- and normalisation-insensitive disk treats as the same name."""
+    return unicodedata.normalize("NFKC", name).casefold()
+SAFE_EXT = re.compile(
+    r"^.*\.(md|markdown|rst|py|ipynb|js|mjs|cjs|ts|tsx|jsx|go|rs|java|kt|c|h|cc|cpp|hpp|rb|php|swift|lua|r|html?|css|scss|"
+    r"svg|png|jpe?g|gif|webp|heic|bmp|tiff?|mp4|mkv|mov|webm|avi|m4v|mp3|m4a|flac|wav|ogg|aac|srt|vtt|ass|tex|bib|epub)$", re.I)
 BLOCKED_ALLOW = re.compile(r"^(tokeniz(e|ed|er|ers|ation|ing)|secretar(y|ies)|tokenizer(_config)?\.json|special_tokens_map\.json|added_tokens\.json|tokenizer\.model|"
                            r"vocab\.json|merges\.txt)$", re.I)
 # Any path component (folder or file) naming a password manager or key store, wherever it sits: macOS keeps
 # 1Password in "Library/Group Containers/<team>.com.1password" and "Library/Application Support/1Password".
-BLOCKED_COMPONENT = re.compile(r"^.*(1password|bitwarden|keepass(xc)?|lastpass|dashlane|(^|[^a-z0-9])enpass|keychains?|password[-_ ]?store).*$", re.I)
+BLOCKED_COMPONENT = re.compile(r"^(.*(1password|bitwarden|keepass(xc)?|lastpass|dashlane|keychains?|password[-_ ]?store).*|"
+                               r"(.*[^a-z0-9])?enpass.*)$", re.I)
 
 
 class Blocked(PermissionError):
@@ -176,15 +189,32 @@ def write_blocked(rel):
     return bool(parts) and bool(WRITE_BLOCKED_FILES.match(parts[-1]))
 
 
-def blocked(rel):
-    """True when a storage-relative path is, or lies inside, a credential path."""
+def blocked(rel, is_dir=False):
+    """True when a storage-relative path is, or lies inside, a credential path. With is_dir the last
+    component is a folder and gets the folder rules (no code/media exception), like rclone's."""
     parts = [p for p in rel.lower().split("/") if p]
     for i in range(len(parts)):  # every 1- to 4-component window ending at i, at any depth
         if any("/".join(parts[j:i + 1]) in BLOCKED_DIRS for j in range(max(0, i - 3), i + 1)):
             return True
     if any(BLOCKED_COMPONENT.match(p) for p in parts):  # password managers and key stores, files or folders
         return True
-    return bool(parts) and not BLOCKED_ALLOW.match(parts[-1]) and bool(BLOCKED_FILES.match(parts[-1]))
+    orig = [p for p in rel.split("/") if p]
+    for p in (orig if is_dir else orig[:-1]):  # folders: a credential word hides everything below them
+        if CRED_WORDS.match(p) or CAMEL_WORDS.match(p):
+            return True
+    return bool(orig) and name_blocked(orig[-1])
+
+
+def name_blocked(name):
+    """The last component: exact allowed names, then exact blocked names, then code/media files are fine,
+    then credential words (the same order as rclone_filter's rules)."""
+    if BLOCKED_ALLOW.match(name):
+        return False
+    if BLOCKED_FILES.match(name):
+        return True
+    if SAFE_EXT.match(name):
+        return False
+    return bool(CRED_WORDS.match(name) or CAMEL_WORDS.match(name))
 
 
 def resolve(sid, path):
@@ -239,13 +269,33 @@ def check_no_links(s, rel, want_dir):
     Local (NFS): lstat every component. SFTP: every component must appear in its parent's listing,
     and rclone (skip_links) leaves symlinks out of listings, so a link never validates. Raises
     FileNotFoundError, which the caller reports as missing.
+
+    Both match each component's exact spelling against the real directory entries, also on a
+    case-insensitive disk (APFS, NTFS): blocked() has a case-sensitive rule (CAMEL_WORDS: "sshKeys"),
+    so "x/sshkeys" must not reach a real "x/sshKeys".
     """
     parts = rel.split("/") if rel else []
     if not parts and not want_dir:  # the storage root is a directory: never served as a file (rclone lists it)
         raise FileNotFoundError
     if s["type"] == "local":
         cur = s["root"]
+        real_parts = []
         for i, part in enumerate(parts):
+            # A case- or normalisation-insensitive disk (APFS, NTFS) opens "sshKeys" for "sshkeys" or for a
+            # Kelvin-sign "K": where a case-sensitive rule could apply (CAMEL_WORDS), find the entry's real
+            # name and judge the real path. Only for such components, so big folders are not listed for
+            # every request.
+            if CAMEL_HINT.search(fold(part)):
+                real = next((n for n in os.listdir(cur) if n == part), None) or \
+                    next((n for n in os.listdir(cur) if fold(n) == fold(part)), None)
+                if real is None:
+                    raise FileNotFoundError
+                real_rel = "/".join(real_parts + [real])
+                if real != part and blocked(real_rel, is_dir=(i < len(parts) - 1) or want_dir):
+                    raise FileNotFoundError  # reported as missing: the real name stays unsaid
+                real_parts.append(real)
+            else:
+                real_parts.append(part)
             cur = os.path.join(cur, part)
             st = os.lstat(cur)
             if stat.S_ISLNK(st.st_mode):
@@ -255,6 +305,10 @@ def check_no_links(s, rel, want_dir):
                 raise FileNotFoundError
             if last and stat.S_ISDIR(st.st_mode) != want_dir:
                 raise FileNotFoundError
+        # The whole real path, every folder (and the end, for a folder) by the folder rules: also catches a
+        # folder such as "secrets.md/" entered by its exact name. Reported as missing.
+        if blocked("/".join(real_parts), is_dir=want_dir):
+            raise FileNotFoundError
         root = os.path.realpath(s["root"])
         if os.path.commonpath([root, os.path.realpath(cur)]) != root:
             raise FileNotFoundError
@@ -266,6 +320,8 @@ def check_no_links(s, rel, want_dir):
         last = i == len(parts) - 1
         if part not in names or (not last and not names[part]) or (last and names[part] != want_dir):
             raise FileNotFoundError
+    if blocked(rel, is_dir=want_dir):  # names are exact here: a folder like "secrets.md/" by the folder rules
+        raise FileNotFoundError
 
 
 def remote(s, rel):
@@ -345,7 +401,7 @@ def list_dir(s, rel, hidden):
     rows = []
     for e in out:
         child = (rel + "/" + e["name"]).lstrip("/")
-        if blocked(child) or (not hidden and e["name"].startswith(".")):
+        if blocked(child, e["dir"]) or (not hidden and e["name"].startswith(".")):
             continue
         rows.append(e)
     rows.sort(key=lambda e: (not e["dir"], e["name"].lower()))
@@ -544,9 +600,13 @@ def clash_entry(s, rel, allow=None):
         for n in sftp_links(s, parent):  # rclone's listing leaves links out: put them back as links
             names.setdefault(n, None)
     for n, d in names.items():
-        if n.lower() == name.lower() and n != allow:
+        if fold(n) == fold(name) and n != allow:  # the same "same name" as the disk's (case, NFKC)
             if d is None:
                 raise Refused("目标是符号链接")
+            if n != name and blocked((parent + "/" + n).lstrip("/")):
+                # A protected entry that differs only in case (sshKeys vs sshkeys on a case-insensitive
+                # disk): never overwrite or trash it, and never say what it is called.
+                raise Blocked("blocked path")
             return ("dir" if d else "file"), n
     return None, None
 
@@ -575,20 +635,26 @@ def forget(sid):
 
 
 def rclone_filter():
-    """Exclude credential and auto-start paths at any depth from a directory copy/move/check (ignoring case).
-    (No rule for the trash: a copy never starts at, or lands on, a storage root.)"""
-    def rx(r, name_only=False):
+    """Exclude credential and auto-start paths at any depth from a directory copy/move/check, in the same
+    order blocked() decides. Every rule carries its own case flag (no global IgnoreCase: the camelCase rule
+    must stay case-sensitive). Name rules are made path-segment-only: rclone anchors {{re}} as (^|/)re$."""
+    def rx(r, flags="(?i)"):
         body = r.pattern.removeprefix("^").removesuffix("$")
-        if name_only:  # rclone anchors {{re}} as (^|/)re$, so "." classes must not cross "/" (a "tokenized/"
-            body = body.replace(".*", "[^/]*").replace("[^.]*", "[^./]*")  # folder must not hide files below it)
-        return "{{(?i)" + body + "}}"
-    folders = [d + "/**" for d in sorted(BLOCKED_DIRS)] + ["/".join(p) + "/**" for p in WRITE_BLOCKED_DIRS]
-    folders.append(rx(BLOCKED_COMPONENT, True) + "/**")
-    names = [rx(BLOCKED_COMPONENT, True), rx(BLOCKED_FILES, True), rx(WRITE_BLOCKED_FILES, True)] + [d + "/*.pth" for d in PTH_DIRS]
-    # In order, first match wins: blocked folders (everything inside, model-named files too), then the
-    # allowed model-file names, then the blocked names.
-    return {"FilterRule": ["- " + r for r in folders] + ["+ " + rx(BLOCKED_ALLOW, True)] + ["- " + r for r in names],
-            "IgnoreCase": True}
+        body = body.replace(".*", "[^/]*")  # never across "/": nor may any negated class match it
+        body = re.sub(r"\[\^([^\]]*)\]", lambda m: "[^" + m.group(1) + ("" if "/" in m.group(1) else "/") + "]", body)
+        return "{{" + flags + body + "}}"
+
+    def lit(path):  # a literal folder path as a case-insensitive regex (RE2 rejects escaped spaces)
+        return "{{(?i)" + re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", path) + "}}"
+    folders = [lit(d) for d in sorted(BLOCKED_DIRS)] + [lit("/".join(p)) for p in WRITE_BLOCKED_DIRS]
+    folders += [rx(BLOCKED_COMPONENT), rx(CRED_WORDS), rx(CAMEL_WORDS, "")]
+    rules = ["- " + f + "/**" for f in folders]                      # 1. blocked folders, all they hold
+    rules.append("+ " + rx(BLOCKED_ALLOW))                           # 2. model files by exact name
+    rules += ["- " + rx(r) for r in (BLOCKED_COMPONENT, BLOCKED_FILES, WRITE_BLOCKED_FILES)]  # 3. exact names
+    rules += ["- {{(?i)(" + "|".join(PTH_DIRS) + ")/[^/]*\\.pth}}"]
+    rules.append("+ " + rx(SAFE_EXT))                                # 4. code and media files
+    rules += ["- " + rx(CRED_WORDS), "- " + rx(CAMEL_WORDS, "")]     # 5. credential words
+    return {"FilterRule": rules}
 
 
 def trash_batch():
@@ -1027,6 +1093,8 @@ def rename(body):
 
 def move_to_trash(s, rel, batch):
     """<root>/.trash/<batch>/<rel>; a rename on the same storage, nothing is copied."""
+    if blocked(rel):  # the real name (callers may have found it ignoring case)
+        raise Blocked("blocked path")
     k = kind_of(s, rel)
     if k is None:
         raise FileNotFoundError
@@ -1411,7 +1479,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if asked and not sids:  # only unknown storages: nothing, not every storage
                 return self.send_json(200, {"ok": True, "hits": []})
             sids = sids or None
-            hits = [h for h in IDX.search(q.get("q", ""), sids, limit=400) if not index_blocked(h["path"])][:200]
+            hits = [h for h in IDX.search(q.get("q", ""), sids, limit=400) if not index_blocked(h["path"], h.get("dir", False))][:200]
             return self.send_json(200, {"ok": True, "hits": hits})  # filtered again: rows indexed under an older blocklist
         if url.path == "/space":
             try:
@@ -1421,7 +1489,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except ValueError as e:
                 return self.send_json(400, {"ok": False, "error": str(e)})
             sp = IDX.space(s["id"], rel)
-            sp["items"] = [i for i in sp.get("items", []) if not index_blocked(i["path"])]
+            sp["items"] = [i for i in sp.get("items", []) if not index_blocked(i["path"], i.get("dir", False))]
             sp["largest"] = [i for i in sp.get("largest", []) if not index_blocked(i["path"])]
             return self.send_json(200, {"ok": True, "space": sp})
         if url.path == "/index":
@@ -1550,8 +1618,8 @@ IDX = None
 INDEX_HOUR_UTC = 9  # nightly rebuild at 04:00/05:00 New York, after the 02:20-03:40 backup jobs
 
 
-def index_blocked(rel):
-    return blocked(rel) or in_trash(rel)
+def index_blocked(rel, is_dir=False):
+    return blocked(rel, is_dir) or in_trash(rel)
 
 
 def index_walk(s, sub=""):
@@ -1614,11 +1682,12 @@ def index_storage(s):
 
 
 def blocklist_fingerprint():
-    """Changes whenever the credential rules change (BLOCKED_* and the code of blocked()), so the index
+    """Changes whenever the credential rules change (BLOCKED_*, CRED_WORDS, CAMEL_WORDS, SAFE_EXT and the
+    code of blocked() and name_blocked()), so the index
     is rebuilt and paths that became protected leave it, without anyone re-indexing by hand."""
     import inspect
-    parts = [inspect.getsource(blocked)]
-    for name in sorted(n for n in globals() if n.startswith("BLOCKED")):
+    parts = [inspect.getsource(blocked), inspect.getsource(name_blocked)]
+    for name in sorted(n for n in globals() if n.startswith("BLOCKED") or n in ("CRED_WORDS", "CAMEL_WORDS", "SAFE_EXT")):
         v = globals()[name]
         parts.append(name + "=" + (v.pattern if hasattr(v, "pattern") else repr(sorted(v) if isinstance(v, (set, frozenset)) else v)))
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]

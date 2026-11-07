@@ -86,12 +86,86 @@ class Policy(unittest.TestCase):
                   "models/tokenizer_config.json", "models/tokenizer.model", "models/vocab.json", "notes/tokens.md",
                   "docs/secret-plan.md", "envelope.txt", "src/environment.ts", "etc/passwd", "photos/env.jpg",
                   "dev.envoy.yaml", "monkey.json", "keyboard.json", "src/tokenize.py", "readme.md", "Library/Application Support/Code",
-                  "nlp/tokenized/train.json", "api-keys/README", "x/openpass/a.txt", "nlp/tokenized", "Library/Secretary",
+                  "nlp/tokenized/train.json", "x/openpass/a.txt", "nlp/tokenized", "Library/Secretary",
                   "x/monkeys", "x/turkey", "x/tokenizers", "photos/passport", "x/keyboard"]:
             self.assertFalse(F.blocked(p), p)
         for name in ["1password", "Bitwarden", ".envrc.local", "oauth_tokens.json", ".terraformrc", "private.asc"]:
             with self.assertRaises(F.Blocked, msg=name):  # nor can such a name be created
                 F.resolve("nas", name)
+
+    def test_qa_round3_words(self):
+        """QA round 3: dotted macOS bundle names, camelCase, recovery codes, seed phrases, wallets, documents."""
+        for p in ["Library/Containers/com.apple.Passwords/Data/x.db", "Library/Containers/com.apple.Passwords-Extension",
+                  "Library/Group Containers/group.com.apple.Passwords/x.sqlite", "Library/Containers/com.apple.PlatformSSOToken",
+                  "Library/Containers/com.apple.CryptoTokenKit.ctkd/Data/a.plist", "Passwords.xlsx", "recovery_codes.txt",
+                  "2fa-recovery-codes.txt", "master-password.pdf", "wallet.dat", "seed.txt", "my-seed-phrase.docx", "mnemonic.txt",
+                  "backup-codes.csv", "x/apiKey", "x/PrivateKey.json", "x/sshKeys", "secrets_backup/notes.md", "x/my.wallet",
+                  "Wallets/btc.json", "x/seeds", "x/private_key.pem.txt", "tokens/readme.md", "x/ssh_keyfile.json",
+                  "x/gcp_keyfile.json", "x/ssh_keyfile", "x/aws_keypair.txt", "x/my-keypair.json", "x/license_keys2.json",
+                  "x/signing_key2.pem.bak", "x/master_keyring.json", "x/jwt_signing_keyset.json", "x/key(1).txt", "x/sshKeyfile",
+                  "x/wallet2.dat", "x/seed~"]:
+            self.assertTrue(F.blocked(p), p)
+        for p in ["Library/Containers/com.apple.TextEdit/Data/x.rtf", "notes/passwords-policy.md", "notes/password-ideas.md",
+                  "src/token_utils.py", "photos/seedling.jpg", "x/MacKeyboard", "x/keyboard.json", "x/monkey", "models/tokenizer.json",
+                  "nlp/tokenized/train.json", "Library/Secretary/x.txt", "docs/secret-plan.md", "photos/wallet-design.png",
+                  "x/turkey", "x/Keynote", "music/seeded.mp3"]:
+            self.assertFalse(F.blocked(p), p)
+
+    def test_case_changed_path_cannot_reach_a_camel_name(self):
+        """CAMEL_WORDS is case-sensitive, so a path must match real names exactly: on a case-insensitive disk
+        (this test's macOS tmp is one) "x/sshkeys" must not reach "x/sshKeys"."""
+        root = self.tmp.name
+        os.makedirs(os.path.join(root, "x"))
+        open(os.path.join(root, "x", "sshKeys"), "w").close()
+        self.assertTrue(F.blocked("x/sshKeys"))
+        self.assertFalse(F.blocked("x/sshkeys"))  # by name alone it would pass…
+        with self.assertRaises(FileNotFoundError):  # …but it does not exist under that exact name
+            F.check_no_links(F.STORAGES["nas"], "x/sshkeys", want_dir=False)
+        self.assertTrue(F.blocked("X/sshKeys"))  # other components' case does not matter: the name is still blocked
+        with self.assertRaises(FileNotFoundError):  # Kelvin sign K (U+212A): NFKC makes it K, still refused
+            F.check_no_links(F.STORAGES["nas"], "x/ssh\u212aeys", want_dir=False)
+        self.assertFalse(F.blocked("x/ssh\u212aeys"))  # (by name alone it would pass)
+        os.makedirs(os.path.join(root, "x", "sshKeys.py"))  # a folder: judged by the folder rules, not SAFE_EXT
+        open(os.path.join(root, "x", "sshKeys.py", "a.txt"), "w").close()
+        self.assertTrue(F.blocked("x/sshKeys.py/a.txt"))
+        with self.assertRaises(FileNotFoundError):
+            F.check_no_links(F.STORAGES["nas"], "x/sshkeys.py/a.txt", want_dir=False)
+        for spelling in ("x/sshkeys.py", "x/sshKeys.py"):  # listing the folder itself, in any spelling
+            with self.assertRaises(FileNotFoundError, msg=spelling):
+                F.list_dir(F.STORAGES["nas"], spelling, hidden=True)
+        os.makedirs(os.path.join(root, "secrets.md"))  # a folder named like a safe file: folder rules apply
+        with self.assertRaises(FileNotFoundError):
+            F.list_dir(F.STORAGES["nas"], "secrets.md", hidden=True)
+        self.assertEqual(F.list_dir(F.STORAGES["nas"], "x", hidden=True), [])  # and the real one is never listed
+
+    def test_case_twin_of_a_protected_file_is_never_replaced(self):
+        """Upload/overwrite "sshkeys" next to a real "sshKeys": refused, and the real name is not revealed."""
+        a = os.path.join(self.tmp.name, "x")
+        os.makedirs(a)
+        with open(os.path.join(a, "sshKeys"), "w") as f:
+            f.write("secret")
+        F.STORAGES["nas"].update(readonly=False, kind="data")
+        try:
+            for overwrite in (False, True):
+                with self.assertRaises(F.Blocked) as c:
+                    F.upload(F.STORAGES["nas"], "x/sshkeys", 3, io.BytesIO(b"new"), overwrite, "t")
+                self.assertNotIn("sshKeys", str(c.exception))
+            with open(os.path.join(a, "sshKeys")) as f:
+                self.assertEqual(f.read(), "secret")
+            with self.assertRaises(F.Blocked):
+                F.move_to_trash(F.STORAGES["nas"], "x/sshKeys", F.trash_batch())
+        finally:
+            F.STORAGES["nas"].pop("readonly", None)
+
+    def test_exact_name_check_handles_unicode_forms(self):
+        import unicodedata
+        root = self.tmp.name
+        nfd = unicodedata.normalize("NFD", "café-keynote.md")
+        open(os.path.join(root, nfd), "w").close()
+        if not os.path.exists(os.path.join(root, unicodedata.normalize("NFC", "café-keynote.md"))):
+            self.skipTest("this filesystem does not equate Unicode forms (Linux): nothing to check")
+        # The exact-spelling check must accept the NFC spelling of an NFD name (the name is not blocked).
+        self.assertIsNone(F.check_no_links(F.STORAGES["nas"], unicodedata.normalize("NFC", "café-keynote.md"), want_dir=False))
 
     def test_file_never_serves_a_directory(self):
         """QA #3: /file on the root (or ".." clamped to it) must not list the storage."""
@@ -320,11 +394,11 @@ class LocalWrites(unittest.TestCase):
         flt = F.rclone_filter()
         rules = flt["FilterRule"]
         allow = [i for i, r in enumerate(rules) if r.startswith("+ ")]
-        self.assertEqual(len(allow), 1)  # one allow rule (model files), after every folder rule
+        self.assertEqual(len(allow), 2)  # model files, then code/media files: both after every folder rule
         self.assertTrue(all(not r.endswith("/**") for r in rules[allow[0]:]))
-        self.assertIn("- .ssh/**", rules)
-        self.assertIn("- library/launchagents/**", rules)
-        self.assertTrue(flt["IgnoreCase"])
+        self.assertIn("- {{(?i)\\.ssh}}/**", rules)
+        self.assertIn("- {{(?i)library/launchagents}}/**", rules)
+        self.assertNotIn("IgnoreCase", flt)  # each rule has its own case flag (camelCase is case-sensitive)
 
     def test_write_blocked(self):
         """Auto-start and auto-executed locations: readable, never writable, at any depth."""
@@ -449,13 +523,31 @@ class Transfers(unittest.TestCase):
         """The rclone filter matches blocked(): model files copy, token files and password-manager folders do not."""
         for f in ["m/tokenizer.json", "m/special_tokens_map.json", "m/added_tokens.json", "m/oauth_tokens.json",
                   "m/gcloud-key.json", "m/.envrc.local", "m/notes.md", "m/1Password/x.json", "m/.ssh/tokenizer.json",
-                  "m/tokenized/train.json", "m/api-keys/README", "m/my.env.d/a.txt"]:
+                  "m/tokenized/train.json", "m/api-keys/README", "m/my.env.d/a.txt"]:  # api-keys/: a credential folder
             write(os.path.join(self.a, f), "x")
         [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "m"}], "dst": {"s": "b", "p": ""}}))
         self.assertEqual(job["state"], "done", job.get("error"))
         # A folder whose name looks like a blocked file name hides nothing below it (blocked() agrees).
-        self.assertEqual(self.tree(os.path.join(self.b, "m")), ["added_tokens.json", "api-keys/README", "my.env.d/a.txt", "notes.md",
+        self.assertEqual(self.tree(os.path.join(self.b, "m")), ["added_tokens.json", "my.env.d/a.txt", "notes.md",
                                                                  "special_tokens_map.json", "tokenized/train.json", "tokenizer.json"])
+
+    def test_filter_agrees_with_blocked(self):
+        """rclone's filter and blocked() decide alike, file by file, for a mixed tree."""
+        names = ["Library/Containers/com.apple.Passwords/Data/x.db", "Library/Containers/com.apple.TextEdit/Data/x.rtf",
+                 "Library/Containers/com.apple.CryptoTokenKit.ctkd/a.plist", "Passwords.xlsx", "recovery_codes.txt", "seed.txt",
+                 "wallet.dat", "notes/passwords-policy.md", "src/token_utils.py", "x/apiKey", "x/MacKeyboard", "x/PrivateKey.json",
+                 "models/tokenizer.json", "models/special_tokens_map.json", "nlp/tokenized/train.json", "secrets_backup/notes.md",
+                 "Secretary/x.txt", "photos/seedling.jpg", "a/b/.ssh/tokenizer.json", "c/.envrc.local", "c/oauth_tokens.json",
+                 "c/token(1)", "c/readme.txt", "1Password/x.json", "d/github_token_old", "x/secret/notes.md",
+                 "x/my_token/a.md", "x/token/a.txt", "a/Enpass/x.json", "a/openpass/x.json", "Movies/Secret Garden/a.mkv",
+                 "Music/Key Tracks/a.mp3", "e/tokenized/t.json", "e/Secretary/s.txt", "f/com.apple.Passwords/x.db",
+                 "f/com.apple.TextEdit/x.rtf", "g/apiKeys/a.md", "g/MacKeyboard/a.md", "h/ssh_keyfile.json", "h/aws_keypair.txt",
+                 "h/license_keys2.json", "h/master_keyring.json", "h/keyboard.json", "h/monkey.txt"]
+        for n in names:
+            write(os.path.join(self.a, "t", n), "x")
+        [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "t"}], "dst": {"s": "b", "p": ""}}))
+        self.assertEqual(job["state"], "done", job.get("error"))
+        self.assertEqual(self.tree(os.path.join(self.b, "t")), sorted(n for n in names if not F.blocked("t/" + n)))
 
     def test_checkpoints_are_copied(self):
         """.pth is a PyTorch checkpoint unless it sits in site-packages: a model folder copies whole."""

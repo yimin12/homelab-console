@@ -26,7 +26,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           corepack enable --install-directory "$RUNNER_TEMP/bin" pnpm
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - run: python3 --version && pnpm --version && CI_DOCKER=0 scripts/ci.sh
+          # rclone for filehub's transfer tests (rclone's filter must agree with blocked(): a copy must never
+          # carry credential files). Pinned like the Dockerfile's version; the SHA256 is from its SHA256SUMS.
+          curl -sSfL -o "$RUNNER_TEMP/rclone.zip" https://downloads.rclone.org/v1.75.2/rclone-v1.75.2-linux-amd64.zip
+          echo "349ac8fba6ff65d6247043f1750cdcb518ec5d500ef91463a10d37c0ccdf3702  $RUNNER_TEMP/rclone.zip" | sha256sum -c -
+          python3 -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); open(sys.argv[2],'wb').write(z.read('rclone-v1.75.2-linux-amd64/rclone'))" \
+            "$RUNNER_TEMP/rclone.zip" "$RUNNER_TEMP/bin/rclone"
+          chmod +x "$RUNNER_TEMP/bin/rclone"
+      - run: python3 --version && pnpm --version && rclone version | head -1 && CI_DOCKER=0 scripts/ci.sh
 
   # Rootless BuildKit next to the runner (BUILDKIT_HOST). amd64 only, like the Deployment's nodeSelector.
   image:
