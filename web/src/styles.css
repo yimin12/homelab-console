@@ -330,6 +330,14 @@ kbd.key {
   scrollbar-color: rgb(255 255 255 / 0.12) transparent;
 }
 
+/* AI tasks monitor: the ring around a running machine's dot. */
+.live-ping {
+  animation: live-ping 1.6s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+@keyframes live-ping {
+  75%, 100% { transform: scale(2.4); opacity: 0; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

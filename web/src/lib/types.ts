@@ -127,3 +127,9 @@ export type AgentTaskDetail = AgentTask & {
   spec: string; has_report: boolean; steps: { ts: number; actor: string; step: string; note: string }[];
   exec_jobs?: AgentExecJob[];
 };
+
+// Topic "ailive": which agent sessions are mid-task on each machine (pve01 polls them every minute).
+export type AiLiveState = "running" | "background" | "idle" | "unknown" | "offline";
+export type AiLiveSession = { tool: string; id: string; project: string; title: string; state: "running" | "background" | "idle"; last: number };
+export type AiLiveNode = { node: string; up: boolean; polled: number; state: AiLiveState; running: number; background: number; idle: number; last: number; sessions: AiLiveSession[] };
+export type AiLiveTopic = { ok: boolean; at: number; stale?: boolean; nodes: AiLiveNode[]; running: number; background: number; busy_nodes: number };

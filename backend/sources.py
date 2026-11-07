@@ -370,6 +370,56 @@ def load_ai():
             "orca": sorted(orca.values(), key=lambda x: -x.get("agents", 0))}
 
 
+SESSION_ORDER = {"running": 0, "background": 1, "idle": 2}
+LIVE_STALE = 300  # a node whose last live poll is older than this shows as "unknown"
+
+
+def parse_ai_live(up, polled, sessions, now):
+    """Live agent state per machine from the ai_live_* metrics (homelab hosts/pve/ai-usage, polled each minute).
+
+    up: [(node, 0|1)], polled: [(node, unix)], sessions: [(labels, last_write)]. A node is "running" when any
+    session on it is mid-turn, "background" when a finished turn left a command running (a backtest, a
+    download), "idle" when every session waits for a person, "offline" when the poll failed, "unknown" when stale.
+    """
+    nodes = {n: {"node": n, "up": bool(v), "polled": int(polled_at), "state": "idle", "running": 0, "background": 0, "idle": 0,
+                 "last": 0, "sessions": []}
+             for (n, v), polled_at in ((x, dict(polled).get(x[0], 0)) for x in up)}
+    for labels, last in sessions:
+        row = nodes.get(labels.get("node"))
+        if row is None:
+            continue
+        state = labels.get("state") if labels.get("state") in ("running", "background", "idle") else "idle"
+        row[state] += 1
+        row["last"] = max(row["last"], int(last))
+        row["sessions"].append({"tool": labels.get("tool", "?"), "id": labels.get("id", ""),
+                                "project": labels.get("project", ""), "title": labels.get("title", ""),
+                                "state": state, "last": int(last)})
+    for row in nodes.values():
+        row["sessions"].sort(key=lambda x: (SESSION_ORDER[x["state"]], -x["last"]))
+        if not row["up"]:
+            row["state"] = "offline"
+        elif now - row["polled"] > LIVE_STALE:
+            row["state"] = "unknown"
+        elif row["running"]:
+            row["state"] = "running"
+        elif row["background"]:
+            row["state"] = "background"
+    order = {"running": 0, "background": 1, "idle": 2, "unknown": 3, "offline": 4}
+    out = sorted(nodes.values(), key=lambda r: (order[r["state"]], -r["running"], r["node"]))
+    return {"nodes": out, "running": sum(r["running"] for r in out if r["state"] == "running"),
+            "background": sum(r["background"] for r in out if r["state"] in ("running", "background")),
+            "busy_nodes": sum(1 for r in out if r["state"] == "running")}
+
+
+def load_ai_live():
+    up = [(r["metric"]["node"], int(float(r["value"][1]))) for r in prom("ai_live_up")]
+    if not up:
+        raise RuntimeError("no ai_live metrics in Prometheus")
+    polled = [(r["metric"]["node"], float(r["value"][1])) for r in prom("ai_live_polled_timestamp_seconds")]
+    sessions = [(r["metric"], float(r["value"][1])) for r in prom("ai_live_session")]
+    return parse_ai_live(up, polled, sessions, time.time())
+
+
 VIEWS = {
     "cicd": lambda: CACHE.get("cicd", 60, load_cicd),
     "cluster": lambda: CACHE.get("cluster", 30, load_cluster),
@@ -379,5 +429,6 @@ VIEWS = {
     "stars": lambda: CACHE.get("stars", 300, load_stars),
     "skills": lambda: CACHE.get("skills", 60, load_skills),
     "ai": lambda: CACHE.get("ai", 60, load_ai),
+    "ailive": lambda: CACHE.get("ailive", 10, load_ai_live),
 }
 
