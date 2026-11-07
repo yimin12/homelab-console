@@ -30,6 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import cards
 import infra
 import integrations
 import resources
@@ -37,6 +38,7 @@ import sources
 
 FILEHUB = os.environ.get("FILEHUB_URL", "http://filehub.dashboard.svc:8090")
 FILES_GROUP = os.environ.get("FILES_GROUP", "homelab-admins")
+ADMIN_TOPICS = {"cards"}  # personal data: streamed only to FILES_GROUP members
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.environ.get("STATIC_DIR", os.path.join(HERE, "..", "web", "dist"))
@@ -144,6 +146,8 @@ TOPICS = {
     # Which agent sessions are mid-task on each machine (pve01 polls them every minute).
     "ailive": (15, sources.VIEWS["ailive"]),
     # 资源 page (resources.py): every machine's CPU, memory, disk, network and GPU.
+    # 信用卡 page (cards.py): this month's card benefits from Financial Brain.
+    "cards": (60, lambda: sources.CACHE.get("cards", 60, cards.load_cards)),
     "resources": (20, lambda: sources.CACHE.get("resources", 15, resources.load_resources)),
     # Key information from inside each app, for the launcher's info cards (integrations.py).
     "appinfo": (60, lambda: {"ok": True, "at": int(time.time()), **integrations.load_appinfo()}),
@@ -306,13 +310,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, json.dumps(user, ensure_ascii=False).encode())
         if path.startswith("/api/topic/"):
             topic = path[len("/api/topic/"):]
-            if topic not in TOPICS:
+            if topic not in TOPICS or (topic in ADMIN_TOPICS and not self.is_admin()):
                 return self.send(404, b'{"error":"unknown topic"}')
             return self.send(200, HUB.snapshot(topic) or b'{"ok":false}')
         if path == "/api/stream":
             return self.stream(urllib.parse.parse_qs(query).get("topics", [""])[0])
         if path.startswith("/api/files/"):
             return self.files_proxy(path[len("/api/files"):], query, user)
+        if path.startswith("/api/cards/month/"):
+            if not self.files_admin():  # personal financial data: admins only
+                return
+            m = path[len("/api/cards/month/"):]
+            if not cards.MONTH_RE.fullmatch(m):
+                return self.send(400, b'{"error":"bad month"}')
+            got = sources.CACHE.get("cards:" + m, 60, lambda: cards.load_month(m))
+            return self.send(200 if got.get("ok") else 502, json.dumps(got, ensure_ascii=False).encode())
         if path.startswith("/api/host/"):
             name = urllib.parse.unquote(path[len("/api/host/"):])
             if name not in resources.MACHINES:
@@ -327,6 +339,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith("/api/"):
             return self.send(404, b'{"error":"not found"}')
         return self.static(path)
+
+    def is_admin(self):
+        groups = [g.strip() for g in (self.headers.get("X-Authentik-Groups") or "").split("|")]
+        return DEV_NO_AUTH or FILES_GROUP in groups
 
     def files_admin(self):
         """Every machine's home directory is behind the 文件 page: admins only, not just any Authentik
@@ -469,6 +485,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not 0 <= n <= 64_000:
             return self.send(413 if n > 0 else 400, b'{"error":"bad length"}')
         body = self.rfile.read(n)
+        if path == "/api/cards/usage":  # 信用卡 page: record a benefit usage in Financial Brain (admins only)
+            if not self.files_admin():
+                return
+            try:
+                payload = json.loads(body or b"{}")
+            except ValueError:
+                return self.send(400, b'{"ok":false,"error":"bad body"}')
+            code, out = cards.record_usage(payload)
+            if out.get("ok"):
+                HUB.poke("cards")
+            return self.send(code, json.dumps(out, ensure_ascii=False).encode())
         if path.startswith("/api/files/") and path[len("/api/files"):] in self.FILES_WRITES:
             if not self.files_admin():
                 return
@@ -487,7 +514,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self.send(code, out, ctype)
 
     def stream(self, raw):
-        topics = [t for t in raw.split(",") if t in TOPICS]
+        # Personal data (card benefits) only for admins; other users simply do not get those topics.
+        topics = [t for t in raw.split(",") if t in TOPICS and (t not in ADMIN_TOPICS or self.is_admin())]
         if not topics:
             return self.send(400, b'{"error":"no known topics"}')
         self.send_response(200)

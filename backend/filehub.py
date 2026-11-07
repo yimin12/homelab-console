@@ -1331,13 +1331,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if url.path == "/events":
             return self.events()
         if url.path == "/search":
-            sids = [x for x in q.get("s", "").split(",") if x in STORAGES] or None
+            asked = [x for x in q.get("s", "").split(",") if x]
+            sids = [x for x in asked if x in STORAGES]
+            if asked and not sids:  # only unknown storages: nothing, not every storage
+                return self.send_json(200, {"ok": True, "hits": []})
+            sids = sids or None
             hits = [h for h in IDX.search(q.get("q", ""), sids, limit=400) if not index_blocked(h["path"])][:200]
             return self.send_json(200, {"ok": True, "hits": hits})  # filtered again: rows indexed under an older blocklist
         if url.path == "/space":
             try:
                 s, rel = resolve(q.get("s", ""), q.get("p", ""))
-            except (PermissionError, ValueError) as e:
+            except PermissionError:  # the same answer as /list for a credential path
+                return self.send_json(403, {"ok": False, "error": "这个路径受保护（凭据文件）"})
+            except ValueError as e:
                 return self.send_json(400, {"ok": False, "error": str(e)})
             sp = IDX.space(s["id"], rel)
             sp["items"] = [i for i in sp.get("items", []) if not index_blocked(i["path"])]

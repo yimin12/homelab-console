@@ -169,3 +169,12 @@ export type FileJob = { id: number; created: number; user: string; op: "copy" | 
   started?: number | null; finished?: number | null; spec: { src: FileRef; dst: FileRef; dir: boolean; overwrite: boolean } };
 export type FileAudit = { id: number; at: number; user: string; action: string; storage: string; path: string;
   dst_storage: string | null; dst_path: string | null; result: string; detail: string | null };
+
+// Topic "cards" (backend/cards.py): this month's credit-card benefits from Financial Brain.
+export type CardUsage = { id: string; used_on: string; amount: number; note: string };
+export type CardBenefit = { id: string; name: string; cycle: string; note: string; amount: number; used: number; remaining: number;
+  period_start: string | null; period_end: string | null; days_left: number | null; usages: CardUsage[] };
+export type CreditCard = { id: string; issuer: string; name: string; benefits: CardBenefit[]; remaining: number; amount: number };
+export type CardsTopic = { ok: boolean; at: number; stale?: boolean; month: string; today: string;
+  totals: { amount: number; used: number; remaining: number }; cards: CreditCard[];
+  expiring: (CardBenefit & { card: string; issuer: string })[] };
