@@ -11,6 +11,9 @@ import { spring } from "../lib/motion";
 import { useTopic } from "../lib/stream";
 import type { AgentExecJob, AgentExecutor, AgentMessage, AgentState, AgentTask, AgentTaskDetail, AgentsTopic } from "../lib/types";
 
+// Links written by speculative workers come from untrusted issue text: only GitHub URLs become links.
+const gh = (u?: string | null) => (u && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\//.test(u) ? u : undefined);
+
 const STATE: Record<AgentState, { label: string; color: string }> = {
   progress: { label: "进行中", color: "var(--color-blue)" },
   waiting: { label: "等你回复", color: "var(--color-amber)" },
@@ -109,7 +112,7 @@ function JobRow({ j }: { j: AgentExecJob }) {
       <span className="num w-10 shrink-0 text-faint">#{j.id}</span>
       <span className="shrink-0" style={{ color: s.color }}>{s.label}</span>
       <span className="shrink-0 text-ink">{CAP[j.capability] ?? j.capability}</span>
-      {j.task_id && <span className="shrink-0 text-violet">任务 #{j.task_id}</span>}
+      {j.task_id != null && <span className="shrink-0 text-violet">任务 #{j.task_id}</span>}
       <span className="truncate text-faint" title={j.error || j.summary}>{j.error ? `$ ${j.error}` : j.summary}</span>
       <span className="num ml-auto w-20 shrink-0 text-right text-faint">{ago(j.finished_ts || j.claimed_ts || j.ts)}</span>
     </div>
@@ -137,6 +140,7 @@ function Executor({ executors, jobs }: { executors: AgentExecutor[]; jobs: Agent
 // D6: new GitHub issues; a speculative worker opens a draft PR only when it reproduced and fixed the issue.
 function Speculative({ spec, tasks }: { spec: NonNullable<AgentsTopic["speculative"]>; tasks: AgentTask[] }) {
   const runs = tasks.filter((t) => t.kind === "speculative");
+  const fresh = spec.issues.filter((i) => !i.task_id);
   const mode = { off: "关闭", observe: "观察模式（只记录）", on: "开启" }[spec.mode] ?? spec.mode;
   return (
     <Card id="agents-speculative" label="agents // speculative" className="lg:col-span-6"
@@ -146,18 +150,19 @@ function Speculative({ spec, tasks }: { spec: NonNullable<AgentsTopic["speculati
           <div key={`t${t.id}`} className="flex min-w-0 items-baseline gap-2 border-t border-dashed border-line py-1.5 text-[12px] first:border-t-0">
             <Chip state={t.state} />
             <span className="truncate text-ink">{t.title}</span>
-            {t.pr_url && <a href={t.pr_url} target="_blank" rel="noopener" className="shrink-0 text-blue">草稿 PR ↗</a>}
+            {gh(t.pr_url) && <a href={gh(t.pr_url)} target="_blank" rel="noopener noreferrer" className="shrink-0 text-blue">草稿 PR ↗</a>}
             <span className="truncate text-faint">{t.pr_url ? "" : t.summary}</span>
           </div>
         ))}
-        {spec.issues.filter((i) => !i.task_id).map((i) => (
+        {fresh.map((i) => (
           <div key={`${i.repo}#${i.number}`} className="flex min-w-0 items-baseline gap-2 border-t border-dashed border-line py-1.5 text-[12px] first:border-t-0">
-            <a href={i.url} target="_blank" rel="noopener" className="num shrink-0 text-blue">{i.repo}#{i.number}</a>
+            {gh(i.url) ? <a href={gh(i.url)} target="_blank" rel="noopener noreferrer" className="num shrink-0 text-blue">{i.repo}#{i.number}</a>
+              : <span className="num shrink-0 text-faint">{i.repo}#{i.number}</span>}
             <span className="truncate text-ink">{i.title}</span>
             <span className="ml-auto shrink-0 text-faint">{i.decision}</span>
           </div>
         ))}
-        {!runs.length && !spec.issues.length && <div className="py-6 text-center text-[13px] text-faint">还没有新 issue。</div>}
+        {!runs.length && !fresh.length && <div className="py-6 text-center text-[13px] text-faint">还没有新 issue。</div>}
       </div>
     </Card>
   );
@@ -174,7 +179,7 @@ function Feed({ messages, tasks }: { messages: AgentMessage[]; tasks: AgentTask[
             <div className="flex items-center gap-2 text-[11px] text-faint">
               <span className="num text-violet">router</span>
               <span>→ {m.thread.startsWith("slack:") ? "Slack" : m.thread === "dashboard" ? "看板" : m.thread}</span>
-              {m.task_id && <span className="truncate">· #{m.task_id} {title(m.task_id)}</span>}
+              {m.task_id != null && <span className="truncate">· #{m.task_id} {title(m.task_id)}</span>}
               <span className="ml-auto shrink-0">{ago(m.ts)}</span>
             </div>
             <div className="mt-1 text-[13.5px] leading-relaxed whitespace-pre-wrap text-ink">{m.text}</div>
@@ -203,8 +208,8 @@ function TaskDetail({ id }: { id: number }) {
           <div className="label mb-1">任务说明</div>
           <div className="inner scroll-thin max-h-48 overflow-y-auto px-3 py-2 text-[12.5px] whitespace-pre-wrap text-muted">{d.spec}</div>
         </div>
-        {d.pr_url && (
-          <a href={d.pr_url} target="_blank" rel="noopener"
+        {gh(d.pr_url) && (
+          <a href={gh(d.pr_url)} target="_blank" rel="noopener noreferrer"
             className="inline-flex w-fit items-center rounded-full border border-line px-3 py-1 text-[12px] text-green transition hover:border-violet/60">
             草稿 PR ↗
           </a>

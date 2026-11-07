@@ -4,7 +4,9 @@ apiVersion: apps/v1
 kind: Deployment
 metadata: {name: dashboard}
 spec:
-  replicas: 2  # the two pods poll independently; SSE clients stick to one pod per connection
+  # Two pods poll independently: a message posted through one pod reaches an SSE client on the other
+  # on that pod's next poll (3 s), and each pod keeps its own latency history for the sparklines.
+  replicas: 2
   revisionHistoryLimit: 5
   selector: {matchLabels: {app: dashboard}}
   template:
@@ -21,6 +23,11 @@ spec:
         - {key: example.com/ephemeral, operator: Exists, effect: NoSchedule}
         - {key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute, tolerationSeconds: 30}
         - {key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute, tolerationSeconds: 30}
+      affinity:  # core nodes first; the ephemeral node only when they are full or down
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference: {matchExpressions: [{key: example.com/ephemeral, operator: DoesNotExist}]}
       topologySpreadConstraints:
         - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: dashboard}}}
       containers:
