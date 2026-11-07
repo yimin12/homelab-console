@@ -12,6 +12,7 @@ import { IconClose } from "../components/icons";
 import { spring } from "../lib/motion";
 import type { FileAudit, FileEntry, FileJob, FileRef, FileStorage } from "../lib/types";
 import { bytes } from "../widgets/infra/kit";
+import { FileSearch, SpacePanel } from "../widgets/files-find";
 
 const api = (path: string, q: Record<string, string>) => `/api/files${path}?${new URLSearchParams(q)}`;
 const fileUrl = (s: string, p: string, dl = false) => api("/file", { s, p, ...(dl ? { dl: "1" } : {}) });
@@ -310,6 +311,30 @@ function putFile(dir: FileRef, f: File, overwrite: boolean, onProgress: (n: numb
   });
 }
 
+// Space analysis of the folder open in the focused pane (phase 4, widgets/files-find.tsx).
+function SpaceSheet({ target, onClose, onGo, label }: { target: { s: string; p: string } | null; onClose: () => void;
+  onGo: (p: string) => void; label: (s: string) => string }) {
+  return (
+    <Dialog.Root open={Boolean(target)} onOpenChange={(o) => !o && onClose()}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-40 bg-[#05030c]/85" />
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-8">
+          <Dialog.Content aria-describedby={undefined} className="card pointer-events-auto flex max-h-[88vh] w-full max-w-5xl flex-col overflow-hidden bg-[#140f2a]">
+            <div className="flex items-center gap-3 px-5 pt-4 pb-2">
+              <Dialog.Title className="label">空间分析</Dialog.Title>
+              <span className="text-[11px] text-faint">按每晚的索引统计，filehub 自己的写入即时更新</span>
+              <Dialog.Close className="ml-auto rounded-md p-2 text-muted hover:bg-white/5 hover:text-ink"><IconClose size={18} /></Dialog.Close>
+            </div>
+            <div className="scroll-thin overflow-auto px-5 pb-5">
+              {target && <SpacePanel storage={target.s} path={target.p} label={label(target.s)} onGo={onGo} />}
+            </div>
+          </Dialog.Content>
+        </div>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
 function AuditLog({ open, onClose, label }: { open: boolean; onClose: () => void; label: (s: string) => string }) {
   const [rows, setRows] = useState<FileAudit[] | null>(null);
   const more = (before?: number) => fetch(api("/audit", before ? { before: String(before) } : {})).then((r) => r.json())
@@ -360,6 +385,7 @@ export default function Files() {
   const [uploads, setUploads] = useState<Upload[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [showLog, setShowLog] = useState(false);
+  const [space, setSpace] = useState<{ s: string; p: string } | null>(null);
   const [askNode, ask] = useAsk();
   const wide = useMedia("(min-width: 1280px)");
   const desktop = useMedia("(min-width: 1024px) and (pointer: fine)");
@@ -524,6 +550,8 @@ export default function Files() {
         </div>
       </aside>
       <div className="flex min-w-0 flex-col gap-3">
+        <FileSearch labels={Object.fromEntries((storages ?? []).map((s) => [s.id, s.label]))}
+          onOpen={(s, folder) => panes[wide ? active : 0].open(s, folder)} />
         <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
           {panes.map((p, i) => (
             <div key={i} className={i === 1 ? "hidden xl:block" : ""}>
@@ -537,6 +565,9 @@ export default function Files() {
           <div className="flex flex-wrap items-center gap-3 text-faint">
             <span className="chip">jobs // {running}</span>
             <span className="min-w-0 flex-1">{desktop && wide ? "在两栏之间拖动 = 复制，按住 Shift 或 ⌘ 拖动 = 移动；从桌面拖文件进来 = 上传。覆盖前会先问。凭据文件（.ssh、.env、密钥等）始终隐藏，也不会被复制。" : "可以浏览、预览、下载和上传。复制、移动、改名和删除请用电脑。"}</span>
+            {panes[wide ? active : 0].st.storage && (
+              <button type="button" className="chip" onClick={() => { const p = panes[wide ? active : 0].st; setSpace({ s: p.storage!, p: p.path }); }}>空间分析</button>
+            )}
             <button type="button" className="chip" onClick={() => setShowLog(true)}>操作日志</button>
           </div>
           {notice && <div className="text-red">{notice}</div>}
@@ -567,6 +598,7 @@ export default function Files() {
       </div>
       <Preview target={preview} onClose={() => setPreview(null)} />
       <AuditLog open={showLog} onClose={() => setShowLog(false)} label={label} />
+      <SpaceSheet target={space} onClose={() => setSpace(null)} label={label} onGo={(p) => setSpace((x) => (x ? { ...x, p } : x))} />
       {askNode}
     </div>
   );

@@ -65,6 +65,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import filehub_index as FX
+
 PORT = int(os.environ.get("PORT", "8090"))
 RCLONE = os.environ.get("RCLONE", "/usr/local/bin/rclone")
 RC_PORT = int(os.environ.get("FILEHUB_RC_PORT", "5572"))
@@ -663,6 +665,10 @@ def job_worker():
         try:
             run_transfer(job)
             job.update(state="done", phase=None, current=None, speed=None, eta=None)
+            name = posixpath.basename(sp["src"]["p"])
+            index_refresh(STORAGES[sp["dst"]["s"]], (sp["dst"]["p"] + "/" + name).lstrip("/"))
+            if job["op"] == "move":
+                index_forget(STORAGES[sp["src"]["s"]], sp["src"]["p"])
             audit(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "ok", sp["dst"]["s"], sp["dst"]["p"])
         except Cancelled:
             job.update(state="cancelled", phase=None, current=None, speed=None, eta=None)
@@ -1182,10 +1188,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             if path == "/mkdir":
                 s, made = make_dir(body)
+                index_refresh(s, made)
                 self.audit("mkdir", s["id"], made, "ok")
                 return self.send_json(200, {"ok": True, "path": made})
             if path == "/rename":
                 s, src, dst = rename(body)
+                index_forget(s, src)
+                index_refresh(s, dst)
                 self.audit("rename", s["id"], src, "ok", s["id"], dst)
                 return self.send_json(200, {"ok": True, "path": dst})
             if path == "/trash":
@@ -1204,6 +1213,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 for s, r in checked:
                     sid, rel = s["id"], r
                     moved = move_to_trash(s, r, batch)
+                    index_forget(s, r)
                     self.audit("trash", s["id"], r, "ok", s["id"], moved)
                     done.append(moved)
                 return self.send_json(200, {"ok": True, "trashed": done})
@@ -1266,6 +1276,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             s, rel = resolve_write(s["id"], (parent + "/" + name).lstrip("/"))
             check_no_links(s, parent, want_dir=True)
             upload(s, rel, size, body, q.get("overwrite") == "1", self.user())
+            index_refresh(s, rel)
             self.audit("upload", s["id"], rel, "ok", detail=f"{size} bytes")
             return self.send_json(200, {"ok": True, "path": rel})
         except Exception as e:  # noqa: BLE001
@@ -1285,6 +1296,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_json(200, {"ok": True, "jobs": jobs_view()})
         if url.path == "/events":
             return self.events()
+        if url.path == "/search":
+            sids = [x for x in q.get("s", "").split(",") if x in STORAGES] or None
+            return self.send_json(200, {"ok": True, "hits": IDX.search(q.get("q", ""), sids, limit=200)})
+        if url.path == "/space":
+            try:
+                s, rel = resolve(q.get("s", ""), q.get("p", ""))
+            except (PermissionError, ValueError) as e:
+                return self.send_json(400, {"ok": False, "error": str(e)})
+            return self.send_json(200, {"ok": True, "space": IDX.space(s["id"], rel)})
+        if url.path == "/index":
+            return self.send_json(200, {"ok": True, "runs": IDX.status(), "running": sorted(INDEXING)})
         if url.path == "/audit":
             before = q.get("before", "")
             return self.send_json(200, {"ok": True, "entries": audit_view(int(before) if before.isdigit() else None)})
@@ -1393,9 +1415,96 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
 
 
+# ---------------------------------------------------------------- phase 4: search and space (filehub_index.py)
+
+IDX = None
+INDEX_HOUR_UTC = 9  # nightly rebuild at 04:00/05:00 New York, after the 02:20-03:40 backup jobs
+
+
+def index_blocked(rel):
+    return blocked(rel) or in_trash(rel)
+
+
+def index_walk(s, sub=""):
+    """Entries below <storage>/<sub>, paths relative to sub. NFS: os.walk; SFTP: rclone, one folder at a time."""
+    if s["type"] == "local":
+        return FX.walk_local(os.path.join(s["root"], sub) if sub else s["root"])
+    return FX.walk_rclone(rc, fs_of(s, sub), parse_time)
+
+
+def index_refresh(s, rel):
+    """Bring the index up to date for one path filehub just wrote (in the background; never fails a request)."""
+    if IDX is None:
+        return
+
+    def run():
+        try:
+            k = kind_of(s, rel)
+            if k == "file" and s["type"] == "local":
+                st = os.lstat(os.path.join(s["root"], rel))
+                k = ("file", (st.st_size, st.st_mtime))
+            elif k == "file":  # SFTP: size and time from rclone
+                item = rc("operations/stat", {"fs": fs_of(s, posixpath.dirname(rel)), "remote": posixpath.basename(rel)},
+                          timeout=30).get("item") or {}
+                k = ("file", (max(0, item.get("Size") or 0), parse_time(item.get("ModTime") or "")))
+            IDX.refresh(s["id"], rel, k, index_walk(s, rel), index_blocked)
+        except Exception as e:  # noqa: BLE001
+            print(f"index refresh {s['id']}:{rel}: {e}", flush=True)
+    threading.Thread(target=run, daemon=True).start()
+
+
+def index_forget(s, rel):
+    """Drop a path that was moved away or trashed (in the background, like index_refresh)."""
+    if IDX is None:
+        return
+
+    def run():
+        try:
+            IDX.remove(s["id"], rel)
+        except Exception as e:  # noqa: BLE001
+            print(f"index remove {s['id']}:{rel}: {e}", flush=True)
+    threading.Thread(target=run, daemon=True).start()
+
+
+INDEXING = set()
+
+
+def index_storage(s):
+    if s["id"] in INDEXING:
+        return
+    INDEXING.add(s["id"])
+    try:
+        t = time.time()
+        ok = IDX.build(s["id"], index_walk(s), index_blocked)
+        print(json.dumps({"at": int(time.time()), "action": "index", "storage": s["id"], "ok": ok,
+                          "seconds": round(time.time() - t, 1)}), flush=True)
+    finally:
+        INDEXING.discard(s["id"])
+
+
+def index_loop():
+    """Storages never indexed get indexed a few minutes after start; all of them again every night."""
+    time.sleep(int(os.environ.get("FILEHUB_INDEX_DELAY", "300")))
+    done_day = None
+    while True:
+        known = {r["storage"]: r for r in IDX.status()}
+        now = time.gmtime()
+        nightly = now.tm_hour == INDEX_HOUR_UTC and done_day != now.tm_yday
+        for s in list(STORAGES.values()):
+            if nightly or s["id"] not in known or known[s["id"]].get("entries") is None:
+                if s["type"] == "sftp" and PROBE.get(s["id"]) is False:
+                    continue  # the machine is off: keep its last index
+                index_storage(s)
+        if nightly:
+            done_day = now.tm_yday
+        time.sleep(600)
+
+
 def main():
+    global IDX
     STORAGES.update(load_storages())
     open_db(STATE_DB)
+    IDX = FX.Index(os.path.join(os.path.dirname(STATE_DB), "index.db"))
     global RCLONE_PROC
     RCLONE_PROC = start_rclone()  # copy/move/check run through rclone for local storages too
     if any(s["type"] == "sftp" for s in STORAGES.values()):
@@ -1404,6 +1513,7 @@ def main():
     for _ in range(JOB_SLOTS):
         threading.Thread(target=job_worker, daemon=True).start()
     threading.Thread(target=purge_loop, daemon=True).start()
+    threading.Thread(target=index_loop, daemon=True).start()
     print(f"filehub: {len(STORAGES)} storages on :{PORT}", flush=True)
     Server(("0.0.0.0", PORT), Handler).serve_forever()
 

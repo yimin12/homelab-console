@@ -340,7 +340,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def files_proxy(self, sub, query, user):
         """文件 page: pass a GET through to filehub (same pod network, never exposed itself). Streams the
         body so large downloads, video seeking (Range) and the job event stream work without buffering."""
-        if sub not in ("/storages", "/list", "/file", "/jobs", "/audit", "/events"):
+        if sub not in ("/storages", "/list", "/file", "/jobs", "/audit", "/events", "/search", "/space", "/index"):
             return self.send(404, b'{"error":"not found"}')
         if not self.files_admin():
             return
