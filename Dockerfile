@@ -8,7 +8,12 @@ COPY web/ ./
 RUN pnpm run build
 
 FROM python:3.13-alpine
-RUN adduser -D -u 10001 app
+# The backend uses only the standard library: drop pip, setuptools and their vendored packages
+# (msgpack, urllib3, …), which only add CVEs to the image.
+RUN python3 -m pip uninstall -y -q pip setuptools wheel 2>/dev/null; \
+    rm -rf /usr/local/lib/python3.*/ensurepip /usr/local/lib/python3.*/site-packages/pip* \
+           /usr/local/lib/python3.*/site-packages/setuptools* /usr/local/bin/pip* && \
+    adduser -D -u 10001 app
 WORKDIR /app
 COPY backend/ ./backend/
 COPY --from=web /web/dist ./web/dist
