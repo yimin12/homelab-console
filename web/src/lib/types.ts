@@ -23,3 +23,81 @@ export type MeTopic = {
   aqi: { us_aqi: number; pm2_5: number } | null;
   cities: City[];
 };
+
+// Key information an app shows on its card (topic "appinfo", built by backend/integrations.py).
+export type AppInfo = {
+  metrics?: { label: string; value: number | string; unit?: string; tone?: "ok" | "warn" | "bad" }[];
+  items?: { title: string; sub?: string; right?: string }[];
+  bar?: { value: number; label: string };
+  spark?: number[];
+  error?: string;
+  extra?: Record<string, number>;
+};
+export type AppInfoTopic = { ok: boolean; at: number; apps: Record<string, AppInfo> };
+
+// ---- ai page types ----
+export type AiNode = { name: string; up: boolean; last_ok: number; today: number; week: number; days30: number; month: number; total: number; tokens30: number };
+export type AiSum = { today: number; week: number; days30: number; month: number; total: number; tokens30: number };
+export type AiCounts = { prompts?: number; tool_calls?: number; claude_sessions?: number; codex_sessions?: number; subagents?: number };
+export type AiLimitWindow = { used: number; resets: number; reset_passed: boolean };
+export type AiTopic = {
+  ok: boolean; at: number; today: string; day_start: number; collected: number;
+  nodes: AiNode[]; sum: AiSum;
+  daily: { day: string; by_node: Record<string, number> }[];
+  models: { model: string; tool: string; usd: number; tokens: number }[];
+  unpriced: string[];
+  activity: { today: AiCounts; week: AiCounts };
+  projects: { project: string; usd: number; nodes: string[] }[];
+  limits: { tool: string; at: number; node: string; windows: Record<string, AiLimitWindow> }[];
+  orca: { node: string; tasks: Record<string, number>; agents: number; prs: number; seconds: number; runs: number }[];
+};
+export type CicdTopic = {
+  ok: boolean; at: number; repo: string;
+  apps: { name: string; sync: string; health: string; revision: string; phase: string; finished: string; history: { revision: string; at: string }[] }[];
+  runs: { id: number; sha: string; title: string; status: string; conclusion: string | null; started: string; updated: string; url: string }[];
+  jobs: { name: string; status: string; conclusion: string | null; started: string; completed: string | null }[];
+};
+export type StarRepo = { name: string; url: string; language?: string; description?: string; stars: number; delta: number; score: number; days: number; spike: boolean; daily: number[] };
+export type StarsTopic = { ok: boolean; at: number; github: StarRepo[]; gitlab: StarRepo[]; window: number };
+
+// ---- infra page types ----
+export type Err = { error?: string; ok?: boolean; stale?: boolean };
+export type PveNode = { name: string; status: string; cpu: number; mem: number; maxmem: number; maxcpu?: number; disk: number;
+  maxdisk: number; uptime: number; history: { cpu: (number | null)[]; mem: (number | null)[]; net: (number | null)[] } };
+export type PveGuest = { vmid: number; name: string; type: "VM" | "LXC"; node: string; status: string; cpu: number; maxcpu?: number;
+  mem: number; maxmem: number; disk: number; maxdisk: number; uptime: number };
+export type PveStorage = { name: string; type?: string; shared: boolean; content: string; used: number; total: number; free: number;
+  status?: string; nodes: string[] };
+export type PbsData = Err & { stores?: { name: string; total: number; used: number; free: number; full_at?: number }[];
+  groups?: { id: string; comment: string; count: number; last?: number; size?: number; store: string }[];
+  tasks?: { type: string; id: string; start: number; end?: number; status: string }[] };
+export type PveTopic = { ok: boolean; cluster: Err & { nodes?: PveNode[]; guests?: PveGuest[]; storages?: PveStorage[] }; pbs: PbsData };
+export type NasTopic = Err & {
+  now?: number; version?: string; uptime?: number; model?: string;
+  pool?: { name: string; status: string; healthy: boolean; used: number; free: number; layout: string; scrub?: number | null };
+  disks?: { label: string; size: number; status: string; errors: number }[];
+  datasets?: { name: string; used: number }[];
+  mem?: { total: number; available: number; arc: number };
+  alerts?: { level: string; text: string }[];
+  live?: { t: number[]; cpu: (number | null)[]; down: (number | null)[]; up: (number | null)[] };
+  week?: { t: number[]; cpu: (number | null)[]; disk: (number | null)[]; net: (number | null)[] };
+  lanes?: { t: number[]; step: number; disks: Record<string, (number | null)[]> };
+};
+export type StorageTopic = Err & {
+  pvcs?: { ns: string; name: string; class: string; node?: string; total: number; used: number | null; free: number | null; shared: boolean }[];
+  nodes?: { name: string; total: number; free: number; used: number }[];
+};
+export type DnsDetail = Err & { name: string; queries: number; blocked: number; avg_ms: number; units?: string; series: number[];
+  blocked_series: number[]; top_blocked: { name: string; count: number }[]; top_clients: { name: string; count: number }[] };
+export type HealthTopic = Err & {
+  disks: Err & { items?: { name: string; model: string; host?: string; size: number; type: string; temp?: number; hours?: number; status: number }[] };
+  dns: DnsDetail[];
+  kuma: Err & { monitors?: { name: string; type: string; up: boolean | null; ms: number | null; cert_days: number | null }[] };
+};
+export type ClusterTopic = Err & { nodes?: { name: string; cpu: number; mem: number; history: number[] }[];
+  pods?: { ns: string; pod: string; node?: string; cpu: number; mem: number }[] };
+export type RadarTopic = Err & { components?: { name: string; running: string; latest: string; behind: boolean; repo: string }[] };
+
+// ---- media cards ----
+// Extra numbers some integrations add for the dedicated home cards (jellyfin, immich, paperless).
+export type AppInfoExtra = Record<string, number>;

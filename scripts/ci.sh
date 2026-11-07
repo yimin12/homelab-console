@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# The whole CI, identical locally (pre-push hook) and on GitHub: backend tests, typecheck and
+# production build, and (locally, CI_DOCKER=1) the Docker image. Exits non-zero on any failure.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+step() { printf '\n\033[1;35m▶ %s\033[0m\n' "$*"; }
+
+step "backend tests"
+python3 -m unittest discover -s backend -p "test_*.py"
+
+step "web: install, typecheck, build"
+(cd web && pnpm install --frozen-lockfile --silent && pnpm run build)
+
+if [ "${CI_DOCKER:-1}" = "1" ] && command -v docker >/dev/null && docker info >/dev/null 2>&1; then
+  step "docker image"
+  docker build -q -t homelab-dashboard:ci . >/dev/null
+fi
+step "CI passed"

@@ -19,7 +19,7 @@ export function useNow(ms = 1000) {
   return now;
 }
 
-function partsIn(tz: string, d: Date) {
+export function partsIn(tz: string, d: Date) {
   const f = new Intl.DateTimeFormat("en-GB", {
     timeZone: tz, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
     year: "numeric", month: "2-digit", day: "2-digit",
@@ -70,12 +70,12 @@ export function GreetingCard({ me, user }: { me: MeTopic; user: string }) {
   const ns = me.home.lat >= 0 ? "N" : "S", ew = me.home.lon >= 0 ? "E" : "W";
 
   return (
-    <Card id="greet" label={`whoami // ${me.home.name.toLowerCase()}`} className="justify-between lg:col-span-5"
+    <Card id="greet" label={`whoami // ${me.home.name.toLowerCase()}`} className="justify-between lg:col-span-4"
       aside={<span className="num text-[11px] text-faint">第 {week} 周</span>}>
       <div>
         <div className="text-[15px] text-muted">{greeting(h)}{user ? `，${user}` : ""}</div>
         <div className="mt-1 flex items-baseline gap-2 font-semibold text-ink">
-          <Digits text={`${p.h}:${p.m}`} className="text-[64px] leading-none tracking-tight sm:text-[76px]" />
+          <Digits text={`${p.h}:${p.m}`} className="glow text-[58px] leading-none tracking-tight sm:text-[64px]" />
           <Digits text={p.s} className="text-[22px] text-faint" />
         </div>
         <div className="mt-2 text-[15px] text-ink">{date}</div>
@@ -136,27 +136,16 @@ export function WeatherCard({ me }: { me: MeTopic }) {
     ["降水量", `${c.precipitation} mm`],
   ];
   const detail = (
-    <div className="flex flex-col gap-6">
-      <div><div className="label mb-3">未来 24 小时</div><HourStrip me={me} /></div>
-      <div>
-        <div className="label mb-3">未来 7 天</div>
-        <div className="grid gap-2 sm:grid-cols-2">
-          {d.time.map((t, i) => (
-            <div key={t} className="inner flex items-center gap-4 px-4 py-3">
-              <span className="w-12 text-[13px] text-muted">{i ? new Date(t + "T12:00").toLocaleDateString("zh-CN", { weekday: "short" }) : "今天"}</span>
-              <WeatherIcon code={d.weather_code[i]} size={24} />
-              <span className="text-[13px]">{WMO[d.weather_code[i]] ?? "—"}</span>
-              <span className="num ml-auto text-[13px]">{Math.round(d.temperature_2m_min[i])}° / {Math.round(d.temperature_2m_max[i])}°</span>
-              <span className="num w-24 text-right text-[11px] text-faint">☀ {hm(d.sunrise[i])}–{hm(d.sunset[i])}</span>
-            </div>
-          ))}
-        </div>
-      </div>
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      <ForecastCard me={me} />
+      <WeekCard me={me} />
+      <SkyCard me={me} />
+      <div className="lg:col-span-12"><div className="label mb-3">逐小时</div><HourStrip me={me} /></div>
     </div>
   );
   return (
     <Card id="weather" label="weather // now" className="lg:col-span-4" detail={detail} detailTitle={`weather // ${me.home.name.toLowerCase()}`}
-      aside={<span className="text-[11px] text-faint">点开看逐小时</span>}>
+      aside={<span className="text-[11px] text-faint">点开看预报</span>}>
       <div className="flex items-center gap-4">
         <motion.div initial={{ rotate: -20, scale: 0.6, opacity: 0 }} animate={{ rotate: 0, scale: 1, opacity: 1 }} transition={spring.bouncy}>
           <WeatherIcon code={c.weather_code} day={c.is_day === 1} size={58} />
@@ -214,7 +203,7 @@ export function SkyCard({ me }: { me: MeTopic }) {
   const [aqiName, aqiColor] = aqi != null ? aqiInfo(aqi) : ["—", "var(--color-faint)"];
 
   return (
-    <Card id="sky" label="sky // sun · air" className="lg:col-span-3">
+    <Card id="sky" label="sky // sun · air" className="lg:col-span-12">
       <div className="relative">
         <svg viewBox="0 0 200 72" className="w-full">
           <defs>
@@ -276,7 +265,7 @@ export function ForecastCard({ me }: { me: MeTopic }) {
   const i = hover ?? 0;
 
   return (
-    <Card id="forecast" label="forecast // 24h" className="lg:col-span-6"
+    <Card id="forecast" label="forecast // 24h" className="lg:col-span-7"
       aside={<span className="num text-[11px] text-faint">{Math.round(lo)}° – {Math.round(hi)}°</span>}>
       <div ref={box} className="relative"
         onPointerMove={(e) => {
@@ -343,7 +332,7 @@ export function WeekCard({ me }: { me: MeTopic }) {
   const d = me.home.daily;
   const lo = Math.min(...d.temperature_2m_min), hi = Math.max(...d.temperature_2m_max), span = Math.max(1, hi - lo);
   return (
-    <Card id="week" label="forecast // 7d" className="lg:col-span-3">
+    <Card id="week" label="forecast // 7d" className="lg:col-span-5">
       <div className="flex flex-1 flex-col justify-between gap-1.5">
         {d.time.map((t, i) => {
           const a = d.temperature_2m_min[i], b = d.temperature_2m_max[i];
@@ -367,35 +356,7 @@ export function WeekCard({ me }: { me: MeTopic }) {
   );
 }
 
-// ---------------------------------------------------------------- other cities
-
-export function CitiesCard({ me }: { me: MeTopic }) {
-  const now = useNow(1000);
-  const homeOffset = offsetHours(me.home.tz, now);
-  return (
-    <Card id="cities" label="world // clocks" className="lg:col-span-3">
-      <div className="flex flex-1 flex-col justify-between gap-2">
-        {me.cities.map((c) => {
-          const p = partsIn(c.tz, now);
-          const diff = offsetHours(c.tz, now) - homeOffset;
-          return (
-            <div key={c.name} className="inner flex items-center gap-3 px-3 py-2">
-              <div className="flex min-w-0 flex-col">
-                <span className="truncate text-[13px] text-ink">{c.name}</span>
-                <span className="num text-[11px] text-faint">{diff >= 0 ? "+" : ""}{diff}h</span>
-              </div>
-              <Digits text={`${p.h}:${p.m}`} className="ml-auto text-[18px] text-violet" />
-              <WeatherIcon code={c.current.weather_code} size={20} />
-              <span className="num w-8 text-right text-[13px]">{Math.round(c.current.temperature_2m)}°</span>
-            </div>
-          );
-        })}
-      </div>
-    </Card>
-  );
-}
-
-function offsetHours(tz: string, d: Date) {
+export function offsetHours(tz: string, d: Date) {
   const p = partsIn(tz, d);
   const asUtc = Date.UTC(p.y, p.mo - 1, p.d, +p.h, +p.m, +p.s);
   return Math.round((asUtc - Math.floor(d.getTime() / 1000) * 1000) / 3600e3);

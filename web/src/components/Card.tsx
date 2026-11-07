@@ -36,13 +36,11 @@ export function Card({ id, label, aside, className = "", children, detail, detai
         whileTap={expandable ? { scale: 0.985, transition: spring.snappy } : undefined}
         onPointerMove={spotlight}
         onClick={expandable ? () => setOpen(true) : undefined}
-        className={`card flex flex-col gap-3 p-5 ${expandable ? "cursor-pointer" : ""} ${className}`}
-        style={{ borderRadius: 22 }}
+        className={`card mt-2 flex min-w-0 flex-col gap-3 p-5 pt-6 ${expandable ? "cursor-pointer" : ""} ${className}`}
+        style={{ borderRadius: 16 }}
       >
-        <header className="flex items-center justify-between gap-3">
-          <span className="label">{label}</span>
-          {aside}
-        </header>
+        <span className="chip">{label}</span>
+        {aside && <header className="-mt-2 flex items-center justify-end gap-3">{aside}</header>}
         {children}
       </motion.section>
       {expandable && (
@@ -71,7 +69,7 @@ export function Card({ id, label, aside, className = "", children, detail, detai
                         if (info.offset.y > 120 || info.velocity.y > 700) setOpen(false);
                       }}
                       className="card pointer-events-auto flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden bg-[#140f2a]/95"
-                      style={{ borderRadius: 26 }}
+                      style={{ borderRadius: 20 }}
                     >
                       <div className="flex items-center justify-between px-6 pt-5">
                         <Dialog.Title className="label">{detailTitle ?? label}</Dialog.Title>

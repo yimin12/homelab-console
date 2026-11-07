@@ -1,0 +1,37 @@
+# Deployment and Service, synced by Argo CD. Namespace, NetworkPolicy, AuthorizationPolicy, the
+# Authentik route and the pull Secret live in the homelab repo (k3s/platform/84-dashboard.yaml).
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: dashboard}
+spec:
+  revisionHistoryLimit: 5
+  selector: {matchLabels: {app: dashboard}}
+  template:
+    metadata: {labels: {app: dashboard}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets: [{name: ghcr-pull}]
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      nodeSelector: {kubernetes.io/arch: amd64}
+      containers:
+        - name: dashboard
+          image: ghcr.io/yimin12/homelab-dashboard
+          ports: [{containerPort: 8080}]
+          env:
+            - {name: PORT, value: "8080"}
+          # Credentials for the app integrations (homelab scripts/dashboard_secrets.py).
+          envFrom: [{secretRef: {name: integrations}}]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          readinessProbe: {httpGet: {path: /healthz, port: 8080}, initialDelaySeconds: 3, periodSeconds: 10}
+          livenessProbe: {httpGet: {path: /healthz, port: 8080}, initialDelaySeconds: 10, periodSeconds: 30}
+          resources:
+            requests: {cpu: 20m, memory: 48Mi}
+            limits: {memory: 192Mi}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: dashboard}
+spec:
+  selector: {app: dashboard}
+  ports: [{port: 8080, targetPort: 8080}]

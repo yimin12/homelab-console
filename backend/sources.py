@@ -77,7 +77,8 @@ CACHE = Cache()
 
 
 def argocd_token():
-    return open(ARGOCD_TOKEN_FILE).read().strip()
+    """From the env var (Secret dashboard/integrations) or, as in the old ops panel, a mounted file."""
+    return os.environ.get("ARGOCD_TOKEN") or open(ARGOCD_TOKEN_FILE).read().strip()
 
 
 def load_cicd():

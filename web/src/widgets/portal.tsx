@@ -1,0 +1,201 @@
+// The portal, laid out like the old board: one large frame "// 内网服务（外部访问需 VPN）" holding a
+// uniform grid of square app tiles (name, big icon, status dot), and on the right the small frames
+// "// 公网服务" and "// 个人". Key information from inside an app (topic "appinfo") appears in a card
+// that springs open when the pointer rests on its tile, so the grid itself stays calm and even.
+// Every tile opens its app; internal pages (href "/…") open in place.
+import { useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { spotlight } from "../components/Card";
+import { Num } from "../components/Num";
+import { spring, rise } from "../lib/motion";
+import { navigate } from "../lib/router";
+import { useTopic } from "../lib/stream";
+import type { App, AppInfo, AppInfoTopic, AppsTopic } from "../lib/types";
+
+const col = (c: string) => `var(--color-${c})`;
+const TONE: Record<string, string> = { ok: "text-green", warn: "text-amber", bad: "text-red" };
+const SIDE = ["public", "personal"]; // groups shown in the small frames on the right
+
+function open(e: MouseEvent, href: string) {
+  if (href.startsWith("/")) {
+    e.preventDefault();
+    navigate(href);
+  }
+}
+
+// Big numbers stay short: 111568 -> 111.6k.
+function compact(v: number, integer: boolean) {
+  const a = Math.abs(v);
+  if (a >= 1e9) return `${(v / 1e9).toFixed(1)}B`;
+  if (a >= 1e6) return `${(v / 1e6).toFixed(1)}M`;
+  if (a >= 1e4) return `${(v / 1e3).toFixed(1)}k`;
+  return integer ? Math.round(v).toLocaleString() : v.toFixed(1);
+}
+
+function Spark({ data, color }: { data: number[]; color: string }) {
+  if (data.length < 2) return null;
+  const max = Math.max(...data), min = Math.min(...data), span = max - min || 1;
+  const d = data.map((v, i) => `${i ? "L" : "M"}${(i / (data.length - 1)) * 100},${28 - ((v - min) / span) * 24}`).join(" ");
+  return (
+    <svg viewBox="0 0 100 30" preserveAspectRatio="none" className="h-8 w-full">
+      <path d={`${d} L100,30 L0,30 Z`} fill={color} opacity={0.14} />
+      <motion.path d={d} fill="none" stroke={color} strokeWidth="1.6" vectorEffect="non-scaling-stroke"
+        initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: 0.7 }} />
+    </svg>
+  );
+}
+
+// The card that springs open above a tile: description, key numbers, capacity or trend, recent items.
+function Peek({ app, info, color, align }: { app: App; info?: AppInfo; color: string; align: "left" | "center" | "right" }) {
+  const s = app.status;
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 10, scale: 0.94 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: 6, scale: 0.97, transition: { duration: 0.12 } }}
+      transition={spring.snappy}
+      className={`card pointer-events-none absolute bottom-[calc(100%+10px)] z-30 w-[340px] p-5 text-left ${align === "left" ? "left-0" : align === "right" ? "right-0" : "left-1/2"}`}
+      style={{ borderRadius: 14, background: "#140f2a", x: align === "center" ? "-50%" : 0, originY: 1 }}
+    >
+      <div className="flex items-center gap-2">
+        <span className="text-[15px] text-blue">{app.name}</span>
+        {s && <span className={`num text-[11px] ${s.up ? "text-green" : "text-red"}`}>{s.up ? `● ${s.ms} ms` : "● 离线"}</span>}
+      </div>
+      <div className="mt-0.5 text-[12px] text-muted">{[app.title, app.desc].filter(Boolean).join(" · ")}</div>
+      {info?.error && !info.metrics?.length && <div className="mt-3 text-[12px] text-amber">$ {info.error}</div>}
+      {!!info?.metrics?.length && (
+        <div className="mt-4 grid grid-cols-3 gap-3">
+          {info.metrics.slice(0, 3).map((m) => (
+            <div key={m.label} className="min-w-0">
+              <div className={`truncate text-[22px] leading-tight font-semibold ${m.tone ? TONE[m.tone] : "text-ink"}`}>
+                {typeof m.value === "number" ? <Num value={m.value} format={(v) => compact(v, Number.isInteger(m.value))} /> : <span className="num">{m.value}</span>}
+                {m.unit && <span className="ml-0.5 text-[11px] font-normal text-muted">{m.unit}</span>}
+              </div>
+              <div className="truncate text-[11px] text-faint">{m.label}</div>
+            </div>
+          ))}
+        </div>
+      )}
+      {info?.bar && (
+        <div className="mt-3">
+          <div className="flex justify-between gap-2 text-[10px] text-faint"><span className="truncate">{info.bar.label}</span>
+            <span className="num">{Math.round(info.bar.value * 100)}%</span></div>
+          <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-white/[0.07]">
+            <motion.div className="h-full rounded-full" style={{ background: info.bar.value > 0.85 ? "var(--color-red)" : color, originX: 0 }}
+              initial={{ scaleX: 0 }} animate={{ scaleX: info.bar.value }} transition={spring.soft} />
+          </div>
+        </div>
+      )}
+      {!info?.bar && !!info?.spark?.length && <div className="mt-2"><Spark data={info.spark} color={color} /></div>}
+      {!!info?.items?.length && (
+        <div className="mt-2 flex flex-col">
+          {info.items.slice(0, 3).map((it, i) => (
+            <div key={it.title + i} className="flex h-7 min-w-0 items-center gap-2 border-t border-dashed border-line text-[12px]">
+              <span className="truncate text-ink">{it.title}</span>
+              {it.sub && <span className="truncate text-faint">{it.sub}</span>}
+              {it.right && <span className="num ml-auto shrink-0 text-muted">{it.right}</span>}
+            </div>
+          ))}
+        </div>
+      )}
+    </motion.div>
+  );
+}
+
+// Square tile, as on the old board, with the app's key numbers inside: a header line (small
+// icon, name, status dot), the main number in the middle (or the big icon for apps without an
+// integration) and two smaller numbers at the bottom. Hovering opens the full card (Peek).
+function Tile({ app, color, info }: { app: App; color: string; info?: AppInfo }) {
+  const [hover, setHover] = useState(false);
+  const [align, setAlign] = useState<"left" | "center" | "right">("center");
+  const s = app.status;
+  const m = info?.metrics ?? [];
+  // Keep the 300 px card on screen: tiles near an edge of their frame open it aligned to that edge.
+  const enter = (e: PointerEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect(), mid = (r.left + r.right) / 2;
+    const f = (e.currentTarget.closest("section") ?? document.body).getBoundingClientRect();
+    setAlign(mid - f.left < 180 ? "left" : f.right - mid < 180 ? "right" : "center");
+    setHover(true);
+  };
+  const value = (x: (typeof m)[number]) =>
+    typeof x.value === "number" ? <Num value={x.value} format={(v) => compact(v, Number.isInteger(x.value))} /> : <span className="num">{x.value}</span>;
+  return (
+    <div className={`relative ${hover ? "z-30" : ""}`} onPointerEnter={enter} onPointerLeave={() => setHover(false)}>
+      <motion.a
+        href={app.href} target={app.href.startsWith("/") ? undefined : "_blank"} rel="noopener"
+        onClick={(e) => open(e, app.href)} onPointerMove={spotlight}
+        whileHover="hover" whileTap={{ scale: 0.95 }}
+        variants={{ hover: { y: -4 } }} transition={spring.snappy}
+        className="card flex aspect-square min-w-0 flex-col gap-1 overflow-hidden p-2.5"
+        style={{ borderRadius: 14 }}
+      >
+        <div className="flex min-w-0 items-center gap-1.5">
+          <motion.img src={app.icon} alt="" loading="lazy" className="h-[18px] w-[18px] shrink-0 object-contain"
+            variants={{ hover: { scale: 1.2, rotate: -8 } }} transition={spring.bouncy} />
+          <span className="min-w-0 flex-1 truncate text-[12px] text-blue">{app.name}</span>
+          {s && <span className={`h-2 w-2 shrink-0 rounded-full ${s.up ? "bg-green shadow-[0_0_6px_var(--color-green)]" : "bg-red shadow-[0_0_6px_var(--color-red)]"}`} />}
+        </div>
+        {m.length ? (
+          // Only the key number on the tile; everything else is in the card that opens on hover.
+          <div className="flex min-w-0 flex-1 flex-col items-start justify-center">
+            <div className={`max-w-full truncate leading-tight font-semibold ${typeof m[0].value === "string" && m[0].value.length > 4 ? "text-[17px]" : "text-[24px]"} ${m[0].tone ? TONE[m[0].tone] : "text-ink"}`}
+              style={m[0].tone ? undefined : { textShadow: `0 0 12px ${color}` }}>
+              {value(m[0])}{m[0].unit && <span className="ml-0.5 text-[11px] font-normal text-muted">{m[0].unit}</span>}
+            </div>
+            <div className="max-w-full truncate text-[11px] text-faint">{m[0].label}</div>
+          </div>
+        ) : info?.error ? (
+          <div className="flex flex-1 items-center text-[10px] text-amber">$ {info.error}</div>
+        ) : (
+          <>
+            <div className="flex flex-1 items-center justify-center">
+              <motion.img src={app.icon} alt="" loading="lazy" className="h-[44%] w-[44%] object-contain"
+                style={{ filter: `drop-shadow(0 6px 14px ${color})` }}
+                variants={{ hover: { scale: 1.12, rotate: -5 } }} transition={spring.bouncy} />
+            </div>
+            <div className="truncate text-center text-[10px] text-faint">{app.title}</div>
+          </>
+        )}
+      </motion.a>
+      <AnimatePresence>{hover && <Peek app={app} info={info} color={color} align={align} />}</AnimatePresence>
+    </div>
+  );
+}
+
+// A framed group with its `// label` chip on the border, like the old board's sections.
+function Frame({ label, aside, children, className = "" }: { label: string; aside?: string; children: ReactNode; className?: string }) {
+  return (
+    <motion.section variants={rise} className={`card relative mt-2 min-w-0 p-4 pt-6 ${className}`} style={{ borderRadius: 16 }}>
+      <span className="chip">{label}</span>
+      {aside && <span className="num absolute top-2 right-4 text-[11px] text-faint">{aside}</span>}
+      {children}
+    </motion.section>
+  );
+}
+
+export function Portal({ data }: { data: AppsTopic }) {
+  const info = useTopic<AppInfoTopic>("appinfo")?.apps ?? {};
+  const colors = Object.fromEntries(data.groups.map((g) => [g.id, col(g.color)]));
+  const internal = data.apps.filter((a) => !SIDE.includes(a.group));
+  const up = internal.filter((a) => a.status?.up).length, checked = internal.filter((a) => a.status).length;
+  const side = data.groups.filter((g) => SIDE.includes(g.id));
+
+  return (
+    <>
+      <Frame label="// 内网服务（外部访问需 VPN）" aside={`${up}/${checked} 在线`} className="lg:col-span-9">
+        <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(118px, 1fr))" }}>
+          {internal.map((a) => <Tile key={a.id} app={a} color={colors[a.group]} info={info[a.id]} />)}
+        </div>
+      </Frame>
+      <div className="flex min-w-0 flex-col gap-4 lg:col-span-3">
+        {side.map((g) => (
+          <Frame key={g.id} label={`// ${g.id === "public" ? "公网服务" : g.name}`}>
+            <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(104px, 1fr))" }}>
+              {data.apps.filter((a) => a.group === g.id).map((a) => <Tile key={a.id} app={a} color={colors[a.group]} info={info[a.id]} />)}
+            </div>
+          </Frame>
+        ))}
+      </div>
+    </>
+  );
+}

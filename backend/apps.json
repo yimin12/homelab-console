@@ -32,6 +32,11 @@
    "color": "green"
   },
   {
+   "id": "dev",
+   "name": "开发 · AI",
+   "color": "amber"
+  },
+  {
    "id": "public",
    "name": "公网",
    "color": "purple"
@@ -266,7 +271,7 @@
   {
    "id": "argo-cd",
    "name": "Argo CD",
-   "group": "infra",
+   "group": "dev",
    "title": "持续部署",
    "desc": "Git 提交自动同步到集群",
    "href": "https://argocd.dev.example.com",
@@ -276,7 +281,7 @@
   {
    "id": "star-monitor",
    "name": "Star Monitor",
-   "group": "watch",
+   "group": "dev",
    "title": "GitHub/GitLab 增星榜",
    "desc": "近 15 天正在升温的仓库",
    "href": "https://stars.dev.example.com",
@@ -392,6 +397,26 @@
    "href": "https://yimin12.github.io",
    "ping": null,
    "icon": "/icons/github-pages.svg"
+  },
+  {
+   "id": "ai-usage",
+   "name": "AI 用量",
+   "group": "dev",
+   "title": "Claude / Codex 花费",
+   "desc": "各机器的 token 和按 API 价折算的花费",
+   "href": "/ai",
+   "ping": null,
+   "icon": "/icons/ai-usage.svg"
+  },
+  {
+   "id": "ci-cd",
+   "name": "CI/CD",
+   "group": "dev",
+   "title": "GitHub Actions",
+   "desc": "star-monitor 的测试、镜像、部署流水线",
+   "href": "https://github.com/yimin12/star-monitor/actions",
+   "ping": null,
+   "icon": "/icons/ci-cd.svg"
   }
  ]
 }

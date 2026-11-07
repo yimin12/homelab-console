@@ -7,7 +7,8 @@ import { CommandPalette } from "./components/CommandPalette";
 import { usePage } from "./lib/router";
 import { spring } from "./lib/motion";
 import Home from "./pages/Home";
-import Later from "./pages/Later";
+import Ai from "./pages/Ai";
+import Infra from "./pages/Infra";
 
 function App() {
   const page = usePage();
@@ -22,7 +23,7 @@ function App() {
             animate={{ opacity: 1, y: 0, scale: 1, transition: spring.soft }}
             exit={{ opacity: 0, y: -10, scale: 0.99, transition: { duration: 0.16 } }}
           >
-            {page.id === "home" ? <Home /> : <Later page={page} />}
+            {page.id === "home" ? <Home /> : page.id === "ai" ? <Ai /> : <Infra />}
           </motion.div>
         </AnimatePresence>
       </Shell>

@@ -48,6 +48,7 @@ export function Shell({ children }: { children: ReactNode }) {
   return (
     <div className="relative min-h-screen">
       <div className="aurora" aria-hidden><i /><i /><i /></div>
+      <div className="texture" aria-hidden />
 
       {/* Desktop sidebar */}
       <motion.aside
@@ -136,8 +137,40 @@ export function Shell({ children }: { children: ReactNode }) {
         transition={spring.layout}
         className="relative z-10 max-md:!pl-0"
       >
-        <div className="mx-auto max-w-[1680px] px-4 pt-6 pb-28 sm:px-6 md:px-8 md:pt-8 md:pb-12">{children}</div>
+        <div className="mx-auto max-w-[1680px] px-4 pt-5 pb-28 sm:px-6 md:px-8 md:pt-6 md:pb-12">
+          <Prompt page={page} status={status} />
+          {children}
+        </div>
       </motion.main>
+    </div>
+  );
+}
+
+// The old board's title line, now a live prompt: the command for the page types itself out.
+const COMMANDS: Record<Page["id"], string> = {
+  home: "./dashboard --live --where me",
+  infra: "kubectl get nodes,pvc --watch",
+  ai: "claude usage --by machine --30d",
+};
+
+function Prompt({ page, status }: { page: Page; status: string }) {
+  const cmd = COMMANDS[page.id];
+  return (
+    <div className="mb-5 flex items-center gap-3 overflow-hidden">
+      <h1 key={page.id} className="glow num flex min-w-0 items-baseline gap-2 text-[20px] font-semibold whitespace-nowrap text-violet sm:text-[24px]">
+        <span>homelab:{page.short === "~" ? "~" : `~/${page.short}`}$</span>
+        <span className="truncate text-[14px] font-normal text-muted sm:text-[15px]">
+          {cmd.split("").map((ch, i) => (
+            <motion.span key={i} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.15 + i * 0.022, duration: 0.01 }}>
+              {ch}
+            </motion.span>
+          ))}
+        </span>
+        <span className="cursor" />
+      </h1>
+      <span className={`num ml-auto hidden shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] sm:inline ${status === "live" ? "border-green/30 text-green" : "border-amber/30 text-amber"}`}>
+        {status === "live" ? "● live" : "○ " + status}
+      </span>
     </div>
   );
 }

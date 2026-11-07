@@ -29,6 +29,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import infra
+import integrations
 import sources
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -103,6 +105,13 @@ TOPICS = {
     "radar": (3600, sources.VIEWS["radar"]),
     "stars": (300, sources.VIEWS["stars"]),
     "ai": (60, sources.VIEWS["ai"]),
+    # Key information from inside each app, for the launcher's info cards (integrations.py).
+    "appinfo": (60, lambda: {"ok": True, "at": int(time.time()), **integrations.load_appinfo()}),
+    # 基础设施 page (infra.py): Proxmox + PBS, TrueNAS, Kubernetes storage, disk/DNS/uptime health.
+    "pve": (30, infra.load_pve),
+    "nas": (30, infra.load_nas),
+    "storage": (60, infra.load_storage),
+    "health": (60, infra.load_health),
 }
 
 

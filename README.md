@@ -10,10 +10,13 @@ repo (`k3s/platform/80-dashboard.yaml`, develop.md section 21).
 | --- | --- |
 | `backend/app.py` | HTTP: static files, `/api/topic/<name>`, `/api/stream` (server-sent events), auth via Authentik headers, app health checks |
 | `backend/sources.py` | Data loaders (weather, cluster, CI/CD, AI usage, …), carried over from the old ops panel |
+| `backend/integrations.py` | Key information from inside each app (topic `appinfo`): Proxmox, TrueNAS, PBS, AdGuard, Jellyfin, Immich, Sonarr/Radarr, Paperless, FreshRSS, … Credentials come from env (Secret `dashboard/integrations`) |
+| `backend/infra.py` | Infra page topics `pve`, `nas`, `storage`, `health` (TrueNAS heatmaps, free space everywhere, PVCs, Scrutiny, Kuma) |
 | `backend/apps.json` | App catalogue: groups, links, health URLs, icons |
 | `web/src/lib` | Event-stream store, spring presets, router, types |
 | `web/src/components` | Shell (sidebar, tabs, aurora), Card (expandable), Num/Digits, Segmented, ⌘K palette |
-| `web/src/widgets`, `web/src/pages` | Cards and pages |
+| `web/src/pages` | 首页 (`Home`), 基础设施 (`Infra`), AI · 开发 (`Ai`) |
+| `web/src/widgets` | Portal tiles with hover cards, weather/globe, media row, infra and AI cards |
 
 ## How data flows
 
@@ -37,7 +40,17 @@ cd web && pnpm install && pnpm dev                       # Vite on :5173, proxie
 python3 -m unittest discover -s backend -p "test_*.py"   # backend tests
 ```
 
-Pushes to `main` run the tests, then build `ghcr.io/yimin12/homelab-dashboard:sha-<commit>` (private).
+## CI/CD
+
+Enable the local gate once per clone: `git config core.hooksPath .githooks`. Pushing to `main` then
+runs `scripts/ci.sh` (tests, typecheck, build, Docker image) and `scripts/review.sh` (Claude reviews
+the change with your local login) and stops the push if either fails.
+
+GitHub Actions runs the same chain again: test → Claude review (secret `CLAUDE_CODE_OAUTH_TOKEN`) →
+image `ghcr.io/yimin12/homelab-dashboard:sha-<commit>` (private) → Trivy scan (fixable HIGH/CRITICAL
+block) → deploy, which sets `newTag` in `deploy/kustomization.yaml` and commits. Argo CD (app
+`dashboard`, homelab repo `82-argocd-apps-values.yaml`) syncs `deploy/` within a minute or so.
+Only commits that pass every job reach the cluster. Roll back by reverting the `Deploy sha-…` commit.
 
 ## Add an app
 
