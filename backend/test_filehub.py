@@ -76,13 +76,18 @@ class Policy(unittest.TestCase):
                   "oauth_tokens.json", "x/access_token", "gcp/service-account.json", "gcp/gcloud-key.json", ".envrc.local",
                   ".env-local", ".terraformrc", ".claude.json.backup", "keys/private.asc", "x/refresh-token",
                   "cfg/github_tokens.yaml", "x/api_key", "k/key.json", "app/prod.env.bak", "x/my-secret", "putty/server.ppk",
-                  "x/service_account_prod.json", "x/db.passphrase.txt"]:
+                  "x/service_account_prod.json", "x/db.passphrase.txt", "x/secrets_backup", "x/passwords_2024",
+                  "x/github_token_old", "x/credentials-old", "x/tokens_prod", "x/api_key_prod", "x/service-account-prod",
+                  "x/secret-notes", "x/keys", "x/githubtoken", "x/AccessToken", "x/myPasswords", "x/mysecrets", "x/password1",
+                  "x/passwords2024", "x/secret2", "x/token1", "x/gh_token2", "x/secretkey", "x/token(1)", "x/token~",
+                  "x/token+old", "x/secrets,old", "x/apikey", "x/tokenized_secret"]:
             self.assertTrue(F.blocked(p), p)
         for p in ["models/llama/tokenizer.json", "models/llama/special_tokens_map.json", "models/added_tokens.json",
                   "models/tokenizer_config.json", "models/tokenizer.model", "models/vocab.json", "notes/tokens.md",
                   "docs/secret-plan.md", "envelope.txt", "src/environment.ts", "etc/passwd", "photos/env.jpg",
                   "dev.envoy.yaml", "monkey.json", "keyboard.json", "src/tokenize.py", "readme.md", "Library/Application Support/Code",
-                  "nlp/tokenized/train.json", "api-keys/README", "x/openpass/a.txt"]:
+                  "nlp/tokenized/train.json", "api-keys/README", "x/openpass/a.txt", "nlp/tokenized", "Library/Secretary",
+                  "x/monkeys", "x/turkey", "x/tokenizers", "photos/passport", "x/keyboard"]:
             self.assertFalse(F.blocked(p), p)
         for name in ["1password", "Bitwarden", ".envrc.local", "oauth_tokens.json", ".terraformrc", "private.asc"]:
             with self.assertRaises(F.Blocked, msg=name):  # nor can such a name be created

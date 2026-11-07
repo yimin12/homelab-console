@@ -107,20 +107,24 @@ BLOCKED_FILES = re.compile(
     # Generalised after QA (2026-11-07, two rounds). Names are checked whole and ignoring case; EXT is any
     # config-like extension (a .md or .py with such a word stays readable):
     #  - env files with any suffix: .env*, .envrc*, *.env, *.env.*, *.env-*
-    #  - anything with token, secret, credential, password or passphrase in the name, or a _key/-key/.key
-    #    word, or service-account in it: bare (no extension) or with EXT
+    #  - with EXT: anything with token, secret, credential, password, passphrase, service-account or a
+    #    _key/-key/.key word in the name; bare (no extension, so folders too): such a word on its own
     #  - key and key-store files: .keyring, .jks, .keystore, .gpg, .age, .asc, .kdb, .1pux
     #  - .terraformrc, .claude.json* and .credentials.json* (backups too)
     # Model files with "token" in the name (tokenizer.json, special_tokens_map.json, …) are allowed by
     # BLOCKED_ALLOW, checked first.
     r"\.env.*|.*\.env|.*\.env[._-].*|.*\.(keyring|jks|keystore|gpg|age|asc|kdb|1pux|ppk)|\.s3cfg|\.boto|\.dockercfg|\.htpasswd|"
     r"\.git-credentials.*|\.terraformrc|terraform\.rc|\.claude\.json.*|\.credentials\.json.*|"
-    r"[^.]*(tokens?|secrets?|credentials?|passwords?|passphrase|[._-]keys?|service[-_ ]?accounts?)[^.]*|"
+    # bare names (no extension, so folders too): contains such a word (camelCase, digits and copy suffixes
+    # included: AccessToken, password1, token(1), secrets_backup). Known harmless words (tokenized,
+    # Secretary, …) are let through by BLOCKED_ALLOW instead of loosening this rule.
+    r"[^.]*(tokens?|secrets?|credentials?|passwords?|passphrase|[._ -]keys?|api[-_]?keys?|service[-_ ]?accounts?)[^.]*|keys?|"
     r".*(tokens?|secrets?|credentials?|passwords?|passphrase|[._-]keys?|service[-_ ]?accounts?).*"
     r"\.(json5?|jsonc|ya?ml|toml|env|ini|conf|cfg|txt|properties|xml|plist|db|sqlite3?|bak|enc|backup|old|orig|save|dat|csv)|"
     r"keys?\.(json5?|jsonc|ya?ml|toml|txt|env|ini|conf|cfg))$", re.I)
-# Exempt from BLOCKED_FILES (only the name rule; a blocked folder still blocks them): Hugging Face model files.
-BLOCKED_ALLOW = re.compile(r"^(tokenizers?|tokenizer(_config)?\.json|special_tokens_map\.json|added_tokens\.json|tokenizer\.model|"
+# Exempt from BLOCKED_FILES (only the name rule; a blocked folder still blocks them): Hugging Face model
+# files and plain words that merely contain a keyword (exact names only; "tokenized_secret" stays blocked).
+BLOCKED_ALLOW = re.compile(r"^(tokeniz(e|ed|er|ers|ation|ing)|secretar(y|ies)|tokenizer(_config)?\.json|special_tokens_map\.json|added_tokens\.json|tokenizer\.model|"
                            r"vocab\.json|merges\.txt)$", re.I)
 # Any path component (folder or file) naming a password manager or key store, wherever it sits: macOS keeps
 # 1Password in "Library/Group Containers/<team>.com.1password" and "Library/Application Support/1Password".
