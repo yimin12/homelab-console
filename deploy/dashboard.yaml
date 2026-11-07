@@ -35,8 +35,10 @@ spec:
       # tolerates (k8s01, k8s02; ubuntu-5090 when its GPU taint allows). A down or cordoned node has a
       # NoSchedule taint, so with nodeTaintsPolicy Honor it drops out of the count and the replacement
       # pod lands on the other node; the pods spread again on the next rollout.
+      # matchLabelKeys pod-template-hash: count only pods of the same revision. Without it the old
+      # revision's pod still running on k8s02 made the scheduler put both new pods on k8s01.
       topologySpreadConstraints:
-        - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: DoNotSchedule, nodeTaintsPolicy: Honor, nodeAffinityPolicy: Honor, labelSelector: {matchLabels: {app: dashboard}}}
+        - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: DoNotSchedule, nodeTaintsPolicy: Honor, nodeAffinityPolicy: Honor, matchLabelKeys: [pod-template-hash], labelSelector: {matchLabels: {app: dashboard}}}
       containers:
         - name: dashboard
           image: ghcr.io/yimin12/homelab-dashboard
