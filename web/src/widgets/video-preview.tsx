@@ -75,6 +75,7 @@ export function VideoPreview({ s, p, src }: { s: string; p: string; src: string 
       const onData = () => setWaiting(false);
       v.addEventListener("loadeddata", onData, { once: true, signal: ctl.signal });
       if (v.canPlayType("application/vnd.apple.mpegurl")) {
+        v.addEventListener("error", () => failed("转码播放失败"), { signal: ctl.signal });
         v.src = url; // Safari, and Chrome since it plays HLS itself
       } else {
         const Hls = (await import("hls.js/light")).default;
