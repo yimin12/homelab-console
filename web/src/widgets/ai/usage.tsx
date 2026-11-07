@@ -75,9 +75,11 @@ function DailyBars({ d, colors }: { d: AiTopic; colors: Record<string, string> }
 
 function MachineTable({ d, colors }: { d: AiTopic; colors: Record<string, string> }) {
   const pending = isPending(d);
-  const cols = "grid grid-cols-[14px_minmax(0,1fr)_76px_86px_86px] items-center gap-2";
+  // Fixed money columns would need ~300 px; on a 320 px phone they shrink to 58 px each instead of
+  // pushing the page wider than the screen.
+  const cols = "grid grid-cols-[10px_minmax(0,1fr)_repeat(3,minmax(58px,76px))] items-center gap-1.5 sm:grid-cols-[14px_minmax(0,1fr)_76px_86px_86px] sm:gap-2";
   return (
-    <div className="text-[13px]">
+    <div className="text-[12px] sm:text-[13px]">
       <div className={`${cols} border-b border-line pb-1 text-[11px] text-faint`}>
         <span /><span>机器</span><span className="text-right">今天</span><span className="text-right">7 天</span><span className="text-right">30 天</span>
       </div>
@@ -308,7 +310,7 @@ export function OrcaCard({ d }: { d: AiTopic }) {
       </div>
       <div className="flex flex-col gap-1.5">
         {d.orca.map((o) => (
-          <div key={o.node} className="grid grid-cols-[72px_minmax(0,1fr)_190px] items-center gap-3 text-[12px]">
+          <div key={o.node} className="grid grid-cols-[56px_minmax(0,1fr)_minmax(0,150px)] items-center gap-2 text-[12px] sm:grid-cols-[72px_minmax(0,1fr)_190px] sm:gap-3">
             <span className="truncate text-ink">{o.node}</span>
             <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.05]">
               <motion.div className="h-full rounded-full bg-gradient-to-r from-violet to-pink" style={{ originX: 0, width: `${((o.seconds || 0) / smax) * 100}%` }}

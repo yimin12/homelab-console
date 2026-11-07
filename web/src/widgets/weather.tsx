@@ -112,7 +112,7 @@ export function GreetingCard({ me, user }: { me: MeTopic; user: string }) {
 function HourStrip({ me }: { me: MeTopic }) {
   const hr = me.home.hourly;
   return (
-    <div className="scroll-thin flex gap-2 overflow-x-auto pb-2">
+    <div tabIndex={0} role="region" aria-label="逐小时预报" className="scroll-thin flex gap-2 overflow-x-auto pb-2">
       {hr.time.map((t, i) => (
         <div key={t} className="inner flex w-16 shrink-0 flex-col items-center gap-1.5 py-3">
           <span className="num text-[11px] text-faint">{i ? hm(t) : "现在"}</span>

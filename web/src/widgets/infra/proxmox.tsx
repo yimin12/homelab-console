@@ -1,6 +1,7 @@
 // Proxmox cluster (nodes with 24 h CPU/memory, every VM and container), PBS, and one card that
 // answers "how much space is left, everywhere": PVE storages, PBS datastores, the TrueNAS pool and
 // the Kubernetes nodes' root disks.
+import { topicError } from "../../components/Pending";
 import { motion } from "motion/react";
 import { Card } from "../../components/Card";
 import { Num } from "../../components/Num";
@@ -27,8 +28,8 @@ export function ProxmoxCard({ data }: { data?: PveTopic }) {
   );
   return (
     <Card id="pve" label="proxmox // cluster" className="lg:col-span-7" detail={nodes.length ? detail : undefined} detailTitle="proxmox // 24h"
-      aside={<span className="num text-[11px] text-faint">{running.length}/{guests.length} 运行 · 点开看 24h</span>}>
-      {!nodes.length ? <Problem text={c?.error} /> : (
+      aside={nodes.length > 0 && <span className="num text-[11px] text-faint">{running.length}/{guests.length} 运行 · 点开看 24h</span>}>
+      {!nodes.length ? <Problem text={c?.error} topic={data} /> : (
         <div className="grid gap-3 sm:grid-cols-2">
           {nodes.map((n, i) => {
             const mem = n.maxmem ? n.mem / n.maxmem : 0;
@@ -70,9 +71,9 @@ export function GuestsCard({ data }: { data?: PveTopic }) {
   const guests = data?.cluster?.guests ?? [];
   return (
     <Card id="guests" label="proxmox // vm · lxc" className="flex-1"
-      aside={<span className="num text-[11px] text-faint">{guests.length} 台</span>}>
-      {!guests.length ? <Problem text={data?.cluster?.error} /> : (
-        <div className="scroll-thin -mx-1 overflow-x-auto px-1">
+      aside={guests.length > 0 && <span className="num text-[11px] text-faint">{guests.length} 台</span>}>
+      {!guests.length ? <Problem text={data?.cluster?.error} topic={data} /> : (
+        <div tabIndex={0} role="region" aria-label="虚拟机和容器表格" className="scroll-thin -mx-1 overflow-x-auto px-1">
           <div className="grid min-w-[620px] grid-cols-[18px_minmax(0,1.3fr)_56px_56px_70px_minmax(0,1.2fr)_minmax(0,1fr)_72px] items-center gap-x-3 gap-y-1.5 text-[12px]">
             {["", "名称", "类型", "节点", "CPU", "内存", "磁盘", "运行"].map((h) => <span key={h} className="text-[11px] text-faint">{h}</span>)}
             {guests.map((g, i) => {
@@ -112,7 +113,7 @@ export function PbsCard({ data }: { data?: PveTopic }) {
   return (
     <Card id="pbs" label="pbs // backups" className="lg:col-span-4"
       aside={p?.groups?.[0] && <span className="num text-[11px] text-faint">最近 {ago(p.groups[0].last)}</span>}>
-      {!p?.stores ? <Problem text={p?.error} /> : (
+      {!p?.stores ? <Problem text={p?.error} topic={data} /> : (
         <>
           {p.stores.map((s) => <UsageBar key={s.name} name={s.name} sub={s.full_at ? `预计 ${new Date(s.full_at * 1000).toLocaleDateString("zh-CN")} 满` : undefined}
             used={s.used} total={s.total} color={C.orange} />)}
@@ -158,8 +159,8 @@ export function SpaceCard({ pve, nas, storage }: { pve?: PveTopic; nas?: NasTopi
   const free = all.reduce((s, r) => s + Math.max(0, r.total - r.used), 0);
   return (
     <Card id="space" label="disk // 剩余空间" className="lg:col-span-5"
-      aside={<span className="text-[11px] text-faint">共剩 <span className="num text-[14px] text-green">{bytes(free)}</span></span>}>
-      {!all.length ? <Problem /> : groups.filter((g) => g.rows.length).map((g, gi) => (
+      aside={all.length > 0 && <span className="text-[11px] text-faint">共剩 <span className="num text-[14px] text-green">{bytes(free)}</span></span>}>
+      {!all.length ? <Problem topic={[pve, nas, storage].find((t) => topicError(t)) ?? pve ?? nas ?? storage} /> : groups.filter((g) => g.rows.length).map((g, gi) => (
         <div key={g.title} className="flex flex-col gap-0.5">
           <div className="label mb-0.5">{g.title}</div>
           {g.rows.map((r, i) => <UsageBar key={r.name + i} {...r} compact delay={0.1 + gi * 0.08 + i * 0.04} />)}

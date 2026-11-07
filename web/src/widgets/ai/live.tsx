@@ -86,7 +86,7 @@ function InstancePanel({ n }: { n: AiLiveNode }) {
           {n.state === "offline" ? "连不上这台机器" : n.polled ? `上次轮询 ${ago(n.polled)}，状态未知` : "从未轮询"}
         </div>
       ) : n.sessions.length ? (
-        <div className="flex max-h-[232px] min-w-0 flex-col gap-1.5 overflow-y-auto pr-1">
+        <div tabIndex={0} role="region" aria-label={`${n.node} 的任务`} className="flex max-h-[232px] min-w-0 flex-col gap-1.5 overflow-y-auto pr-1">
           {n.sessions.map((x, i) => <TaskRow key={sessionKey(x, i)} x={x} />)}
         </div>
       ) : (

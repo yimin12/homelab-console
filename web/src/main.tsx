@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { MotionConfig } from "motion/react";
 import "./styles.css";
@@ -7,6 +7,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { usePage } from "./lib/router";
 import { spring } from "./lib/motion";
 import { clearTopicCache } from "./lib/stream";
+import { Boundary } from "./components/Boundary";
 import Home from "./pages/Home";
 import Ai from "./pages/Ai";
 import Infra from "./pages/Infra";
@@ -14,13 +15,20 @@ import Agents from "./pages/Agents";
 
 function App() {
   const page = usePage();
+  // The tab title names the page, for history, bookmarks and screen readers.
+  useEffect(() => {
+    document.title = page.id === "home" ? "Homelab" : `${page.label} · Homelab`;
+  }, [page]);
   return (
     // reducedMotion="user": transforms are dropped for people who ask the OS for less motion.
     <MotionConfig reducedMotion="user" transition={spring.soft}>
       <Shell>
         {/* The new page fades up at once in CSS (.page-in); there is no exit animation to wait for. */}
         <div key={page.id} className="page-in">
-          {page.id === "home" ? <Home /> : page.id === "ai" ? <Ai /> : page.id === "agents" ? <Agents /> : <Infra />}
+          {/* A crash outside any card stays inside the page; the shell and navigation keep working. */}
+          <Boundary key={page.id} label={page.label} className="card mt-2">
+            {page.id === "home" ? <Home /> : page.id === "ai" ? <Ai /> : page.id === "agents" ? <Agents /> : <Infra />}
+          </Boundary>
         </div>
       </Shell>
       <CommandPalette />

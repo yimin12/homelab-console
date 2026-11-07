@@ -380,6 +380,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def static(self, path):
         root = os.path.realpath(STATIC)
         rel = urllib.parse.unquote(path).lstrip("/") or "index.html"
+        if "\x00" in rel:  # os.path raises on NUL; answer instead of dropping the connection
+            return self.send(400, b"bad path", "text/plain")
         full = os.path.realpath(os.path.join(root, rel))
         if not full.startswith(root + os.sep) or not os.path.isfile(full):
             if "." in os.path.basename(rel):  # a missing asset is a real 404

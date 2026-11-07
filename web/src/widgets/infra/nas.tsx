@@ -26,7 +26,7 @@ export function NasCard({ data }: { data?: NasTopic }) {
   const [heat, setHeat] = useState<keyof typeof HEAT>("disk");
   const d = data;
   if (!d?.pool) {
-    return <Card id="nas" label="truenas // tank" className="lg:col-span-12"><Problem text={d?.error} /></Card>;
+    return <Card id="nas" label="truenas // tank" className="lg:col-span-12"><Problem text={d?.error} topic={d} /></Card>;
   }
   const total = d.pool.used + d.pool.free;
   const m = d.mem ?? { total: 0, available: 0, arc: 0 };
@@ -123,7 +123,7 @@ export function NasCard({ data }: { data?: NasTopic }) {
                 <Heatmap t={d.week.t} values={d.week[heat]} format={HEAT[heat].format} color={HEAT[heat].color} aspect={1.05} />
               </motion.div>
             </div>
-          ) : <Problem text="历史数据加载中" />}
+          ) : <div className="num py-6 text-center text-[12px] text-faint">$ 历史数据加载中…</div>}
           {lanes && laneNames.length > 0 && (
             <div>
               <div className="mb-1 flex items-center justify-between"><span className="label">各盘 I/O · 24 小时</span>

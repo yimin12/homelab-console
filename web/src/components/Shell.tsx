@@ -228,14 +228,14 @@ function StatusLine({ page, status, user, left }: { page: Page; status: string; 
           );
         })}
       </nav>
-      <span className="ml-auto flex items-center gap-4 px-3">
+      <span className="ml-auto flex min-w-0 items-center gap-4 px-3 whitespace-nowrap">
         <span className="hidden lg:inline"><kbd className="key">1-4</kbd> 切页 <kbd className="key">/</kbd> 搜索</span>
         <span className={tone}>● {status}</span>
         <span title={cached ? "显示的是上次的数据，正在等服务器推送" : undefined}>
           {cached ? <span className="text-amber">cache {ago(cached)} old</span> : last ? `sse ${ago(last)} ago` : "sse —"}
         </span>
-        <span className="text-muted">{clock}</span>
-        {user && <span className="text-blue">{user}@sso</span>}
+        <span className="hidden text-muted lg:inline">{clock}</span>
+        {user && <span className="hidden max-w-[16ch] truncate text-blue xl:inline">{user}@sso</span>}
       </span>
     </footer>
   );

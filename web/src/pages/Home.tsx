@@ -7,10 +7,21 @@ import { GreetingCard, WeatherCard } from "../widgets/weather";
 import { GlobeCard } from "../widgets/globe";
 import { Portal } from "../widgets/portal";
 import { MediaRow } from "../widgets/media";
+import { Boundary } from "../components/Boundary";
+import { usePendingText } from "../components/Pending";
 
-function Skeleton({ className, h = 220 }: { className: string; h?: number }) {
-  return <div className={`card mt-2 ${className}`} style={{ minHeight: h }}><span className="chip">loading…</span></div>;
+// Placeholder that says why it is empty: loading, source error, or no connection to the server.
+function Skeleton({ className, h = 220, topic, label }: { className: string; h?: number; topic?: unknown; label: string }) {
+  const { tone, msg } = usePendingText(topic);
+  return (
+    <div role={tone === "error" ? "status" : undefined} className={`card mt-2 flex flex-col gap-3 p-5 pt-6 ${className}`} style={{ minHeight: h }}>
+      <span className="chip">{label}</span>
+      <span className={`num m-auto text-center text-[12px] ${tone === "error" ? "text-amber" : "text-faint"}`}>$ {msg}</span>
+    </div>
+  );
 }
+
+const HERO = ["whoami", "weather", "geo"];
 
 export default function Home() {
   const me = useTopic<MeTopic>("me");
@@ -21,19 +32,23 @@ export default function Home() {
     <div className="rise grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-12">
       {/* The hero row: three cards side by side on desktop; on phones one row that you swipe through,
           snapping card by card (native scroll, so it follows the finger at full frame rate). */}
-      <div className="snap-row -mx-4 flex scroll-px-4 gap-3 overflow-x-auto px-4 pb-1 sm:-mx-6 sm:scroll-px-6 sm:px-6 md:-mx-8 md:scroll-px-8 md:px-8 lg:contents">
+      {/* Three across only from 1400 px, where each card gets ~370 px; below that the cards keep a
+          readable width (≤ 400 px) and the row scrolls sideways instead of squeezing them. */}
+      <div className="snap-row -mx-4 flex scroll-px-4 gap-3 overflow-x-auto px-4 pb-1 sm:-mx-6 sm:scroll-px-6 sm:px-6 md:-mx-8 md:scroll-px-8 md:px-8 lg:col-span-12 min-[1400px]:contents">
         {(me?.ok && me.home
           ? [<GreetingCard key="g" me={me} user={user} />, <WeatherCard key="w" me={me} />, <GlobeCard key="o" me={me} />]
-          : [0, 1, 2].map((i) => <Skeleton key={i} className="h-full" />)
+          : HERO.map((l) => <Skeleton key={l} label={l} className="h-full" topic={me} />)
         ).map((card, i) => (
-          <div key={i} className="page-in flex w-[86%] shrink-0 flex-col sm:w-[60%] md:w-[46%] lg:col-span-4 lg:w-auto [&>*]:flex-1"
+          <div key={i} className="page-in flex w-[86%] shrink-0 flex-col sm:w-[400px] min-[1400px]:col-span-4 min-[1400px]:w-auto [&>*]:flex-1"
             style={{ animationDelay: `${i * 25}ms` }}>
-            {card}
+            <Boundary label={HERO[i]} className="card mt-2">{card}</Boundary>
           </div>
         ))}
       </div>
-      {apps?.ok ? <Portal data={apps} /> : <Skeleton className="lg:col-span-12" h={480} />}
-      <MediaRow />
+      {apps?.ok && Array.isArray(apps.groups) && Array.isArray(apps.apps)
+        ? <Boundary label="apps" className="card mt-2 lg:col-span-12"><Portal data={apps} /></Boundary>
+        : <Skeleton label="apps" className="lg:col-span-12" h={480} topic={apps} />}
+      <Boundary label="media" className="card mt-2 lg:col-span-12"><MediaRow /></Boundary>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 // Agents: talk to the Router, see every task the workers run, and follow up on one (homelab develop.md 24).
 // Data: topic "agents" (snapshot of the hub, pushed every few seconds); task details and reports are
 // fetched on demand. Messages go through the dashboard backend, which adds the hub token and your name.
+import { Boundary } from "../components/Boundary";
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Card } from "../components/Card";
@@ -31,11 +32,18 @@ function ago(ts: number) {
   return `${Math.floor(s / 86400)} 天前`;
 }
 
+class Unreachable extends Error {}
+
 async function post(path: string, text: string) {
-  const r = await fetch(path, {
-    method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "dashboard" },
-    body: JSON.stringify({ text }),
-  });
+  let r: Response;
+  try {
+    r = await fetch(path, {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "dashboard" },
+      body: JSON.stringify({ text }),
+    });
+  } catch {
+    throw new Unreachable("unreachable"); // the request never reached the server
+  }
   if (!r.ok) throw new Error((await r.json().catch(() => ({})))?.error || `HTTP ${r.status}`);
 }
 
@@ -72,7 +80,8 @@ function Composer({ placeholder, onSend, autoFocusEvent }: { placeholder: string
       await onSend(t);
       setText("");
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "发送失败");
+      const offline = e instanceof Unreachable;
+      setErr(offline ? "发送失败：连不上服务器，消息没有发出，内容还在输入框里" : `发送失败：${e instanceof Error ? e.message : "未知错误"}`);
     } finally {
       setBusy(false);
     }
@@ -80,15 +89,15 @@ function Composer({ placeholder, onSend, autoFocusEvent }: { placeholder: string
   return (
     <div onClick={(e) => e.stopPropagation()}>
       <div className="inner flex items-end gap-2 p-2 focus-within:border-violet/60">
-        <textarea ref={ref} value={text} onChange={(e) => setText(e.target.value)} rows={2} placeholder={placeholder}
+        <textarea ref={ref} value={text} onChange={(e) => setText(e.target.value)} rows={2} placeholder={placeholder} aria-label={placeholder}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }}
           className="min-h-[44px] flex-1 resize-none bg-transparent px-2 py-1.5 text-[14px] text-ink outline-none placeholder:text-faint" />
-        <motion.button whileTap={{ scale: 0.9 }} onClick={send} disabled={busy || !text.trim()}
+        <motion.button whileTap={{ scale: 0.9 }} onClick={send} disabled={busy || !text.trim()} aria-label={busy ? "发送中" : "发送"} title="发送（Enter）"
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-violet to-blue text-white disabled:opacity-40">
           <IconSend size={17} />
         </motion.button>
       </div>
-      {err && <div className="mt-1.5 text-[12px] text-red">$ {err}</div>}
+      {err && <div role="alert" className="mt-1.5 text-[12px] text-red">$ {err}</div>}
     </div>
   );
 }
@@ -129,7 +138,7 @@ function Executor({ executors, jobs }: { executors: AgentExecutor[]; jobs: Agent
         {mac ? (mac.online ? "在线" : `离线 · ${mac.last_seen ? ago(mac.last_seen) : "从未连接"}`) : "未安装"}
         {mac && mac.queued > 0 && <span className="text-amber"> · 排队 {mac.queued}</span>}
       </span>}>
-      <div className="scroll-thin flex max-h-60 flex-col overflow-y-auto">
+      <div tabIndex={0} role="region" aria-label="Mac 任务列表" className="scroll-thin flex max-h-60 flex-col overflow-y-auto">
         {jobs.map((j) => <JobRow key={j.id} j={j} />)}
         {!jobs.length && <div className="py-6 text-center text-[13px] text-faint">还没有 Mac 任务。worker 需要转写视频、读写 Obsidian、本机 Claude 或归档报告时会派到这里。</div>}
       </div>
@@ -145,7 +154,7 @@ function Speculative({ spec, tasks }: { spec: NonNullable<AgentsTopic["speculati
   return (
     <Card id="agents-speculative" label="agents // speculative" className="lg:col-span-6"
       aside={<span className="text-[11px] text-faint">{mode} · {spec.repos.length} 个仓库</span>}>
-      <div className="scroll-thin flex max-h-60 flex-col overflow-y-auto">
+      <div tabIndex={0} role="region" aria-label="推测执行列表" className="scroll-thin flex max-h-60 flex-col overflow-y-auto">
         {runs.map((t) => (
           <div key={`t${t.id}`} className="flex min-w-0 items-baseline gap-2 border-t border-dashed border-line py-1.5 text-[12px] first:border-t-0">
             <Chip state={t.state} />
@@ -171,7 +180,7 @@ function Speculative({ spec, tasks }: { spec: NonNullable<AgentsTopic["speculati
 function Feed({ messages, tasks }: { messages: AgentMessage[]; tasks: AgentTask[] }) {
   const title = (id: number | null) => tasks.find((t) => t.id === id)?.title;
   return (
-    <div className="scroll-thin flex max-h-[420px] flex-col gap-2 overflow-y-auto pr-1">
+    <div tabIndex={0} role="region" aria-label="Router 消息" className="scroll-thin flex max-h-[420px] flex-col gap-2 overflow-y-auto pr-1">
       <AnimatePresence initial={false}>
         {messages.map((m) => (
           <motion.div key={m.id} layout initial={{ opacity: 0, y: -10, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -206,7 +215,7 @@ function TaskDetail({ id }: { id: number }) {
       <div className="flex min-w-0 flex-col gap-3">
         <div>
           <div className="label mb-1">任务说明</div>
-          <div className="inner scroll-thin max-h-48 overflow-y-auto px-3 py-2 text-[12.5px] whitespace-pre-wrap text-muted">{d.spec}</div>
+          <div tabIndex={0} role="region" aria-label="任务说明" className="inner scroll-thin max-h-48 overflow-y-auto px-3 py-2 text-[12.5px] whitespace-pre-wrap text-muted">{d.spec}</div>
         </div>
         {gh(d.pr_url) && (
           <a href={gh(d.pr_url)} target="_blank" rel="noopener noreferrer"
@@ -230,7 +239,7 @@ function TaskDetail({ id }: { id: number }) {
       </div>
       <div className="min-w-0">
         <div className="label mb-1">步骤</div>
-        <div className="scroll-thin flex max-h-72 flex-col overflow-y-auto">
+        <div tabIndex={0} role="region" aria-label="任务步骤" className="scroll-thin flex max-h-72 flex-col overflow-y-auto">
           {d.steps.map((s, i) => (
             <div key={i} className="flex min-w-0 items-baseline gap-2 border-t border-dashed border-line py-1.5 text-[12px]">
               <span className="num w-20 shrink-0 text-faint">{ago(s.ts)}</span>
@@ -265,7 +274,7 @@ function Tasks({ tasks }: { tasks: AgentTask[] }) {
           {shown.map((t) => (
             <motion.div key={t.id} layout initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={spring.soft}
               className="border-t border-line first:border-t-0">
-              <button onClick={() => setOpen(open === t.id ? null : t.id)}
+              <button onClick={() => setOpen(open === t.id ? null : t.id)} aria-expanded={open === t.id} aria-controls={`task-${t.id}`}
                 className="flex w-full min-w-0 items-center gap-3 py-3 text-left transition hover:bg-white/[0.02]">
                 <span className="num w-10 shrink-0 text-[12px] text-faint">#{t.id}</span>
                 <Chip state={t.state} />
@@ -278,7 +287,7 @@ function Tasks({ tasks }: { tasks: AgentTask[] }) {
               </button>
               <AnimatePresence>
                 {open === t.id && (
-                  <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }}
+                  <motion.div id={`task-${t.id}`} initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }}
                     transition={spring.soft} className="overflow-hidden">
                     <div className="pb-4 pl-[52px]">
                       {t.summary && <p className="mb-3 text-[13px] leading-relaxed text-muted">{t.summary}</p>}
@@ -298,7 +307,7 @@ function Tasks({ tasks }: { tasks: AgentTask[] }) {
 
 export default function Agents() {
   const data = useTopic<AgentsTopic>("agents");
-  const tasks = data?.tasks ?? [];
+  const tasks = Array.isArray(data?.tasks) ? data.tasks : [];
   return (
     <div className="rise grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-12">
       <Card id="agents-router" label="agents // router" className="lg:col-span-8"
@@ -323,9 +332,9 @@ export default function Agents() {
           Router（haiku）只负责沟通和派活；每个任务在集群里单独起一个 worker（sonnet/opus），只在需要你决定、可以验收或失败时才通知你。
         </p>
       </Card>
-      <Tasks tasks={tasks} />
-      {data?.executors && <Executor executors={data.executors} jobs={data.exec_jobs ?? []} />}
-      {data?.speculative && <Speculative spec={data.speculative} tasks={tasks} />}
+      <Boundary label="agents // tasks" className="card mt-2 lg:col-span-12"><Tasks tasks={tasks} /></Boundary>
+      {data?.executors && <Boundary label="agents // mac" className="card mt-2 lg:col-span-6"><Executor executors={data.executors} jobs={data.exec_jobs ?? []} /></Boundary>}
+      {data?.speculative && <Boundary label="agents // speculative" className="card mt-2 lg:col-span-6"><Speculative spec={data.speculative} tasks={tasks} /></Boundary>}
     </div>
   );
 }

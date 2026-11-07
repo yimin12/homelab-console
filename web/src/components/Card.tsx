@@ -6,6 +6,7 @@
 //
 // Nothing here runs per frame in JS: no layoutId (Motion would measure the card's layout on every
 // render, and live data re-renders cards every few seconds) and no pointer spotlight.
+import { Boundary } from "./Boundary";
 import { useRef, useState, type ReactNode } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { AnimatePresence, motion } from "motion/react";
@@ -47,7 +48,7 @@ export function Card({ id, label, aside, className = "", children, detail, detai
           <span className="chip">{label}</span>
         )}
         {aside && <header className="-mt-2 flex items-center justify-end gap-3">{aside}</header>}
-        {children}
+        <Boundary label={label}>{children}</Boundary>
       </section>
       {expandable && (
         <Dialog.Root open={open} onOpenChange={setOpen}>
@@ -88,7 +89,7 @@ export function Card({ id, label, aside, className = "", children, detail, detai
                           <IconClose size={18} />
                         </Dialog.Close>
                       </div>
-                      <div className="scroll-thin overflow-y-auto overscroll-contain px-6 pt-3 pb-7">{detail}</div>
+                      <div tabIndex={0} role="region" aria-label={detailTitle ?? label} className="scroll-thin overflow-y-auto overscroll-contain px-6 pt-3 pb-7">{detail}</div>
                     </motion.div>
                   </Dialog.Content>
                 </div>

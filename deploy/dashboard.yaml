@@ -28,8 +28,13 @@ spec:
           preferredDuringSchedulingIgnoredDuringExecution:
             - weight: 100
               preference: {matchExpressions: [{key: example.com/ephemeral, operator: DoesNotExist}]}
+      # One pod per node, enforced: with ScheduleAnyway the scheduler put both pods on k8s01 in two of
+      # four rollouts (QA 2026-11-07). The nodes that count are the amd64 ones whose taints the pod
+      # tolerates (k8s01, k8s02; ubuntu-5090 when its GPU taint allows). A down or cordoned node has a
+      # NoSchedule taint, so with nodeTaintsPolicy Honor it drops out of the count and the replacement
+      # pod lands on the other node; the pods spread again on the next rollout.
       topologySpreadConstraints:
-        - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: dashboard}}}
+        - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: DoNotSchedule, nodeTaintsPolicy: Honor, nodeAffinityPolicy: Honor, labelSelector: {matchLabels: {app: dashboard}}}
       containers:
         - name: dashboard
           image: ghcr.io/yimin12/homelab-dashboard

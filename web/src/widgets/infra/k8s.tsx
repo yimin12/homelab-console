@@ -15,7 +15,7 @@ export function NodesCard({ data }: { data?: ClusterTopic }) {
   return (
     <Card id="k8s-nodes" label="k8s // nodes" className="lg:col-span-4"
       aside={<Legend items={nodes.map((n, i) => ({ name: n.name, color: PALETTE[i % PALETTE.length] }))} />}>
-      {!nodes.length ? <Problem text={data?.error} /> : (
+      {!nodes.length ? <Problem text={data?.error} topic={data} /> : (
         <>
           <div className="label">CPU · 过去 24 小时（每 30 分钟）</div>
           <Lines series={nodes.map((n, i) => ({ name: n.name, values: n.history.map((v) => v * 100), color: PALETTE[i % PALETTE.length] }))}
@@ -44,7 +44,7 @@ export function PodsCard({ data }: { data?: ClusterTopic }) {
   const max = Math.max(1, ...pods.map((p) => p.mem));
   return (
     <Card id="k8s-pods" label="k8s // top pods" className="lg:col-span-4" aside={<span className="text-[11px] text-faint">按内存</span>}>
-      {!pods.length ? <Problem text={data?.error} /> : (
+      {!pods.length ? <Problem text={data?.error} topic={data} /> : (
         <div className="flex flex-col gap-1.5">
           {pods.map((p, i) => (
             <div key={p.ns + p.pod} className="grid grid-cols-[minmax(0,1fr)_70px_64px] items-center gap-3 text-[12px]">
@@ -71,8 +71,8 @@ export function PvcCard({ data }: { data?: StorageTopic }) {
   const total = pvcs.reduce((s, p) => s + p.total, 0);
   return (
     <Card id="pvc" label="k8s // volumes" className="lg:col-span-12"
-      aside={<span className="num text-[11px] text-faint">{pvcs.length} 个 PVC · 申请共 {bytes(total)}</span>}>
-      {!pvcs.length ? <Problem text={data?.error} /> : (
+      aside={pvcs.length > 0 && <span className="num text-[11px] text-faint">{pvcs.length} 个 PVC · 申请共 {bytes(total)}</span>}>
+      {!pvcs.length ? <Problem text={data?.error} topic={data} /> : (
         <>
           <div className="grid grid-cols-1 gap-x-6 gap-y-2 md:grid-cols-2 2xl:grid-cols-3">
             {pvcs.map((p, i) => {

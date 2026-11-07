@@ -111,6 +111,19 @@ function Tile({ app, color, info }: { app: App; color: string; info?: AppInfo })
   const [align, setAlign] = useState<"left" | "center" | "right">("center");
   const timer = useRef(0);
   useEffect(() => () => clearTimeout(timer.current), []);
+  // Esc closes the card wherever focus is, so a mouse user can dismiss it without moving the pointer
+  // (WCAG 1.4.13).
+  useEffect(() => {
+    if (!peek) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        clearTimeout(timer.current);
+        setPeek(false);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [peek]);
   const s = app.status;
   const m = info?.metrics ?? [];
   // Keep the 340 px card on screen: tiles near an edge of their frame open it aligned to that edge.

@@ -25,6 +25,13 @@ loads a topic only while someone subscribes, on the topic's interval (`TOPICS` i
 pushes it only when its JSON changed. Components read topics with `useTopic()`; numbers roll and
 charts tween to new values instead of re-rendering from scratch.
 
+**Empty, failed, offline.** A card with nothing to draw says why (`components/Pending.tsx`): the
+source's error in amber (`ok:false` or `error` on the topic, even when the card reads a nested field),
+`暂无数据` when the topic arrived empty, `loading…` while waiting, and `连不上服务器，正在重试…` when
+the stream is down. Header badges such as "全部正常" or "共剩 X" only appear when there is data.
+Every card renders inside an error boundary (`components/Boundary.tsx`), and so does every page, so
+one malformed snapshot breaks one card, not the app; the card retries on the next event.
+
 **Cache first.** Every topic snapshot is also kept in `localStorage` (`topic:<build>:<name>`,
 written at most every 2 s), so a reload paints the last known data at once and the stream replaces
 it as it arrives. While any topic on screen still shows cached data, the status line says

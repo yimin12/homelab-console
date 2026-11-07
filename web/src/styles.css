@@ -158,6 +158,12 @@ body {
 .card:has(> .chip-btn:focus-visible)::after {
   opacity: 1;
 }
+/* Scrollable regions are focusable (so the keyboard can scroll them); show where focus is. */
+[role="region"][tabindex="0"]:focus-visible {
+  outline: 2px solid var(--color-violet);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
 .tile:focus-visible {
   outline: 2px solid var(--color-violet);
   outline-offset: 2px;
@@ -303,9 +309,19 @@ body {
 .snap-row > * {
   scroll-snap-align: start;
 }
-@media (min-width: 1024px) {
+@media (min-width: 1400px) {
   .snap-row {
     scroll-snap-type: none;
+  }
+}
+
+/* Touch screens: the label chip sits on the card border and is only 21 px tall, so give the button
+   an invisible hit area of at least 24 px around it (WCAG 2.5.8) without changing how it looks. */
+@media (pointer: coarse) {
+  .chip-btn::before {
+    content: "";
+    position: absolute;
+    inset: -6px -4px;
   }
 }
 

@@ -104,8 +104,8 @@ function RescueCard() {
     <Card id="rescue" label="rescue // 集群挂了怎么办" className="lg:col-span-12">
       <p className="text-[13px] leading-relaxed text-muted">
         <span className="text-ink">这张卡片也在集群里，集群挂了就看不到，请提前存好书签：</span>应急页{" "}
-        <a className="text-blue hover:underline" href="http://192.168.10.56:3001/status/homelab" target="_blank" rel="noopener">http://192.168.10.56:3001/status/homelab</a>
-        ；pve01 也挂了时用 pve02 <a className="text-blue hover:underline" href="https://192.168.10.21:8006" target="_blank" rel="noopener">https://192.168.10.21:8006</a>。
+        <a className="break-all text-blue hover:underline" href="http://192.168.10.56:3001/status/homelab" target="_blank" rel="noopener">http://192.168.10.56:3001/status/homelab</a>
+        ；pve01 也挂了时用 pve02 <a className="break-all text-blue hover:underline" href="https://192.168.10.21:8006" target="_blank" rel="noopener">https://192.168.10.21:8006</a>。
       </p>
       <div className="flex flex-wrap items-center gap-2 text-[12px]">
         <span className="text-ink">用 IPv4 直连（PVE 和 TrueNAS 有证书警告，属正常）：</span>

@@ -14,8 +14,8 @@ export function DisksCard({ data }: { data?: HealthTopic }) {
   const bad = items.filter((d) => d.status !== 0);
   return (
     <Card id="disks" label="disks // smart" className="lg:col-span-5"
-      aside={<span className={`num text-[11px] ${bad.length ? "text-red" : "text-green"}`}>{bad.length ? `${bad.length} 块需关注` : "全部正常"}</span>}>
-      {!items.length ? <Problem text={data?.disks?.error} /> : (
+      aside={items.length > 0 && <span className={`num text-[11px] ${bad.length ? "text-red" : "text-green"}`}>{bad.length ? `${bad.length} 块需关注` : "全部正常"}</span>}>
+      {!items.length ? <Problem text={data?.disks?.error} topic={data} /> : (
         <div className="flex flex-col gap-1.5">
           {items.map((d) => {
             const t = d.temp ?? 0;
@@ -42,7 +42,7 @@ export function DnsCard({ data }: { data?: HealthTopic }) {
   const list = (data?.dns ?? []).filter((d) => !d.error);
   const [which, setWhich] = useState("adguard-a");
   const d = list.find((x) => x.name === which) ?? list[0];
-  if (!d) return <Card id="dns" label="dns // adguard" className="lg:col-span-7"><Problem text={data?.dns?.[0]?.error} /></Card>;
+  if (!d) return <Card id="dns" label="dns // adguard" className="lg:col-span-7"><Problem text={data?.dns?.[0]?.error} topic={data} /></Card>;
   const last24 = (s: number[]) => s.slice(-24);
   const hours = Array.from({ length: d.series.length }, (_, i) => Math.floor(Date.now() / 3600e3) * 3600 - (d.series.length - 1 - i) * 3600);
   const labels = last24(hours).map((t) => new Date(t * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }));
@@ -89,9 +89,9 @@ export function KumaCard({ data }: { data?: HealthTopic }) {
   const mons = data?.kuma?.monitors ?? [];
   const down = mons.filter((m) => m.up === false);
   return (
-    <Card id="kuma" label={`uptime // ${mons.length} probes`} className="lg:col-span-7"
-      aside={<span className={`num text-[11px] ${down.length ? "text-red" : "text-green"}`}>{mons.length - down.length}/{mons.length} 在线</span>}>
-      {!mons.length ? <Problem text={data?.kuma?.error} /> : (
+    <Card id="kuma" label={mons.length ? `uptime // ${mons.length} probes` : "uptime // probes"} className="lg:col-span-7"
+      aside={mons.length > 0 && <span className={`num text-[11px] ${down.length ? "text-red" : "text-green"}`}>{mons.length - down.length}/{mons.length} 在线</span>}>
+      {!mons.length ? <Problem text={data?.kuma?.error} topic={data} /> : (
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {mons.map((m) => (
             <div key={m.name} className="inner flex items-center gap-2 px-3 py-2 text-[12px]">
@@ -114,8 +114,8 @@ export function RadarCard({ data }: { data?: RadarTopic }) {
   const behind = comps.filter((c) => c.behind).length;
   return (
     <Card id="radar" label="versions // upgrade radar" className="lg:col-span-5"
-      aside={<span className={`num text-[11px] ${behind ? "text-amber" : "text-green"}`}>{behind ? `${behind} 个可升级` : "全部最新"}</span>}>
-      {!comps.length ? <Problem text={data?.error} /> : (
+      aside={comps.length > 0 && <span className={`num text-[11px] ${behind ? "text-amber" : "text-green"}`}>{behind ? `${behind} 个可升级` : "全部最新"}</span>}>
+      {!comps.length ? <Problem text={data?.error} topic={data} /> : (
         <div className="flex flex-col gap-1">
           {comps.map((c) => (
             <a key={c.name} href={`https://github.com/${c.repo}/releases`} target="_blank" rel="noopener"

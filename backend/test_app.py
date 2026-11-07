@@ -152,6 +152,11 @@ class AuthAndStatic(Base):
     def test_static_needs_auth(self):
         self.assertEqual(self.get("/favicon.svg", user=None)[0], 401)
 
+    def test_nul_in_path_is_400_not_a_dropped_connection(self):
+        self.assertEqual(self.get("/%00")[0], 400)
+        self.assertEqual(self.get("/assets/%00.js")[0], 400)
+        self.assertEqual(self.get("/healthz")[0], 200)
+
     def test_no_path_traversal(self):
         code, _, body = self.get("/%2e%2e/%2e%2e/etc/passwd")
         self.assertNotIn(b"root:", body)

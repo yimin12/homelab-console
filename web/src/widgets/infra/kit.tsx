@@ -3,6 +3,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { motion } from "motion/react";
 import { spring } from "../../lib/motion";
+import { Pending } from "../../components/Pending";
 
 export const C = {
   violet: "var(--color-violet)", blue: "var(--color-blue)", purple: "var(--color-purple)", pink: "var(--color-pink)",
@@ -34,8 +35,11 @@ export function ago(ts?: number | null) {
 }
 export const tone = (v: number, warn: number, bad: number) => (v >= bad ? C.red : v >= warn ? C.amber : C.green);
 
-export function Problem({ text }: { text?: string }) {
-  return <div className="num py-6 text-center text-[12px] text-faint">$ {text || "loading…"}</div>;
+// The card has nothing to draw: say why (source error, empty, waiting, stream down). `topic` is the
+// whole topic, so a failure of the topic itself (ok:false, error) is shown even when the card reads a
+// nested field whose own error is empty.
+export function Problem({ text, topic }: { text?: string; topic?: unknown }) {
+  return <Pending text={text} topic={topic} />;
 }
 
 // Thin bar with a label row: name · used / total · 还剩 X. Colour turns amber/red as it fills.
