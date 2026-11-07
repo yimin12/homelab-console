@@ -12,8 +12,9 @@ import { spring } from "../lib/motion";
 import { useTopic } from "../lib/stream";
 import type { AgentExecJob, AgentExecutor, AgentMessage, AgentState, AgentTask, AgentTaskDetail, AgentsTopic } from "../lib/types";
 
-// Links written by speculative workers come from untrusted issue text: only GitHub URLs become links.
-const gh = (u?: string | null) => (u && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\//.test(u) ? u : undefined);
+// Links written by speculative workers come from untrusted issue text: only links into our own Forgejo
+// (git.dev.example.com, where D6 issues and draft PRs live since 2026-11-07) become links.
+const gh = (u?: string | null) => (u && /^https:\/\/git\.dev\.example\.com\/[\w.-]+\/[\w.-]+\//.test(u) ? u : undefined);
 
 const STATE: Record<AgentState, { label: string; color: string }> = {
   progress: { label: "进行中", color: "var(--color-blue)" },
@@ -146,7 +147,7 @@ function Executor({ executors, jobs }: { executors: AgentExecutor[]; jobs: Agent
   );
 }
 
-// D6: new GitHub issues; a speculative worker opens a draft PR only when it reproduced and fixed the issue.
+// D6: new Forgejo issues; a speculative worker opens a draft (WIP) PR on Forgejo only when it reproduced and fixed the issue.
 function Speculative({ spec, tasks }: { spec: NonNullable<AgentsTopic["speculative"]>; tasks: AgentTask[] }) {
   const runs = tasks.filter((t) => t.kind === "speculative");
   const fresh = spec.issues.filter((i) => !i.task_id);
