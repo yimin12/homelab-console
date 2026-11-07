@@ -11,6 +11,7 @@ import { Boundary } from "./components/Boundary";
 import Home from "./pages/Home";
 import Ai from "./pages/Ai";
 import Infra from "./pages/Infra";
+import Resources from "./pages/Resources";
 import Agents from "./pages/Agents";
 
 function App() {
@@ -27,7 +28,7 @@ function App() {
         <div key={page.id} className="page-in">
           {/* A crash outside any card stays inside the page; the shell and navigation keep working. */}
           <Boundary key={page.id} label={page.label} className="card mt-2">
-            {page.id === "home" ? <Home /> : page.id === "ai" ? <Ai /> : page.id === "agents" ? <Agents /> : <Infra />}
+            {page.id === "home" ? <Home /> : page.id === "res" ? <Resources /> : page.id === "ai" ? <Ai /> : page.id === "agents" ? <Agents /> : <Infra />}
           </Boundary>
         </div>
       </Shell>

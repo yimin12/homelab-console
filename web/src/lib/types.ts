@@ -133,3 +133,27 @@ export type AiLiveState = "running" | "background" | "idle" | "unknown" | "offli
 export type AiLiveSession = { tool: string; id: string; project: string; title: string; state: "running" | "background" | "idle"; last: number };
 export type AiLiveNode = { node: string; up: boolean; polled: number; state: AiLiveState; running: number; background: number; idle: number; last: number; sessions: AiLiveSession[] };
 export type AiLiveTopic = { ok: boolean; at: number; stale?: boolean; nodes: AiLiveNode[]; running: number; background: number; busy_nodes: number };
+
+// Topic "resources" (backend/resources.py): every machine, physical hosts with their VMs/LXCs.
+export type ResGpu = { model: string; util: number; mem_used?: number | null; mem_total?: number | null; temp?: number | null; power?: number | null };
+export type ResMachine = {
+  name: string; kind: "physical" | "vm" | "lxc"; parent: string | null; roaming: boolean; os: string;
+  state: "online" | "offline" | "unknown"; source: "prometheus" | "proxmox";
+  cpu: number | null; cores: number | null; mem_used: number | null; mem_total: number | null;
+  disk_used: number | null; disk_total: number | null; rx: number | null; tx: number | null; uptime: number | null;
+  gpus: ResGpu[]; spark: { cpu: (number | null)[]; mem: (number | null)[] };
+};
+export type ResourcesTopic = { ok: boolean; at: number; stale?: boolean; machines: ResMachine[];
+  summary: { online: number; total: number; cores: number; mem_used: number; mem_total: number; gpus: number } };
+export type HostDetail = {
+  ok: boolean; name: string; kind: string; parent: string | null;
+  week: { cpu: (number | null)[]; mem: (number | null)[]; net: (number | null)[] };
+  disks: { mount: string; used: number; total: number }[];
+  nics: { name: string; rx: number; tx: number }[];
+  temps: { name: string; c: number }[];
+  processes: { name: string; cpu: number; rss?: number | null }[];
+  gpus: ResGpu[];
+  guests: { name: string; type: string; status: string; cpu: number; mem: number; maxmem: number }[];
+  pods: { namespace: string; pod: string; cpu: number }[];
+  ai: AiLiveSession[];
+};

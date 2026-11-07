@@ -1,11 +1,10 @@
-// 基础设施: everything the old board's infrastructure page showed, native. Proxmox and the space left
-// everywhere, TrueNAS (heatmaps, treemap, I/O), VMs and containers, PBS, Kubernetes nodes, pods and
+// 基础设施: PBS and the space left everywhere (the Proxmox nodes moved to the 资源 page), TrueNAS (heatmaps, treemap, I/O), VMs and containers, PBS, Kubernetes nodes, pods and
 // volumes, then disks, DNS, uptime probes and the version radar. Topics: pve, nas, storage, health
 // (backend/infra.py), cluster and radar (backend/sources.py).
 import { Boundary } from "../components/Boundary";
 import { useTopic } from "../lib/stream";
 import type { ClusterTopic, HealthTopic, NasTopic, PveTopic, RadarTopic, StorageTopic } from "../lib/types";
-import { GuestsCard, PbsCard, ProxmoxCard, SpaceCard } from "../widgets/infra/proxmox";
+import { GuestsCard, PbsCard, SpaceCard } from "../widgets/infra/proxmox";
 import { NasCard } from "../widgets/infra/nas";
 import { NodesCard, PodsCard, PvcCard } from "../widgets/infra/k8s";
 import { DisksCard, DnsCard, KumaCard, RadarCard } from "../widgets/infra/health";
@@ -24,7 +23,7 @@ export default function Infra() {
     // uptime, then cluster load and the version radar; the detail cards follow. Each card sits in a
     // wrapper that sets its width and lets it fill the row's height.
     <div className="rise grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-12">
-      <div className={`${col} lg:col-span-5`}><Boundary label="ProxmoxCard" className="card mt-2"><ProxmoxCard data={pve} /></Boundary><Boundary label="PbsCard" className="card mt-2"><PbsCard data={pve} /></Boundary></div>
+      <div className={`${col} lg:col-span-5`}><Boundary label="PbsCard" className="card mt-2"><PbsCard data={pve} /></Boundary></div>
       <div className={`${col} lg:col-span-7`}><Boundary label="NasCard" className="card mt-2"><NasCard data={nas} /></Boundary></div>
       <div className={`${col} lg:col-span-4`}><Boundary label="DnsCard" className="card mt-2"><DnsCard data={health} /></Boundary></div>
       <div className={`${col} lg:col-span-4`}><Boundary label="SpaceCard" className="card mt-2"><SpaceCard pve={pve} nas={nas} storage={storage} /></Boundary></div>

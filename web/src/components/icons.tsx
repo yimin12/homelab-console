@@ -13,6 +13,9 @@ export const IconHome = ({ size, ...p }: P) => (
 export const IconServer = ({ size, ...p }: P) => (
   <svg {...base(size)} {...p}><rect x="3" y="4" width="18" height="7" rx="2" /><rect x="3" y="13" width="18" height="7" rx="2" /><path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h6" /></svg>
 );
+export const IconGauge = ({ size, ...p }: P) => (
+  <svg {...base(size)} {...p}><path d="M4 18a8 8 0 1 1 16 0" /><path d="m12 18 4-5" /><path d="M7 18h.01M17 18h.01M12 10h.01" /></svg>
+);
 export const IconSpark = ({ size, ...p }: P) => (
   <svg {...base(size)} {...p}><path d="M12 3v4M12 17v4M3 12h4M17 12h4" /><path d="m6.5 6.5 2.5 2.5M15 15l2.5 2.5M6.5 17.5 9 15M15 9l2.5-2.5" /></svg>
 );

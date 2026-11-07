@@ -31,6 +31,7 @@ import urllib.request
 
 import infra
 import integrations
+import resources
 import sources
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -138,6 +139,8 @@ TOPICS = {
     "ai": (60, sources.VIEWS["ai"]),
     # Which agent sessions are mid-task on each machine (pve01 polls them every minute).
     "ailive": (15, sources.VIEWS["ailive"]),
+    # 资源 page (resources.py): every machine's CPU, memory, disk, network and GPU.
+    "resources": (20, lambda: sources.CACHE.get("resources", 15, resources.load_resources)),
     # Key information from inside each app, for the launcher's info cards (integrations.py).
     "appinfo": (60, lambda: {"ok": True, "at": int(time.time()), **integrations.load_appinfo()}),
     # 基础设施 page (infra.py): Proxmox + PBS, TrueNAS, Kubernetes storage, disk/DNS/uptime health.
@@ -304,6 +307,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, HUB.snapshot(topic) or b'{"ok":false}')
         if path == "/api/stream":
             return self.stream(urllib.parse.parse_qs(query).get("topics", [""])[0])
+        if path.startswith("/api/host/"):
+            name = urllib.parse.unquote(path[len("/api/host/"):])
+            if name not in resources.MACHINES:
+                return self.send(404, b'{"error":"unknown machine"}')
+            got = sources.CACHE.get("host:" + name, 30, lambda: resources.load_host(name))
+            return self.send(200 if got.get("ok") else 502, json.dumps(got, ensure_ascii=False).encode())
         if path.startswith("/api/agents/tasks/"):
             rest = path[len("/api/agents/tasks/"):].split("/")
             if rest[0].isascii() and rest[0].isdigit() and rest[1:] in ([], ["report"]):

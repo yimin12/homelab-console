@@ -13,9 +13,9 @@ import { navigate, PAGES, usePage, type Page } from "../lib/router";
 import { cacheAge, lastEventAt, useStreamStatus } from "../lib/stream";
 import { useWhoami } from "../lib/whoami";
 import { showPalette } from "./CommandPalette";
-import { IconBot, IconHome, IconSearch, IconServer, IconSidebar, IconSpark } from "./icons";
+import { IconBot, IconGauge, IconHome, IconSearch, IconServer, IconSidebar, IconSpark } from "./icons";
 
-const ICONS: Record<Page["id"], typeof IconHome> = { home: IconHome, infra: IconServer, ai: IconSpark, agents: IconBot };
+const ICONS: Record<Page["id"], typeof IconHome> = { home: IconHome, res: IconGauge, infra: IconServer, ai: IconSpark, agents: IconBot };
 
 function useCollapsed(): [boolean, () => void] {
   const [c, setC] = useState(() => {
@@ -174,6 +174,7 @@ export function Shell({ children }: { children: ReactNode }) {
 // The old board's title line, now a live prompt: the command for the page types itself out.
 const COMMANDS: Record<Page["id"], string> = {
   home: "./dashboard --live --where me",
+  res: "htop --every-host --tree",
   infra: "kubectl get nodes,pvc --watch",
   ai: "claude usage --by machine --30d",
   agents: "agents --router haiku --workers k8s",
@@ -229,7 +230,7 @@ function StatusLine({ page, status, user, left }: { page: Page; status: string; 
         })}
       </nav>
       <span className="ml-auto flex min-w-0 items-center gap-4 px-3 whitespace-nowrap">
-        <span className="hidden lg:inline"><kbd className="key">1-4</kbd> 切页 <kbd className="key">/</kbd> 搜索</span>
+        <span className="hidden lg:inline"><kbd className="key">1-{PAGES.length}</kbd> 切页 <kbd className="key">/</kbd> 搜索</span>
         <span className={tone}>● {status}</span>
         <span title={cached ? "显示的是上次的数据，正在等服务器推送" : undefined}>
           {cached ? <span className="text-amber">cache {ago(cached)} old</span> : last ? `sse ${ago(last)} ago` : "sse —"}
