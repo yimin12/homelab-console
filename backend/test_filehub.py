@@ -19,7 +19,8 @@ class Policy(unittest.TestCase):
     def test_blocked(self):
         for p in [".ssh", ".ssh/id_ed25519", "a/b/.env", ".env.local", ".homelab", ".claude/.credentials.json",
                   ".codex/auth.json", "Library/Keychains/login.keychain-db", "x/server.pem", ".config/gh/hosts.yml",
-                  "AppData/Roaming/Microsoft/Credentials/abc", "proj/terraform.tfstate", ".aws/config", ".kube/config"]:
+                  "AppData/Roaming/Microsoft/Credentials/abc", "Application Data/Microsoft/Credentials/x",
+                  "AppData/Local/Microsoft/Vault/x", "Local Settings/foo", "proj/terraform.tfstate", ".aws/config", ".kube/config"]:
             self.assertTrue(F.blocked(p), p)
         for p in ["", "Documents/report.pdf", "projects/env/readme.md", "photos/2025/a.jpg", ".config/nvim/init.lua"]:
             self.assertFalse(F.blocked(p), p)

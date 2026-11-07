@@ -52,8 +52,11 @@ CHUNK = 256 * 1024
 BLOCKED_DIRS = {".ssh", ".gnupg", ".aws", ".kube", ".docker", ".password-store", "keychains", ".azure", ".gcloud",
                 ".config/gh", ".config/gcloud", ".codex", ".vault", "credentials", ".terraform.d", ".tailscale",
                 ".config/rclone", ".config/sops", ".local/share/keyrings", ".mozilla", ".pki", ".git", ".claude",
-                "appdata/roaming/microsoft/credentials", "appdata/local/microsoft/credentials",
-                "appdata/roaming/microsoft/protect"}
+                # Windows credential stores, matched by their last two components so a legacy junction
+                # ("Application Data", "Local Settings") cannot reach them under another name; the
+                # junctions themselves are refused too.
+                "microsoft/credentials", "microsoft/protect", "microsoft/vault", "microsoft/crypto",
+                "application data", "local settings"}
 BLOCKED_FILES = re.compile(
     r"^(\.homelab.*|\.env(\..*)?|\.credentials\.json|\.claude\.json|\.netrc|\.git-credentials|\.npmrc|\.pypirc|"
     r"\.vault-token|\.pgpass|\.my\.cnf|id_(rsa|dsa|ecdsa|ed25519)(-cert)?(\.pub)?|.*\.(pem|key|p12|pfx|kdbx|keychain-db)|"
