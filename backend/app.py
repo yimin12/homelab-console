@@ -384,7 +384,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """A write to filehub. `body` is bytes or a stream of `length` bytes (an upload); answers with
         filehub's JSON as is."""
         conn = http.client.HTTPConnection(urllib.parse.urlsplit(FILEHUB).hostname, urllib.parse.urlsplit(FILEHUB).port or 80,
-                                          timeout=120)
+                                          timeout=600)  # a big /transfer checks every item over SFTP first
         try:
             conn.putrequest(method, sub + ("?" + query if query else ""))
             conn.putheader("X-Filehub-User", user.get("username") or "?")

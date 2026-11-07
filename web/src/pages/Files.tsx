@@ -30,6 +30,8 @@ const KIND = (n: string): "image" | "video" | "audio" | "pdf" | "text" | null =>
   return null;
 };
 const DRAG = "application/x-filehub";
+// Drags carry this page's random token: a drag started on another site cannot pose as one of ours.
+const DRAG_TOKEN = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join(""); // works without https too
 const MOVE_KEYS = (e: { shiftKey: boolean; metaKey: boolean }) => e.shiftKey || e.metaKey;
 
 type Reply = { status: number; j: { ok?: boolean; error?: string; conflicts?: string[]; [k: string]: unknown } };
@@ -221,7 +223,7 @@ function Pane({ pane, index, side, storages, active, other, desktop, onFocus, on
                 <div key={e.name} title={e.name} draggable={desktop}
                   onDragStart={(ev) => {
                     const items = sel.has(e.name) ? picked : [{ s: s.id, p: join(st.path, e.name) }];
-                    ev.dataTransfer.setData(DRAG, JSON.stringify(items));
+                    ev.dataTransfer.setData(DRAG, JSON.stringify({ token: DRAG_TOKEN, items }));
                     ev.dataTransfer.effectAllowed = "copyMove";
                   }}
                   onDragOver={e.dir ? dragOver(e.name) : undefined} onDrop={e.dir ? dropOn(e.name) : undefined}
@@ -444,7 +446,12 @@ export default function Files() {
     drop: (target, e) => {
       const raw = e.dataTransfer.getData(DRAG);
       if (raw) {
-        const items: FileRef[] = JSON.parse(raw);
+        let items: FileRef[];
+        try {
+          const d = JSON.parse(raw);
+          if (d?.token !== DRAG_TOKEN || !Array.isArray(d.items)) return;
+          items = d.items;
+        } catch { return; }
         const op = MOVE_KEYS(e) ? "move" : "copy";
         if (items.some((i) => i.s === target.s && (parent(i.p) === target.p || i.p === target.p))) return; // dropped where it already is
         void transfer(op, items, target);

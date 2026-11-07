@@ -204,6 +204,11 @@ class LocalWrites(unittest.TestCase):
         self.assertEqual(F.purge_trash(now=later), [("a", batch)])
         self.assertFalse(os.path.exists(os.path.join(self.a, ".trash", batch)))
         self.assertEqual(read(os.path.join(self.a, ".trash", "someones-own-folder", "x")), "not ours")
+        other = os.path.join(self.tmp, "outside", "20200101-000000-abcdef")  # a linked .trash is never followed
+        os.makedirs(other)
+        os.symlink(os.path.dirname(other), os.path.join(self.b, ".trash"))
+        F.purge_trash(now=time.time() + 31 * 86400)
+        self.assertTrue(os.path.isdir(other))
         # The hidden trash is not listed unless asked for.
         self.assertNotIn(".trash", [e["name"] for e in F.list_dir(F.STORAGES["a"], "", hidden=False)])
 
@@ -264,9 +269,12 @@ class LocalWrites(unittest.TestCase):
         """Auto-start and auto-executed locations: readable, never writable, at any depth."""
         for p in ["Library/LaunchAgents/x.plist", "library/launchagents", ".config/systemd/user/a.service", ".local/bin/x",
                   "AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/a.lnk", ".gitconfig", "old/.bash_logout",
-                  "Documents/WindowsPowerShell/profile.ps1", ".config/autostart/x.desktop"]:
+                  "Documents/WindowsPowerShell/profile.ps1", ".config/autostart/x.desktop", ".bash_aliases", ".cargo/env",
+                  ".local/lib/python3.12/site-packages/evil.pth", ".ipython/profile_default/startup/a.py"]:
             self.assertTrue(F.write_blocked(p), p)
-        for p in ["Library/Mobile Documents/x", ".config/nvim2", "bin/tool", "projects/.local/share/x", "Documents/a.ps1"]:
+        self.assertTrue(F.write_blocked("proj/.venv/lib/python3.13/site-packages/evil.pth"))
+        for p in ["Library/Mobile Documents/x", ".config/nvim2", "bin/tool", "projects/.local/share/x", "Documents/a.ps1",
+                  "models/resnet50.pth", "ckpt/epoch10.PTH", "site-packages-notes/x.pth"]:
             self.assertFalse(F.write_blocked(p), p)
         os.makedirs(os.path.join(self.a, "Library"))
         with self.assertRaises(F.WriteBlocked):
@@ -281,6 +289,11 @@ class LocalWrites(unittest.TestCase):
         with self.assertRaises(F.WriteBlocked):
             F.rename({"s": "a", "p": "u/lib", "name": "library"})
         F.rename({"s": "a", "p": "u/lib", "name": "lib2"})  # any other name is fine
+        write(os.path.join(self.a, "pkgs", "evil.pth"), "import os")
+        with self.assertRaises(F.WriteBlocked):  # a folder of .pth files may not become site-packages
+            F.rename({"s": "a", "p": "pkgs", "name": "site-packages"})
+        self.assertTrue(F.forms_write_blocked(F.STORAGES["a"], "pkgs", "venv/lib/site-packages"))  # nor be merged into one
+        self.assertFalse(F.forms_write_blocked(F.STORAGES["a"], "pkgs", "venv/lib/pkgs"))
         with self.assertRaises(F.WriteBlocked):  # trashing a launch agent is a write there too
             F.resolve_write("a", "Library/LaunchAgents/x.plist")
 
@@ -370,6 +383,14 @@ class Transfers(unittest.TestCase):
         trashed = [p for p in self.tree(self.b) if p.startswith(".trash/")]
         self.assertEqual(len(trashed), 1)
         self.assertTrue(trashed[0].endswith("/proj/sub/f.txt"), trashed)  # the folder name is kept
+
+    def test_checkpoints_are_copied(self):
+        """.pth is a PyTorch checkpoint unless it sits in site-packages: a model folder copies whole."""
+        write(os.path.join(self.a, "models", "resnet50.pth"), "w")
+        write(os.path.join(self.a, "models", "venv", "lib", "site-packages", "evil.pth"), "import os")
+        [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "models"}], "dst": {"s": "b", "p": ""}}))
+        self.assertEqual(job["state"], "done", job.get("error"))
+        self.assertEqual(self.tree(os.path.join(self.b, "models")), ["resnet50.pth"])
 
     def test_overwrite_goes_to_trash(self):
         write(os.path.join(self.a, "f.txt"), "new")

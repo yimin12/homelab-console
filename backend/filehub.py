@@ -117,13 +117,17 @@ STORAGES = {}  # loaded in main(); tests set it directly
 WRITE_BLOCKED_DIRS = [tuple(p.split("/")) for p in (
     "library/launchagents", "library/launchdaemons", "library/startupitems", "library/loginitems",
     ".config/systemd", ".config/autostart", ".config/environment.d", ".config/fish", ".config/git", ".config/nvim",
-    ".config/upstart", ".local/bin", ".vim", ".oh-my-zsh", ".bashrc.d", ".profile.d",
+    ".config/upstart", ".local/bin", ".vim", ".oh-my-zsh", ".bashrc.d", ".profile.d", ".cargo", ".ipython",
+    ".local/lib", "library/python",
     "appdata/roaming/microsoft/windows/start menu/programs/startup",
     "documents/windowspowershell", "documents/powershell")]
 WRITE_BLOCKED_FILES = re.compile(
     r"^(\.bash_logout|\.zlogin|\.zlogout|\.xprofile|\.xinitrc|\.xsession(rc)?|\.pam_environment|\.gitconfig|"
     r"\.vimrc|\.gvimrc|\.exrc|\.tmux\.conf|\.inputrc|\.wgetrc|\.curlrc|\.zshenv|\.zlogin|\.mkshrc|\.kshrc|\.cshrc|\.tcshrc|"
-    r"\.condarc|\.pythonrc(\.py)?|\.irbrc|\.lesskey|\.mailcap|authorized_keys2?|environment|rc|crontab)$", re.I)
+    r"\.condarc|\.pythonrc(\.py)?|\.irbrc|\.lesskey|\.mailcap|authorized_keys2?|environment|rc|crontab|"
+    r"\.bash_aliases|\.bash_functions|\.aliases|\.zshrc\.local|\.zprofile\.local|usercustomize\.py|sitecustomize\.py)$", re.I)
+# Python runs *.pth files only from site-packages (any venv); elsewhere .pth is a PyTorch checkpoint.
+PTH_DIRS = ("site-packages", "dist-packages")
 
 
 def write_blocked(rel):
@@ -133,6 +137,8 @@ def write_blocked(rel):
         n = len(pat)
         if any(tuple(parts[i:i + n]) == pat for i in range(len(parts) - n + 1)):
             return True
+    if len(parts) > 1 and parts[-2] in PTH_DIRS and parts[-1].endswith(".pth"):
+        return True
     return bool(parts) and bool(WRITE_BLOCKED_FILES.match(parts[-1]))
 
 
@@ -431,6 +437,19 @@ def exposes_blocked(s_src, src, target):
     return False
 
 
+def pth_inside(s, rel):
+    """Any *.pth directly inside the folder rel."""
+    try:
+        if s["type"] == "local":
+            with os.scandir(os.path.join(s["root"], rel)) as it:
+                names = [e.name for e in it]
+        else:
+            names = list(real_entries(s, rel, fresh=True))
+    except (OSError, NotADirectoryError):
+        return False
+    return any(n.lower().endswith(".pth") for n in names)
+
+
 def forms_write_blocked(s_src, src, target):
     """Putting the tree at src (on s_src) at target would create a write-blocked path: target itself is
     one, or target's last components start a pattern that continues inside src (renaming a folder that
@@ -438,6 +457,8 @@ def forms_write_blocked(s_src, src, target):
     if write_blocked(target):
         return True
     tparts = [p for p in target.lower().split("/") if p]
+    if tparts and tparts[-1] in PTH_DIRS and pth_inside(s_src, src):  # a folder becoming (or merged into) site-packages
+        return True
     for pat in WRITE_BLOCKED_DIRS:
         for k in range(len(pat) - 1):
             if len(tparts) > k and tuple(tparts[-(k + 1):]) == pat[:k + 1] and subtree_has(s_src, src, pat[k + 1:]):
@@ -521,6 +542,7 @@ def rclone_filter():
     rules = [d + "/**" for d in sorted(BLOCKED_DIRS)] + ["/".join(p) + "/**" for p in WRITE_BLOCKED_DIRS]
     for rx in (BLOCKED_FILES, WRITE_BLOCKED_FILES):
         rules.append("{{(?i)" + rx.pattern.removeprefix("^").removesuffix("$") + "}}")
+    rules += [d + "/*.pth" for d in PTH_DIRS]
     return {"ExcludeRule": rules, "IgnoreCase": True}
 
 
@@ -753,6 +775,10 @@ def run_transfer(job):
     if existing and existing != ("dir" if is_dir else "file"):
         raise Refused("目标已存在同名的" + ("文件" if existing == "file" else "文件夹"))
     if existing == "file" and not sp.get("overwrite"):
+        if job.get("resumed") and file_digest(s1, src) == file_digest(s2, dst):
+            if job["op"] == "move":
+                rc("operations/deletefile", {"fs": fs_of(s1, posixpath.dirname(src)), "remote": name}, timeout=120)
+            return  # copied before the restart; only the job's state was not saved
         raise Refused(f"目标已存在：{name}（没有确认覆盖）")
     # Without overwrite, rclone runs with IgnoreExisting: a folder that appeared meanwhile, or a partial
     # copy from before a restart, is completed but no existing file is ever replaced (verify then fails
@@ -925,7 +951,13 @@ def purge_trash(now=None):
         try:
             if s["type"] == "local":
                 base = os.path.join(s["root"], TRASH)
-                names = [e.name for e in os.scandir(base) if e.is_dir(follow_symlinks=False)] if os.path.isdir(base) else []
+                try:
+                    st = os.lstat(base)
+                except FileNotFoundError:
+                    continue
+                if not stat.S_ISDIR(st.st_mode):  # a link (or a file) named .trash: never followed
+                    continue
+                names = [e.name for e in os.scandir(base) if e.is_dir(follow_symlinks=False)]
             else:
                 if TRASH not in real_entries(s, "", fresh=True):
                     continue
