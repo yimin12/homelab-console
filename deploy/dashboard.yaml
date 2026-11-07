@@ -4,6 +4,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata: {name: dashboard}
 spec:
+  replicas: 2  # the two pods poll independently; SSE clients stick to one pod per connection
   revisionHistoryLimit: 5
   selector: {matchLabels: {app: dashboard}}
   template:
@@ -14,6 +15,14 @@ spec:
       imagePullSecrets: [{name: ghcr-pull}]
       securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
       nodeSelector: {kubernetes.io/arch: amd64}
+      # Stateless: may fall back to ubuntu-5090, the ephemeral node that can be switched off any time
+      # (homelab develop.md section 25). A lost node's pod is recreated elsewhere after 30 s, not 5 min.
+      tolerations:
+        - {key: example.com/ephemeral, operator: Exists, effect: NoSchedule}
+        - {key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute, tolerationSeconds: 30}
+        - {key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute, tolerationSeconds: 30}
+      topologySpreadConstraints:
+        - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: dashboard}}}
       containers:
         - name: dashboard
           image: ghcr.io/yimin12/homelab-dashboard
