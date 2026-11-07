@@ -31,7 +31,11 @@ export function Card({ id, label, aside, className = "", children, detail, detai
       <section
         data-card={id}
         aria-label={label}
-        onClick={expandable ? () => setOpen(true) : undefined}
+        // A click on a control inside the card (a segmented button, a link) is that control's, not
+        // a request for the detail sheet.
+        onClick={expandable ? (e) => {
+          if (!(e.target as HTMLElement).closest("button, a, input, textarea, select, [role=slider]")) setOpen(true);
+        } : undefined}
         className={`card mt-2 flex min-w-0 flex-col gap-3 p-5 pt-6 ${expandable ? "lift cursor-pointer" : ""} ${className}`}
       >
         {expandable ? (

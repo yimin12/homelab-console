@@ -97,7 +97,8 @@ class AuthAndStatic(Base):
 
     def test_bodyless_get_keeps_the_connection_alive(self):
         req = b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n"
-        self.assertEqual(self.pipeline(req + req).count(b"HTTP/1.1 200"), 2)
+        last = b"GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+        self.assertEqual(self.pipeline(req + last).count(b"HTTP/1.1 200"), 2)
 
     def test_health_needs_no_auth(self):
         self.assertEqual(self.get("/healthz", user=None)[0], 200)

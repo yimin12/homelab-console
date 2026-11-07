@@ -260,14 +260,16 @@ body {
 
 /* Page switch: the new page fades up at once (no waiting for the old one to leave), and its
    cards follow 25 ms apart. Transform and opacity only. */
+/* fill-mode backwards: hold the start frame during the delay, and leave nothing behind afterwards
+   (a finished "both" animation would keep a stacking context and sit above :hover transforms). */
 .page-in {
-  animation: page-in 0.28s var(--ease-out) both;
+  animation: page-in 0.28s var(--ease-out) backwards;
 }
 @keyframes page-in {
   from { opacity: 0; transform: translateY(8px); }
 }
 .rise > * {
-  animation: page-in 0.4s var(--ease-out) both;
+  animation: page-in 0.4s var(--ease-out) backwards;
 }
 .rise > *:nth-child(2) { animation-delay: 25ms; }
 .rise > *:nth-child(3) { animation-delay: 50ms; }
