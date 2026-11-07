@@ -6,9 +6,9 @@ import { spring } from "../lib/motion";
 import { navigate, PAGES, usePage, type Page } from "../lib/router";
 import { useStreamStatus } from "../lib/stream";
 import { showPalette } from "./CommandPalette";
-import { IconHome, IconSearch, IconServer, IconSidebar, IconSpark } from "./icons";
+import { IconBot, IconHome, IconSearch, IconServer, IconSidebar, IconSpark } from "./icons";
 
-const ICONS: Record<Page["id"], typeof IconHome> = { home: IconHome, infra: IconServer, ai: IconSpark };
+const ICONS: Record<Page["id"], typeof IconHome> = { home: IconHome, infra: IconServer, ai: IconSpark, agents: IconBot };
 
 function useWhoami() {
   const [name, setName] = useState<string>("");
@@ -151,6 +151,7 @@ const COMMANDS: Record<Page["id"], string> = {
   home: "./dashboard --live --where me",
   infra: "kubectl get nodes,pvc --watch",
   ai: "claude usage --by machine --30d",
+  agents: "agents --router haiku --workers k8s",
 };
 
 function Prompt({ page, status }: { page: Page; status: string }) {

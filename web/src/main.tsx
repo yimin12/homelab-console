@@ -9,6 +9,7 @@ import { spring } from "./lib/motion";
 import Home from "./pages/Home";
 import Ai from "./pages/Ai";
 import Infra from "./pages/Infra";
+import Agents from "./pages/Agents";
 
 function App() {
   const page = usePage();
@@ -23,7 +24,7 @@ function App() {
             animate={{ opacity: 1, y: 0, scale: 1, transition: spring.soft }}
             exit={{ opacity: 0, y: -10, scale: 0.99, transition: { duration: 0.16 } }}
           >
-            {page.id === "home" ? <Home /> : page.id === "ai" ? <Ai /> : <Infra />}
+            {page.id === "home" ? <Home /> : page.id === "ai" ? <Ai /> : page.id === "agents" ? <Agents /> : <Infra />}
           </motion.div>
         </AnimatePresence>
       </Shell>

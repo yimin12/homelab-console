@@ -101,3 +101,16 @@ export type RadarTopic = Err & { components?: { name: string; running: string; l
 // ---- media cards ----
 // Extra numbers some integrations add for the dedicated home cards (jellyfin, immich, paperless).
 export type AppInfoExtra = Record<string, number>;
+
+// ---- agents page types ----
+export type AgentState = "progress" | "waiting" | "ready" | "blocked" | "failed" | "dropped";
+export type AgentTask = {
+  id: number; title: string; status: string; state: AgentState; attention: string | null; summary: string | null;
+  model: string; step: number; ts: number; updated: number; origin_thread: string | null;
+};
+export type AgentMessage = { id: number; ts: number; sender: string; thread: string; text: string; task_id: number | null };
+export type AgentsTopic = {
+  ok: boolean; error?: string; at: number; tasks: AgentTask[]; outbox: AgentMessage[];
+  router_error: string | null; counts: Record<AgentState, number>;
+};
+export type AgentTaskDetail = AgentTask & { spec: string; has_report: boolean; steps: { ts: number; actor: string; step: string; note: string }[] };

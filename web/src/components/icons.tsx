@@ -16,6 +16,12 @@ export const IconServer = ({ size, ...p }: P) => (
 export const IconSpark = ({ size, ...p }: P) => (
   <svg {...base(size)} {...p}><path d="M12 3v4M12 17v4M3 12h4M17 12h4" /><path d="m6.5 6.5 2.5 2.5M15 15l2.5 2.5M6.5 17.5 9 15M15 9l2.5-2.5" /></svg>
 );
+export const IconBot = ({ size, ...p }: P) => (
+  <svg {...base(size)} {...p}><rect x="4" y="8" width="16" height="12" rx="3" /><path d="M12 4v4M9 13h.01M15 13h.01M9.5 17h5" /><path d="M2 13v2M22 13v2" /></svg>
+);
+export const IconSend = ({ size, ...p }: P) => (
+  <svg {...base(size)} {...p}><path d="M4 12 20 4l-6 16-3-7z" /><path d="m11 13 9-9" /></svg>
+);
 export const IconSearch = ({ size, ...p }: P) => (
   <svg {...base(size)} {...p}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
 );

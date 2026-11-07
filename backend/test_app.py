@@ -135,3 +135,60 @@ class Ping(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AgentsProxy(Base):
+    """The Agents page proxy: CSRF guard, missing configuration, forwarding the signed-in user."""
+
+    def post(self, path, body, headers):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=json.dumps(body).encode(), method="POST",
+                                     headers={"X-Authentik-Username": "alice", **headers})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as err:
+            return err.code, err.read()
+
+    def test_csrf_guard_and_not_configured(self):
+        ok = {"X-Requested-With": "dashboard", "Content-Type": "application/json"}
+        self.assertEqual(self.post("/api/agents/messages", {"text": "x"}, {"Content-Type": "application/json"})[0], 403)
+        self.assertEqual(self.post("/api/agents/messages", {"text": "x"}, {"X-Requested-With": "dashboard",
+                                                                         "Content-Type": "text/plain"})[0], 403)
+        saved = app.AGENTS_TOKEN
+        app.AGENTS_TOKEN = ""
+        try:
+            self.assertEqual(self.post("/api/agents/messages", {"text": "x"}, ok)[0], 503)
+        finally:
+            app.AGENTS_TOKEN = saved
+
+    def test_forwards_user_and_token(self):
+        seen = {}
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                seen.update(path=self.path, user=self.headers.get("X-Agents-User"), token=self.headers.get("X-Agents-Token"),
+                            body=self.rfile.read(int(self.headers["Content-Length"])))
+                self.send_response(200)
+                self.send_header("Content-Length", "11")
+                self.end_headers()
+                self.wfile.write(b'{"ok":true}')
+
+        port = free_port()
+        srv = http.server.HTTPServer(("127.0.0.1", port), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        saved = (app.AGENTS_URL, app.AGENTS_TOKEN)
+        app.AGENTS_URL, app.AGENTS_TOKEN = f"http://127.0.0.1:{port}", "t0k"
+        try:
+            code, _ = self.post("/api/agents/tasks/7/messages", {"text": "go"},
+                                {"X-Requested-With": "dashboard", "Content-Type": "application/json"})
+            self.assertEqual(code, 200)
+            self.assertEqual((seen["path"], seen["user"], seen["token"]), ("/api/tasks/7/messages", "alice", "t0k"))
+            self.assertEqual(json.loads(seen["body"]), {"text": "go"})
+            self.assertEqual(self.post("/api/agents/tasks/x/messages", {}, {"X-Requested-With": "dashboard",
+                                                                            "Content-Type": "application/json"})[0], 404)
+        finally:
+            app.AGENTS_URL, app.AGENTS_TOKEN = saved
+            srv.shutdown()

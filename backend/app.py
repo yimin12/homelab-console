@@ -38,6 +38,9 @@ STATIC = os.environ.get("STATIC_DIR", os.path.join(HERE, "..", "web", "dist"))
 APPS_FILE = os.environ.get("APPS_FILE", os.path.join(HERE, "apps.json"))
 DEV_NO_AUTH = os.environ.get("DEV_NO_AUTH") == "1"
 HEARTBEAT = 20
+# Agent system hub (homelab develop.md 24); its API key comes from Secret dashboard/agents-hub.
+AGENTS_URL = os.environ.get("AGENTS_URL", "http://hub.agents.svc:8080")
+AGENTS_TOKEN = os.environ.get("AGENTS_TOKEN", "")
 CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; "
        "font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
@@ -92,6 +95,31 @@ def load_apps():
     return {"ok": True, "at": int(time.time()), "checked": len(results), "up": up, **cat}
 
 
+# ---------------------------------------------------------------- agent system proxy
+
+def agents_call(method, path, user="dashboard", body=None):
+    """Forward to the agents hub with the dashboard's token and the signed-in user. Returns (status, bytes, ctype)."""
+    if not AGENTS_TOKEN:
+        return 503, b'{"error":"agents not configured"}', "application/json"
+    req = urllib.request.Request(AGENTS_URL + path, method=method, data=body,
+                                 headers={"X-Agents-Token": AGENTS_TOKEN, "X-Agents-User": user,
+                                          "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return r.status, r.read(), r.headers.get("Content-Type", "application/json")
+    except urllib.error.HTTPError as err:
+        return err.code, err.read() or b"{}", "application/json"
+    except (urllib.error.URLError, OSError):
+        return 502, b'{"error":"agents hub unreachable"}', "application/json"
+
+
+def load_agents():
+    code, body, _ = agents_call("GET", "/api/snapshot")
+    if code != 200:
+        return {"ok": False, "error": json.loads(body or b"{}").get("error", f"HTTP {code}")}
+    return json.loads(body)
+
+
 # ---------------------------------------------------------------- topics and the push hub
 
 # name -> (seconds between loads while subscribed, loader). Loaders in sources.py cache upstream
@@ -112,6 +140,8 @@ TOPICS = {
     "nas": (30, infra.load_nas),
     "storage": (60, infra.load_storage),
     "health": (60, infra.load_health),
+    # Agents page: tasks, their states and the Router's messages (homelab develop.md 24).
+    "agents": (3, load_agents),
 }
 
 
@@ -135,6 +165,12 @@ class Hub:
     def unsubscribe(self, q):
         with self.lock:
             self.subs.pop(q, None)
+
+    def poke(self, topic):
+        """Reload a topic on the next loop tick (after a write that changes it)."""
+        with self.lock:
+            if topic in self.due:
+                self.due[topic] = 0
 
     def snapshot(self, topic, wait=True):
         """Current JSON bytes of a topic; loads it now if it has never been loaded."""
@@ -236,9 +272,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, HUB.snapshot(topic) or b'{"ok":false}')
         if path == "/api/stream":
             return self.stream(urllib.parse.parse_qs(query).get("topics", [""])[0])
+        if path.startswith("/api/agents/tasks/"):
+            rest = path[len("/api/agents/tasks/"):].split("/")
+            if rest[0].isdigit() and rest[1:] in ([], ["report"]):
+                code, body, ctype = agents_call("GET", "/api/tasks/" + "/".join(rest), user["username"])
+                return self.send(code, body, ctype)
         if path.startswith("/api/"):
             return self.send(404, b'{"error":"not found"}')
         return self.static(path)
+
+    def do_POST(self):
+        path = self.path.partition("?")[0]
+        user = self.user()
+        if user is None:
+            return self.send(401, b'{"error":"unauthorized"}')
+        # Same-origin guard: a cross-site form cannot set this header or a JSON content type.
+        if self.headers.get("X-Requested-With") != "dashboard" or \
+                not (self.headers.get("Content-Type") or "").startswith("application/json"):
+            return self.send(403, b'{"error":"forbidden"}')
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 64_000:
+            return self.send(413, b'{"error":"too large"}')
+        body = self.rfile.read(n)
+        target = None
+        if path == "/api/agents/messages":
+            target = "/api/messages"
+        elif path.startswith("/api/agents/tasks/") and path.endswith("/messages"):
+            tid = path[len("/api/agents/tasks/"):-len("/messages")]
+            target = f"/api/tasks/{tid}/messages" if tid.isdigit() else None
+        if not target:
+            return self.send(404, b'{"error":"not found"}')
+        code, out, ctype = agents_call("POST", target, user["username"], body)
+        if code == 200:
+            HUB.poke("agents")
+        return self.send(code, out, ctype)
 
     def stream(self, raw):
         topics = [t for t in raw.split(",") if t in TOPICS]
