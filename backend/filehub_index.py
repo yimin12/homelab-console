@@ -131,7 +131,7 @@ class Index:
             self.db.execute("INSERT INTO names (storage, path, name) VALUES (?,?,?)", (storage, rel, parts[-1]))
             if is_dir:
                 self.db.execute("INSERT OR IGNORE INTO dirs VALUES (?,?,?,0,0)", (storage, rel, posixpath.dirname(rel)))
-            if not is_dir and size:
+            if not is_dir:  # 0-byte files count as files too, as in a full build
                 for i in range(len(parts)):
                     self.db.execute("UPDATE dirs SET bytes = bytes + ?, files = files + 1 WHERE storage=? AND path=?",
                                     (int(size), storage, "/".join(parts[:i])))
@@ -298,23 +298,19 @@ def walk_rclone(rc, fs, parse_time):
     document of the whole tree, in rclone's memory and ours). rclone's listings leave symlinks out
     (skip_links); SKIP_DIRS are not entered. rc is filehub's rc() function."""
     def gen():
-        queue, streak = [""], 0
+        queue = [""]
         while queue:
             d = queue.pop(0)
             try:
                 got = rc("operations/list", {"fs": fs, "remote": d, "opt": {"noMimeType": True}}, timeout=120)
-                streak = 0
             except IOError:
                 if not d:
                     raise  # the root itself: the host is unreachable, keep the previous index
                 # One unreadable folder (permissions, macOS privacy, a Windows junction) is skipped, but only
                 # while the root still answers: a host that went away mid-walk (asleep, network) must fail the
                 # build so the previous index stays, instead of being replaced by the part walked so far.
-                streak += 1
                 rc("operations/list", {"fs": fs, "remote": "", "opt": {"noMimeType": True, "dirsOnly": True}}, timeout=30)
-                if streak > 50:
-                    raise IOError("too many unreadable folders in a row")
-                continue
+                continue  # the root answered: only this folder is unreadable (macOS privacy alone denies dozens)
 
             for e in got.get("list") or []:
                 rel = f"{d}/{e['Name']}" if d else e["Name"]
