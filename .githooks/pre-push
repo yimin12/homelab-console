@@ -12,9 +12,9 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     continue
   fi
   echo "pre-push: running CI for $remote_ref"
-  scripts/ci.sh
+  scripts/ci.sh </dev/null
   echo "pre-push: Claude review"
-  if ! scripts/review.sh "$remote_sha" "$local_sha"; then
+  if ! scripts/review.sh "$remote_sha" "$local_sha" </dev/null; then
     echo "pre-push: review blocked the push (see above)" >&2
     exit 1
   fi

@@ -5,14 +5,15 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 head=${2:-HEAD}
-base=$1
+base=${1:-}
 if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
   base=$(git hash-object -t tree /dev/null)  # first push: review everything
 fi
 exclude=(':!web/pnpm-lock.yaml' ':!web/public/icons' ':!deploy/kustomization.yaml')
 stat=$(git diff --stat "$base" "$head" -- . "${exclude[@]}")
 if [ -z "$stat" ]; then echo "VERDICT: APPROVE (nothing to review)"; exit 0; fi
-diff=$(git diff "$base" "$head" -- . "${exclude[@]}" | head -c 180000)
+# head closes the pipe early on a big diff; that SIGPIPE must not abort the script (pipefail).
+diff=$(git diff "$base" "$head" -- . "${exclude[@]}" | head -c 180000 || true)
 
 prompt=$(cat <<'P'
 You are the code reviewer for homelab-dashboard (React + Motion front end in web/, Python standard
