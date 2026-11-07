@@ -157,3 +157,8 @@ export type HostDetail = {
   pods: { namespace: string; pod: string; cpu: number }[];
   ai: AiLiveSession[];
 };
+
+// 文件 page (backend/filehub.py through /api/files/*).
+export type FileStorage = { id: string; label: string; group: string; type: "local" | "sftp"; kind: "data" | "app" | "host";
+  readonly: boolean; online?: boolean | null; total?: number; free?: number };
+export type FileEntry = { name: string; dir: boolean; size: number; mtime: number };

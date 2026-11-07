@@ -34,6 +34,9 @@ import integrations
 import resources
 import sources
 
+FILEHUB = os.environ.get("FILEHUB_URL", "http://filehub.dashboard.svc:8090")
+FILES_GROUP = os.environ.get("FILES_GROUP", "homelab-admins")
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.environ.get("STATIC_DIR", os.path.join(HERE, "..", "web", "dist"))
 APPS_FILE = os.environ.get("APPS_FILE", os.path.join(HERE, "apps.json"))
@@ -307,6 +310,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, HUB.snapshot(topic) or b'{"ok":false}')
         if path == "/api/stream":
             return self.stream(urllib.parse.parse_qs(query).get("topics", [""])[0])
+        if path.startswith("/api/files/"):
+            return self.files_proxy(path[len("/api/files"):], query, user)
         if path.startswith("/api/host/"):
             name = urllib.parse.unquote(path[len("/api/host/"):])
             if name not in resources.MACHINES:
@@ -321,6 +326,44 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith("/api/"):
             return self.send(404, b'{"error":"not found"}')
         return self.static(path)
+
+    def files_proxy(self, sub, query, user):
+        """文件 page: pass a GET through to filehub (same pod network, never exposed itself). Streams the
+        body so large downloads and video seeking (Range) work without buffering here."""
+        if sub not in ("/storages", "/list", "/file"):
+            return self.send(404, b'{"error":"not found"}')
+        # Every machine's home directory is behind this page: admins only, not just any Authentik login.
+        groups = [g.strip() for g in (self.headers.get("X-Authentik-Groups") or "").split("|")]
+        if not DEV_NO_AUTH and FILES_GROUP not in groups:
+            return self.send(403, b'{"ok":false,"error":"\u53ea\u6709\u7ba1\u7406\u5458\u53ef\u4ee5\u4f7f\u7528\u6587\u4ef6\u9875"}')
+        headers = {"X-Filehub-User": user.get("username") or "?"}
+        if self.headers.get("Range"):
+            headers["Range"] = self.headers["Range"]
+        req = urllib.request.Request(FILEHUB + sub + ("?" + query if query else ""), headers=headers)
+        try:
+            up = urllib.request.urlopen(req, timeout=60)
+        except urllib.error.HTTPError as e:
+            up = e
+        except OSError:
+            return self.send(502, b'{"ok":false,"error":"filehub unavailable"}')
+        with up:
+            self.send_response(up.status if hasattr(up, "status") else up.code)
+            for h in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Content-Disposition",
+                      "Content-Security-Policy", "X-Content-Type-Options", "Cache-Control"):
+                if up.headers.get(h):
+                    self.send_header(h, up.headers[h])
+            if not up.headers.get("Content-Length"):  # HTTP/1.1 keep-alive needs a length; else end with the body
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            self.end_headers()
+            try:
+                while True:
+                    buf = up.read(256 * 1024)
+                    if not buf:
+                        break
+                    self.wfile.write(buf)
+            except OSError:  # the browser stopped (seek, closed preview) or filehub stalled (timeout)
+                self.close_connection = True
 
     def do_POST(self):
         if not self.body_guard("POST"):

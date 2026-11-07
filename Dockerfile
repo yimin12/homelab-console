@@ -7,6 +7,21 @@ RUN pnpm install --frozen-lockfile
 COPY web/ ./
 RUN pnpm run build
 
+# rclone for filehub (backend/filehub.py): the pinned 1.75.2 source (SHA256 from its release), built
+# with the Go 1.27.3 toolchain and golang.org/x/net 0.62.0. The published 1.75.2 binary carries two
+# HIGH CVEs (crypto/x509 in Go 1.26.9, x/net/html) that fail the image scan; bump these together.
+FROM golang:1.27.3-alpine AS rclone
+ARG RCLONE_VERSION=1.75.2
+ARG RCLONE_SRC_SHA256=fa64537e7276196310dbb0bcea6330f03b40e5790197b88f14cce6a19f40eb67
+RUN apk add --no-cache git >/dev/null && \
+    wget -q -O /tmp/src.tgz "https://downloads.rclone.org/v${RCLONE_VERSION}/rclone-v${RCLONE_VERSION}.tar.gz" && \
+    echo "${RCLONE_SRC_SHA256}  /tmp/src.tgz" | sha256sum -c - && \
+    mkdir /src && tar -xzf /tmp/src.tgz -C /src --strip-components=1
+WORKDIR /src
+RUN go get golang.org/x/net@v0.62.0 && \
+    CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/rclone/rclone/fs.Version=v${RCLONE_VERSION}" -o /out/rclone . && \
+    /out/rclone version | head -1
+
 FROM python:3.13-alpine
 # The backend uses only the standard library: drop pip, setuptools and their vendored packages
 # (msgpack, urllib3, …), which only add CVEs to the image.
@@ -17,6 +32,7 @@ RUN python3 -m pip uninstall -y -q pip setuptools wheel 2>/dev/null; \
 WORKDIR /app
 COPY backend/ ./backend/
 COPY --from=web /web/dist ./web/dist
+COPY --from=rclone /out/rclone /usr/local/bin/rclone
 USER 10001
 ENV PORT=8080 STATIC_DIR=/app/web/dist PYTHONUNBUFFERED=1
 EXPOSE 8080

@@ -1,10 +1,11 @@
 // A handful of pages do not need a router library: the path lives in the History API.
 import { useSyncExternalStore } from "react";
 
-export type Page = { id: "home" | "res" | "infra" | "ai" | "agents"; path: string; label: string; short: string };
+export type Page = { id: "home" | "res" | "files" | "infra" | "ai" | "agents"; path: string; label: string; short: string };
 export const PAGES: Page[] = [
   { id: "home", path: "/", label: "首页", short: "~" },
   { id: "res", path: "/resources", label: "资源", short: "res" },
+  { id: "files", path: "/files", label: "文件", short: "files" },
   { id: "infra", path: "/infra", label: "基础设施", short: "infra" },
   { id: "ai", path: "/ai", label: "AI · 开发", short: "ai" },
   { id: "agents", path: "/agents", label: "Agents", short: "agents" },
