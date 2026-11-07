@@ -174,7 +174,8 @@ def write_rclone_conf(path):
         if s["type"] != "sftp":
             continue
         lines += [f'[{s["id"]}]', "type = sftp", f'host = {s["host"]}', f'user = {s["user"]}', f"key_file = {SSH_KEY}",
-                  f"known_hosts_file = {KNOWN_HOSTS}", "shell_type = none", "disable_hashcheck = true",
+                  f"known_hosts_file = {KNOWN_HOSTS}", "host_key_algorithms = ssh-ed25519",  # known_hosts pins ed25519 only
+                  "shell_type = none", "disable_hashcheck = true",
                   "skip_links = true", "idle_timeout = 2m", ""]
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
