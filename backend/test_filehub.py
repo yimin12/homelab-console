@@ -55,6 +55,27 @@ class Policy(unittest.TestCase):
         self.assertEqual(F.parse_time("2026-11-07T07:00:00-05:00"), 1794052800)
         self.assertEqual(F.parse_time("garbage"), 0)
 
+    def test_generalised_credentials(self):
+        """QA 2026-11-07: secret stores outside the old .env* pattern."""
+        for p in [".orca/orcad-secret-store-ab12.json", ".config/orca/agent-hooks/endpoint.env",
+                  ".config/orca/orca-secret-protection.json", ".hermes/hermes-agent/.envrc", "proj/.envrc", "deploy/prod.env",
+                  "app/.env.production", "x/github_token.txt", "ci/api-key.yaml", "svc/db-password.txt", "k8s/secrets/a.yaml",
+                  "x/service-account-credentials.json", "x/my.keyring", "android/release.jks", "notes/token", ".s3cfg",
+                  "cfg/auth_token.json", "Library/Keychains/x", ".cloudflared/cert.json", "a/b/.config/op/config"]:
+            self.assertTrue(F.blocked(p), p)
+        for p in ["models/llama/tokenizer.json", "models/llama/special_tokens_map.json", "models/tokenizer_config.json",
+                  "docs/secret-plan.md", "envelope.txt", "src/environment.ts", "notes/passwords-policy.md", "photos/env.jpg",
+                  "x/tokens.md", "dev.envoy.yaml", "etc/passwd"]:
+            self.assertFalse(F.blocked(p), p)
+
+    def test_file_never_serves_a_directory(self):
+        """QA #3: /file on the root (or ".." clamped to it) must not list the storage."""
+        with self.assertRaises(FileNotFoundError):
+            F.check_no_links(F.STORAGES["nas"], "", want_dir=False)
+        with self.assertRaises(FileNotFoundError):
+            F.check_no_links(F.STORAGES["box"], F.resolve("box", "..")[1], want_dir=False)
+        F.check_no_links(F.STORAGES["nas"], "", want_dir=True)
+
     def test_windows_tricks(self):
         for p in [".kube./config", ".netrc.", ".git-credentials::$DATA", "KUBE~1/config", "a/ /b", "docs/..."]:
             with self.assertRaises(ValueError, msg=p):

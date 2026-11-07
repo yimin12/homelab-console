@@ -87,6 +87,12 @@ CHUNK = 256 * 1024
 BLOCKED_DIRS = {".ssh", ".gnupg", ".aws", ".kube", ".docker", ".password-store", "keychains", ".azure", ".gcloud",
                 ".config/gh", ".config/gcloud", ".codex", ".vault", "credentials", ".terraform.d", ".tailscale",
                 ".config/rclone", ".config/sops", ".local/share/keyrings", ".mozilla", ".pki", ".git", ".claude",
+                # Agent and tool config dirs that hold tokens and secret stores (QA 2026-11-07 found
+                # .orca/orcad-secret-store-*.json, .config/orca/agent-hooks/endpoint.env, .hermes/…/.envrc).
+                ".orca", ".config/orca", ".hermes", ".config/hermes", ".config/claude", ".config/codex", ".gemini",
+                ".config/op", ".op", ".cloudflared", ".wrangler", ".oci", ".minikube", ".talos", ".config/bitwarden cli",
+                "bitwarden", ".bitwarden", "keyrings", ".secrets", "secrets", ".config/1password", ".1password",
+                ".config/doctl", ".config/hub", ".config/netlify", ".config/vercel", ".netlify", ".vercel",
                 # Windows credential stores, matched by their last two components so a legacy junction
                 # ("Application Data", "Local Settings") cannot reach them under another name; the
                 # junctions themselves are refused too.
@@ -96,7 +102,14 @@ BLOCKED_FILES = re.compile(
     r"^(\.homelab.*|\.env(\..*)?|\.credentials\.json|\.claude\.json|\.netrc|\.git-credentials|\.npmrc|\.pypirc|"
     r"\.vault-token|\.pgpass|\.my\.cnf|id_(rsa|dsa|ecdsa|ed25519)(-cert)?(\.pub)?|.*\.(pem|key|p12|pfx|kdbx|keychain-db)|"
     r"auth\.json|credentials(\.json)?|secrets?\.(json|ya?ml|toml)|kubeconfig|.*\.tfstate(\.backup)?|"
-    r"terraform\.tfvars|.*\.ovpn|wg\d*\.conf|.*_history|\.(bash|zsh)rc|\.profile|\.zshenv|\.zprofile|\.bash_profile|\.bash_login|login data|cookies(\.sqlite)?|web data|key[34]\.db|logins\.json)$", re.I)
+    r"terraform\.tfvars|.*\.ovpn|wg\d*\.conf|.*_history|\.(bash|zsh)rc|\.profile|\.zshenv|\.zprofile|\.bash_profile|\.bash_login|login data|cookies(\.sqlite)?|web data|key[34]\.db|logins\.json|"
+    # Generalised (QA 2026-11-07): any env file (*.env, *.env.*, .envrc), keyrings and key stores, and any
+    # config-like file whose name has secret/credential/token/password/api key as a word ("orca-secret-
+    # protection.json", "github_token.txt"; not "tokenizer.json" or "special_tokens_map.json").
+    r".*\.env(\..*)?|\.envrc|.*\.keyring|.*\.(jks|keystore|gpg|age|kdb)|\.s3cfg|\.boto|\.dockercfg|\.htpasswd|\.git-credentials.*|"
+    r"(.*[._ -])?(secrets?|credentials?|token|passwords?|passwd|api[-_]?keys?|private[-_]keys?|auth[-_]tokens?)"
+    r"([._ -].*)?\.(json5?|jsonc|ya?ml|toml|env|ini|conf|cfg|txt|properties|xml|plist|db|sqlite3?|bak|enc)|"
+    r"(secrets?|credentials?|token|passwords?|api[-_]?keys?))$", re.I)
 
 
 class Blocked(PermissionError):
@@ -207,6 +220,8 @@ def check_no_links(s, rel, want_dir):
     FileNotFoundError, which the caller reports as missing.
     """
     parts = rel.split("/") if rel else []
+    if not parts and not want_dir:  # the storage root is a directory: never served as a file (rclone lists it)
+        raise FileNotFoundError
     if s["type"] == "local":
         cur = s["root"]
         for i, part in enumerate(parts):
@@ -1298,13 +1313,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.events()
         if url.path == "/search":
             sids = [x for x in q.get("s", "").split(",") if x in STORAGES] or None
-            return self.send_json(200, {"ok": True, "hits": IDX.search(q.get("q", ""), sids, limit=200)})
+            hits = [h for h in IDX.search(q.get("q", ""), sids, limit=400) if not index_blocked(h["path"])][:200]
+            return self.send_json(200, {"ok": True, "hits": hits})  # filtered again: rows indexed under an older blocklist
         if url.path == "/space":
             try:
                 s, rel = resolve(q.get("s", ""), q.get("p", ""))
             except (PermissionError, ValueError) as e:
                 return self.send_json(400, {"ok": False, "error": str(e)})
-            return self.send_json(200, {"ok": True, "space": IDX.space(s["id"], rel)})
+            sp = IDX.space(s["id"], rel)
+            sp["items"] = [i for i in sp.get("items", []) if not index_blocked(i["path"])]
+            sp["largest"] = [i for i in sp.get("largest", []) if not index_blocked(i["path"])]
+            return self.send_json(200, {"ok": True, "space": sp})
         if url.path == "/index":
             return self.send_json(200, {"ok": True, "runs": IDX.status(), "running": sorted(INDEXING)})
         if url.path == "/audit":
