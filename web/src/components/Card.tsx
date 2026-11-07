@@ -1,11 +1,12 @@
 // The dashboard card. Rises in with its page (CSS, see .rise), lifts under the pointer (CSS, see
 // .lift) and, when it has a detail view, opens a large sheet. Esc, the close button, a click outside
-// or (on touch) a downward swipe closes it again. Expandable cards are buttons, so Tab and
-// Enter/Space reach the detail view too.
+// or (on touch) a downward swipe closes it again. The card stays a region (screen readers read its
+// numbers); its label chip is the real button that opens the sheet, so Tab and Enter reach it too,
+// and a click anywhere on the card does the same for the mouse. Only expandable cards lift.
 //
 // Nothing here runs per frame in JS: no layoutId (Motion would measure the card's layout on every
 // render, and live data re-renders cards every few seconds) and no pointer spotlight.
-import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { AnimatePresence, motion } from "motion/react";
 import { spring } from "../lib/motion";
@@ -24,25 +25,23 @@ type Props = {
 export function Card({ id, label, aside, className = "", children, detail, detailTitle }: Props) {
   const [open, setOpen] = useState(false);
   const expandable = Boolean(detail);
-  const onKey = (e: KeyboardEvent) => {
-    if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
-      e.preventDefault();
-      setOpen(true);
-    }
-  };
+  const chip = useRef<HTMLButtonElement>(null);
   return (
     <>
       <section
         data-card={id}
-        role={expandable ? "button" : undefined}
-        tabIndex={expandable ? 0 : undefined}
-        aria-haspopup={expandable ? "dialog" : undefined}
-        aria-label={expandable ? `${label}，展开详情` : undefined}
+        aria-label={label}
         onClick={expandable ? () => setOpen(true) : undefined}
-        onKeyDown={expandable ? onKey : undefined}
-        className={`card lift mt-2 flex min-w-0 flex-col gap-3 p-5 pt-6 ${expandable ? "cursor-pointer" : ""} ${className}`}
+        className={`card mt-2 flex min-w-0 flex-col gap-3 p-5 pt-6 ${expandable ? "lift cursor-pointer" : ""} ${className}`}
       >
-        <span className="chip">{label}</span>
+        {expandable ? (
+          <button ref={chip} type="button" className="chip chip-btn" aria-haspopup="dialog" aria-label={`${label}：展开详情`}
+            onClick={(e) => { e.stopPropagation(); setOpen(true); }}>
+            {label} <span aria-hidden>↗</span>
+          </button>
+        ) : (
+          <span className="chip">{label}</span>
+        )}
         {aside && <header className="-mt-2 flex items-center justify-end gap-3">{aside}</header>}
         {children}
       </section>
@@ -63,7 +62,9 @@ export function Card({ id, label, aside, className = "", children, detail, detai
                   />
                 </Dialog.Overlay>
                 <div className="pointer-events-none fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-8">
-                  <Dialog.Content asChild forceMount aria-describedby={undefined}>
+                  {/* No Dialog.Trigger (the whole card opens it), so return focus to the chip by hand. */}
+                  <Dialog.Content asChild forceMount aria-describedby={undefined}
+                    onCloseAutoFocus={(e) => { e.preventDefault(); chip.current?.focus({ preventScroll: true }); }}>
                     <motion.div
                       initial={{ opacity: 0, y: 24, scale: 0.97 }}
                       animate={{ opacity: 1, y: 0, scale: 1, transition: spring.snappy }}

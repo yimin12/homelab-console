@@ -48,7 +48,7 @@ function useCollapsed(): [boolean, () => void] {
 function useKeys(page: Page) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || e.defaultPrevented) return;
       const t = e.target as HTMLElement | null;
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
       if (document.querySelector("[role=dialog]")) return;
@@ -105,7 +105,7 @@ export function Shell({ children }: { children: ReactNode }) {
           {!collapsed && (<><span className="whitespace-nowrap">搜索</span><kbd className="key ml-auto">/</kbd></>)}
         </button>
 
-        <nav className="flex flex-col gap-1">
+        <nav aria-label="页面" className="flex flex-col gap-1">
           {PAGES.map((p, i) => {
             const Icon = ICONS[p.id];
             const active = p.id === page.id;
@@ -220,7 +220,7 @@ function StatusLine({ page, status, user, left }: { page: Page; status: string; 
   return (
     <footer style={{ left }} className="statusline fixed right-0 bottom-0 z-30 hidden h-7 items-stretch border-t border-line bg-[#0c0919] text-faint md:flex">
       <span className="flex items-center bg-violet px-3 font-semibold text-[#0b0817]">homelab</span>
-      <nav className="flex items-stretch">
+      <nav aria-label="窗口" className="flex items-stretch">
         {PAGES.map((p, i) => {
           const active = p.id === page.id;
           return (

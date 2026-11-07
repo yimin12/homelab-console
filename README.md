@@ -43,7 +43,7 @@ on transform only, a decelerating curve, native scroll.
   is instant.
 - **No `backdrop-filter` anywhere.** Blur is recomputed on every frame that anything behind it
   moves. Bars and overlays are opaque instead.
-- **No endless animations** except the prompt cursor; the aurora is static.
+- **No endless animations** except the prompt cursor and loading pulses; the aurora is static.
 - **App tiles open their pop-up card only after the pointer rests 120 ms**, or on keyboard focus,
   so sweeping across the grid mounts nothing.
 - **Heavy work waits until after page entry:** the globe's WebGL setup (~150 ms) waits for the
@@ -57,8 +57,8 @@ on transform only, a decelerating curve, native scroll.
 ## Keyboard
 
 `1`–`4` open a page, `[` and `]` step through pages, `/` or `⌘K` opens search. Tab reaches every
-app tile (its pop-up card opens on focus) and every expandable card (Enter or Space opens it, Esc
-closes it). The status line along the bottom (desktop) shows the windows, the stream state, the
+app tile (its pop-up card opens on focus) and the label chip of every expandable card (Enter opens
+the detail sheet, Esc closes it). The status line along the bottom (desktop) shows the windows, the stream state, the
 time since the last event, the clock and the user.
 
 ## Develop
