@@ -30,7 +30,6 @@ COMPONENTS = [
     ("Argo CD", "image", r"quay\.io/argoproj/argocd:v([\d.]+)", "argoproj/argo-cd"),
     ("Istio", "image", r"istio/pilot:([\d.]+)", "istio/istio"),
     ("cert-manager", "image", r"cert-manager-controller:v([\d.]+)", "cert-manager/cert-manager"),
-    ("Homarr", "image", r"homarr-labs/homarr:v([\d.]+)", "homarr-labs/homarr"),
     ("Authentik", "image", r"goauthentik/server:([\d.]+)", "goauthentik/authentik"),
     ("Vaultwarden", "image", r"vaultwarden/server:([\d.]+)", "dani-garcia/vaultwarden"),
     ("Vault", "image", r"hashicorp/vault:([\d.]+)", "hashicorp/vault"),

@@ -375,7 +375,7 @@
    "title": "公网连通性测试",
    "desc": "回显请求信息",
    "href": "https://whoami.example.com",
-   "ping": "http://whoami.whoami.svc/",
+   "ping": "https://whoami.example.com/",
    "icon": "/icons/whoami.svg"
   },
   {
