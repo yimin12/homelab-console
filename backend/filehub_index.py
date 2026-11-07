@@ -298,10 +298,24 @@ def walk_rclone(rc, fs, parse_time):
     document of the whole tree, in rclone's memory and ours). rclone's listings leave symlinks out
     (skip_links); SKIP_DIRS are not entered. rc is filehub's rc() function."""
     def gen():
-        queue = [""]
+        queue, streak = [""], 0
         while queue:
             d = queue.pop(0)
-            got = rc("operations/list", {"fs": fs, "remote": d, "opt": {"noMimeType": True}}, timeout=120)
+            try:
+                got = rc("operations/list", {"fs": fs, "remote": d, "opt": {"noMimeType": True}}, timeout=120)
+                streak = 0
+            except IOError:
+                if not d:
+                    raise  # the root itself: the host is unreachable, keep the previous index
+                # One unreadable folder (permissions, macOS privacy, a Windows junction) is skipped, but only
+                # while the root still answers: a host that went away mid-walk (asleep, network) must fail the
+                # build so the previous index stays, instead of being replaced by the part walked so far.
+                streak += 1
+                rc("operations/list", {"fs": fs, "remote": "", "opt": {"noMimeType": True, "dirsOnly": True}}, timeout=30)
+                if streak > 50:
+                    raise IOError("too many unreadable folders in a row")
+                continue
+
             for e in got.get("list") or []:
                 rel = f"{d}/{e['Name']}" if d else e["Name"]
                 is_dir = bool(e.get("IsDir"))

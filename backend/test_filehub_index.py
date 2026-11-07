@@ -70,6 +70,31 @@ class Index(unittest.TestCase):
         self.assertEqual(self.paths("copied"), [])
         self.assertEqual(self.ix.space("nas", "docs")["bytes"], 1020)
 
+    def test_rclone_walk_skips_unreadable_folder(self):
+        tree = {"": [("ok", True), ("locked", True), ("a.txt", False)], "ok": [("b.txt", False)]}
+
+        def rc(method, args, timeout=30):
+            if args["remote"] not in tree:
+                raise IOError("permission denied")
+            return {"list": [{"Name": n, "IsDir": d, "Size": 5} for n, d in tree[args["remote"]]]}
+        got = [r for r, *_ in X.walk_rclone(rc, "h:/", lambda t: 0)()]
+        self.assertEqual(sorted(got), ["a.txt", "locked", "ok", "ok/b.txt"])
+        tree.pop("")
+        with self.assertRaises(IOError):  # the root unreadable: the whole walk fails (old index kept)
+            list(X.walk_rclone(rc, "h:/", lambda t: 0)())
+
+    def test_rclone_walk_host_lost_midway_fails(self):
+        tree = {"": [(f"d{i}", True) for i in range(5)]}
+        calls = {"n": 0}
+
+        def rc(method, args, timeout=30):
+            calls["n"] += 1
+            if calls["n"] > 2:  # the host went to sleep after the first folder
+                raise IOError("connection refused")
+            return {"list": [{"Name": n, "IsDir": d, "Size": 0} for n, d in tree.get(args["remote"], [])]}
+        with self.assertRaises(IOError):
+            list(X.walk_rclone(rc, "h:/", lambda t: 0)())
+
     def test_failed_walk_keeps_old_index(self):
         def broken():
             yield "x", False, 1, 0
