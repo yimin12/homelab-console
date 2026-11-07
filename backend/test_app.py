@@ -1,0 +1,137 @@
+"""Backend tests: auth, static serving, topics, the event stream and the health check. No network."""
+import http.server
+import json
+import os
+import socket
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+os.environ.setdefault("STATIC_DIR", tempfile.mkdtemp())
+import app  # noqa: E402
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.makedirs(os.path.join(app.STATIC, "assets"), exist_ok=True)
+        with open(os.path.join(app.STATIC, "index.html"), "w") as f:
+            f.write("<!doctype html><title>t</title>")
+        with open(os.path.join(app.STATIC, "assets", "a.js"), "w") as f:
+            f.write("1")
+        app.TOPICS["fake"] = (1, lambda: {"ok": True, "n": Base.counter})
+        cls.port = free_port()
+        cls.srv = app.Server(("127.0.0.1", cls.port), app.Handler)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    counter = 0
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def get(self, path, user="alice", timeout=5):
+        headers = {"X-Authentik-Username": user} if user else {}
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.status, dict(r.headers), r.read()
+        except urllib.error.HTTPError as err:
+            return err.code, dict(err.headers), err.read()
+
+
+class AuthAndStatic(Base):
+    def test_health_needs_no_auth(self):
+        self.assertEqual(self.get("/healthz", user=None)[0], 200)
+
+    def test_everything_else_needs_authentik_header(self):
+        self.assertEqual(self.get("/", user=None)[0], 401)
+        self.assertEqual(self.get("/api/whoami", user=None)[0], 401)
+
+    def test_whoami(self):
+        code, _, body = self.get("/api/whoami")
+        self.assertEqual((code, json.loads(body)["username"]), (200, "alice"))
+
+    def test_client_routes_get_index_and_missing_assets_404(self):
+        code, headers, body = self.get("/infra")
+        self.assertEqual(code, 200)
+        self.assertIn(b"<!doctype html>", body)
+        self.assertIn("default-src 'self'", headers["Content-Security-Policy"])
+        self.assertEqual(self.get("/nope.js")[0], 404)
+
+    def test_hashed_assets_are_immutable(self):
+        code, headers, _ = self.get("/assets/a.js")
+        self.assertEqual(code, 200)
+        self.assertIn("immutable", headers["Cache-Control"])
+
+    def test_no_path_traversal(self):
+        code, _, body = self.get("/%2e%2e/%2e%2e/etc/passwd")
+        self.assertNotIn(b"root:", body)
+        self.assertIn(code, (200, 404))
+
+    def test_unknown_topic(self):
+        self.assertEqual(self.get("/api/topic/nope")[0], 404)
+        self.assertEqual(self.get("/api/stream?topics=nope")[0], 400)
+
+
+class Stream(Base):
+    def test_snapshot_then_push_on_change(self):
+        Base.counter = 1
+        code, _, body = self.get("/api/topic/fake")
+        self.assertEqual(json.loads(body)["n"], 1)
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/stream?topics=fake",
+                                     headers={"X-Authentik-Username": "alice"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            self.assertEqual(r.headers["Content-Type"].split(";")[0], "text/event-stream")
+            events = []
+            Base.counter = 2  # the hub reloads every second while subscribed
+            deadline = time.time() + 8
+            while time.time() < deadline and len(events) < 2:
+                line = r.readline().decode().strip()
+                if line.startswith("data: "):
+                    events.append(json.loads(line[6:])["n"])
+            self.assertEqual(events[:2], [1, 2])
+
+
+class Ping(unittest.TestCase):
+    def test_any_answer_below_500_is_up(self):
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(401 if self.path == "/locked" else 503)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        port = free_port()
+        srv = http.server.HTTPServer(("127.0.0.1", port), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            self.assertTrue(app.ping(f"http://127.0.0.1:{port}/locked")["up"])
+            self.assertFalse(app.ping(f"http://127.0.0.1:{port}/broken")["up"])
+            self.assertFalse(app.ping(f"http://127.0.0.1:{free_port()}/")["up"])
+        finally:
+            srv.shutdown()
+
+    def test_catalogue_is_consistent(self):
+        cat = app.apps_catalogue()
+        groups = {g["id"] for g in cat["groups"]}
+        ids = [a["id"] for a in cat["apps"]]
+        self.assertEqual(len(ids), len(set(ids)))
+        for a in cat["apps"]:
+            self.assertIn(a["group"], groups, a["id"])
+            self.assertTrue(os.path.isfile(os.path.join(app.HERE, "..", "web", "public", a["icon"].lstrip("/"))), a["icon"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,295 @@
+"""HTTP side of the homelab dashboard: static files, JSON snapshots and a server-sent event stream.
+
+  GET /healthz                   liveness, no auth
+  GET /api/whoami                the signed-in user (from Authentik's headers)
+  GET /api/topic/<name>          one snapshot, e.g. /api/topic/me
+  GET /api/stream?topics=a,b     server-sent events: the current snapshot of each topic at once,
+                                 then a new event whenever a topic's data changes
+  GET /<anything else>           the React app (web/dist); unknown paths get index.html
+
+Auth: the dashboard sits behind Authentik's proxy, which adds X-Authentik-Username to every request
+it lets through. A NetworkPolicy only admits traffic from Authentik, so the header cannot be forged
+from inside the cluster. DEV_NO_AUTH=1 skips the check for local development.
+
+Topics are only loaded while someone is subscribed (or a snapshot is asked for), each on its own
+interval; a topic is pushed only when its JSON changed. Python standard library only.
+"""
+import concurrent.futures
+import hashlib
+import http.server
+import json
+import mimetypes
+import os
+import queue
+import socketserver
+import ssl
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import sources
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATIC = os.environ.get("STATIC_DIR", os.path.join(HERE, "..", "web", "dist"))
+APPS_FILE = os.environ.get("APPS_FILE", os.path.join(HERE, "apps.json"))
+DEV_NO_AUTH = os.environ.get("DEV_NO_AUTH") == "1"
+HEARTBEAT = 20
+CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; "
+       "font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
+# ---------------------------------------------------------------- apps and their health
+
+def apps_catalogue():
+    with open(APPS_FILE, encoding="utf8") as f:
+        return json.load(f)
+
+
+# Internal health URLs use self-signed certificates (TrueNAS, PBS), so the check does not verify TLS.
+# It only asks "does something answer"; no credentials are ever sent.
+_INSECURE = ssl.create_default_context()
+_INSECURE.check_hostname = False
+_INSECURE.verify_mode = ssl.CERT_NONE
+_HISTORY = {}  # app id -> last 30 latencies in ms (None = down), for sparklines
+_HISTORY_LOCK = threading.Lock()
+
+
+def ping(url):
+    """Any HTTP answer below 500 counts as up (a login page or 401 still means the service runs)."""
+    start = time.monotonic()
+    req = urllib.request.Request(url, headers={"User-Agent": "homelab-dashboard-health"}, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=6, context=_INSECURE) as r:
+            code = r.status
+    except urllib.error.HTTPError as err:
+        code = err.code
+    except (urllib.error.URLError, OSError, ValueError):
+        return {"up": False, "ms": None, "code": None}
+    ms = round((time.monotonic() - start) * 1000)
+    return {"up": code < 500, "ms": ms, "code": code}
+
+
+def load_apps():
+    cat = apps_catalogue()
+    checks = {a["id"]: a["ping"] for a in cat["apps"] if a.get("ping")}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+        results = dict(zip(checks, pool.map(ping, checks.values())))
+    with _HISTORY_LOCK:
+        for app_id, r in results.items():
+            h = _HISTORY.setdefault(app_id, [])
+            h.append(r["ms"] if r["up"] else None)
+            del h[:-30]
+        history = {k: list(v) for k, v in _HISTORY.items()}
+    for a in cat["apps"]:
+        r = results.get(a["id"])
+        a["status"] = None if r is None else {**r, "history": history.get(a["id"], [])}
+    up = sum(1 for r in results.values() if r["up"])
+    cat.pop("_note", None)
+    return {"ok": True, "at": int(time.time()), "checked": len(results), "up": up, **cat}
+
+
+# ---------------------------------------------------------------- topics and the push hub
+
+# name -> (seconds between loads while subscribed, loader). Loaders in sources.py cache upstream
+# answers themselves, so a short interval here never multiplies calls to slow upstreams.
+TOPICS = {
+    "apps": (30, load_apps),
+    "me": (60, sources.VIEWS["me"]),
+    "geo": (300, sources.VIEWS["geo"]),
+    "cluster": (15, sources.VIEWS["cluster"]),
+    "cicd": (30, sources.VIEWS["cicd"]),
+    "radar": (3600, sources.VIEWS["radar"]),
+    "stars": (300, sources.VIEWS["stars"]),
+    "ai": (60, sources.VIEWS["ai"]),
+}
+
+
+class Hub:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.subs = {}      # queue -> set of topics
+        self.snap = {}      # topic -> (sha, json bytes)
+        self.due = {}       # topic -> next load time
+        self.loading = set()
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def subscribe(self, topics):
+        q = queue.Queue(maxsize=64)
+        with self.lock:
+            self.subs[q] = set(topics)
+            for t in topics:
+                self.due.setdefault(t, 0)
+        return q
+
+    def unsubscribe(self, q):
+        with self.lock:
+            self.subs.pop(q, None)
+
+    def snapshot(self, topic, wait=True):
+        """Current JSON bytes of a topic; loads it now if it has never been loaded."""
+        with self.lock:
+            hit = self.snap.get(topic)
+        if hit or not wait:
+            return hit[1] if hit else None
+        self._load(topic)
+        with self.lock:
+            return self.snap.get(topic, (None, None))[1]
+
+    def _wanted(self):
+        with self.lock:
+            return set().union(*self.subs.values()) if self.subs else set()
+
+    def _loop(self):
+        while True:
+            now = time.time()
+            for t in self._wanted():
+                with self.lock:
+                    if self.due.get(t, 0) > now or t in self.loading:
+                        continue
+                    self.loading.add(t)
+                    self.due[t] = now + TOPICS[t][0]
+                threading.Thread(target=self._load, args=(t, True), daemon=True).start()
+            time.sleep(1)
+
+    def _load(self, topic, from_loop=False):
+        try:
+            data = TOPICS[topic][1]()
+        except Exception as err:  # a broken source must not take the stream down
+            data = {"ok": False, "error": f"{topic} unavailable: {type(err).__name__}"}
+        finally:
+            if from_loop:
+                with self.lock:
+                    self.loading.discard(topic)
+        body = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+        sha = hashlib.sha256(body).hexdigest()
+        with self.lock:
+            old = self.snap.get(topic)
+            if old and old[0] == sha:
+                return
+            self.snap[topic] = (sha, body)
+            targets = [q for q, ts in self.subs.items() if topic in ts]
+        for q in targets:
+            try:
+                q.put_nowait((topic, body))
+            except queue.Full:  # a stalled client: drop the update, it gets the next one
+                pass
+
+
+HUB = Hub()
+
+
+# ---------------------------------------------------------------- HTTP
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    server_version = "homelab-dashboard"
+    sys_version = ""
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def headers_common(self, ctype, cache, length=None):
+        self.send_header("Content-Type", ctype)
+        if length is not None:
+            self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", cache)
+        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "same-origin")
+
+    def send(self, code, body, ctype="application/json", cache="no-store"):
+        self.send_response(code)
+        self.headers_common(ctype, cache, len(body))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def user(self):
+        name = self.headers.get("X-Authentik-Username")
+        if name:
+            return {"username": name, "name": self.headers.get("X-Authentik-Name") or name}
+        return {"username": "dev", "name": "Dev"} if DEV_NO_AUTH else None
+
+    def do_GET(self):
+        path, _, query = self.path.partition("?")
+        if path == "/healthz":
+            return self.send(200, b"ok", "text/plain")
+        user = self.user()
+        if user is None:
+            return self.send(401, b'{"error":"unauthorized"}')
+        if path == "/api/whoami":
+            return self.send(200, json.dumps(user, ensure_ascii=False).encode())
+        if path.startswith("/api/topic/"):
+            topic = path[len("/api/topic/"):]
+            if topic not in TOPICS:
+                return self.send(404, b'{"error":"unknown topic"}')
+            return self.send(200, HUB.snapshot(topic) or b'{"ok":false}')
+        if path == "/api/stream":
+            return self.stream(urllib.parse.parse_qs(query).get("topics", [""])[0])
+        if path.startswith("/api/"):
+            return self.send(404, b'{"error":"not found"}')
+        return self.static(path)
+
+    def stream(self, raw):
+        topics = [t for t in raw.split(",") if t in TOPICS]
+        if not topics:
+            return self.send(400, b'{"error":"no known topics"}')
+        self.send_response(200)
+        self.headers_common("text/event-stream; charset=utf-8", "no-store")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+        q = HUB.subscribe(topics)
+        try:
+            self.wfile.write(b"retry: 3000\n\n")
+            for t in topics:  # what is already known goes out at once
+                body = HUB.snapshot(t, wait=False)
+                if body:
+                    self.event(t, body)
+            self.wfile.flush()
+            while True:
+                try:
+                    t, body = q.get(timeout=HEARTBEAT)
+                    self.event(t, body)
+                except queue.Empty:
+                    self.wfile.write(b": ping\n\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            HUB.unsubscribe(q)
+            self.close_connection = True
+
+    def event(self, topic, body):
+        self.wfile.write(b"event: " + topic.encode() + b"\ndata: " + body + b"\n\n")
+
+    def static(self, path):
+        root = os.path.realpath(STATIC)
+        rel = urllib.parse.unquote(path).lstrip("/") or "index.html"
+        full = os.path.realpath(os.path.join(root, rel))
+        if not full.startswith(root + os.sep) or not os.path.isfile(full):
+            if "." in os.path.basename(rel):  # a missing asset is a real 404
+                return self.send(404, b"not found", "text/plain")
+            full = os.path.join(root, "index.html")  # client-side route
+        ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json", "image/svg+xml"):
+            ctype += "; charset=utf-8"
+        # Hashed build assets never change; everything else must be revalidated.
+        cache = "public, max-age=31536000, immutable" if "/assets/" in full else "no-cache"
+        with open(full, "rb") as f:
+            return self.send(200, f.read(), ctype, cache)
+
+
+class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+mimetypes.add_type("application/manifest+json", ".webmanifest")
+mimetypes.add_type("font/woff2", ".woff2")
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "8080"))
+    print(f"homelab-dashboard on :{port} (static {os.path.realpath(STATIC)})", flush=True)
+    Server(("0.0.0.0", port), Handler).serve_forever()

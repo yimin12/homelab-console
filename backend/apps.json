@@ -1,0 +1,397 @@
+{
+ "_note": "App catalogue for the dashboard (seeded from Homarr's homelab board, 2026-11-06). Edit freely: group must be one of groups[].id; ping is checked by the backend every 30 s (any HTTP answer counts as up), null means no check. Icons live in web/public/icons.",
+ "groups": [
+  {
+   "id": "infra",
+   "name": "基础设施",
+   "color": "blue"
+  },
+  {
+   "id": "net",
+   "name": "网络与安全",
+   "color": "violet"
+  },
+  {
+   "id": "watch",
+   "name": "监控",
+   "color": "cyan"
+  },
+  {
+   "id": "media",
+   "name": "媒体",
+   "color": "pink"
+  },
+  {
+   "id": "tools",
+   "name": "文档与工具",
+   "color": "orange"
+  },
+  {
+   "id": "read",
+   "name": "阅读",
+   "color": "green"
+  },
+  {
+   "id": "public",
+   "name": "公网",
+   "color": "purple"
+  },
+  {
+   "id": "personal",
+   "name": "个人",
+   "color": "purple"
+  }
+ ],
+ "apps": [
+  {
+   "id": "pve01",
+   "name": "pve01",
+   "group": "infra",
+   "title": "Proxmox 虚拟化节点",
+   "desc": "运行虚拟机和容器",
+   "href": "https://pve01.dev.example.com",
+   "ping": "https://pve01.dev.example.com",
+   "icon": "/icons/pve01.svg"
+  },
+  {
+   "id": "pve02",
+   "name": "pve02",
+   "group": "infra",
+   "title": "Proxmox 虚拟化节点",
+   "desc": "运行虚拟机和存储",
+   "href": "https://pve02.dev.example.com",
+   "ping": "https://pve02.dev.example.com",
+   "icon": "/icons/pve02.svg"
+  },
+  {
+   "id": "adguard-a",
+   "name": "AdGuard A",
+   "group": "net",
+   "title": "DNS 主实例",
+   "desc": "内网解析和广告拦截",
+   "href": "https://adguard.dev.example.com",
+   "ping": "http://adguard-a.dns.svc/login.html",
+   "icon": "/icons/adguard-a.svg"
+  },
+  {
+   "id": "adguard-b",
+   "name": "AdGuard B",
+   "group": "net",
+   "title": "DNS 备实例",
+   "desc": "内网解析和广告拦截",
+   "href": "https://adguard-b.dev.example.com",
+   "ping": "http://adguard-b.dns.svc/login.html",
+   "icon": "/icons/adguard-b.svg"
+  },
+  {
+   "id": "vault",
+   "name": "Vault",
+   "group": "net",
+   "title": "",
+   "desc": "",
+   "href": "https://vault.dev.example.com/ui/vault/auth?with=oidc%2F",
+   "ping": "http://vault-active.vault.svc:8200/v1/sys/health",
+   "icon": "/icons/vault.svg"
+  },
+  {
+   "id": "vaultwarden",
+   "name": "Vaultwarden",
+   "group": "net",
+   "title": "",
+   "desc": "",
+   "href": "https://vaultwarden.dev.example.com",
+   "ping": "http://vaultwarden.vaultwarden.svc/alive",
+   "icon": "/icons/vaultwarden.svg"
+  },
+  {
+   "id": "authentik",
+   "name": "Authentik",
+   "group": "net",
+   "title": "",
+   "desc": "",
+   "href": "https://auth.dev.example.com",
+   "ping": "http://authentik-server.authentik.svc/-/health/live/",
+   "icon": "/icons/authentik.svg"
+  },
+  {
+   "id": "uptime-kuma",
+   "name": "Uptime Kuma",
+   "group": "watch",
+   "title": "可用性监控",
+   "desc": "服务在线状态",
+   "href": "https://kuma.dev.example.com",
+   "ping": "http://kuma.homelab-external.svc:3001",
+   "icon": "/icons/uptime-kuma.svg"
+  },
+  {
+   "id": "glances",
+   "name": "Glances",
+   "group": "watch",
+   "title": "主机监控",
+   "desc": "CPU、内存和磁盘",
+   "href": "https://glances.dev.example.com",
+   "ping": "http://glances.homelab-external.svc:61208/browser",
+   "icon": "/icons/glances.svg"
+  },
+  {
+   "id": "kiali",
+   "name": "Kiali",
+   "group": "net",
+   "title": "服务网格",
+   "desc": "Istio 流量拓扑",
+   "href": "https://kiali.dev.example.com/kiali/api/auth/openid_redirect",
+   "ping": "http://kiali.istio-system.svc:20001/kiali/healthz",
+   "icon": "/icons/kiali.svg"
+  },
+  {
+   "id": "truenas",
+   "name": "TrueNAS",
+   "group": "infra",
+   "title": "网络存储",
+   "desc": "NFS 和 SMB 共享",
+   "href": "https://truenas.dev.example.com",
+   "ping": "https://192.168.10.58/ui/",
+   "icon": "/icons/truenas.svg"
+  },
+  {
+   "id": "jellyfin",
+   "name": "Jellyfin",
+   "group": "media",
+   "title": "媒体库",
+   "desc": "在线看视频",
+   "href": "https://jellyfin.dev.example.com",
+   "ping": "http://jellyfin.homelab-external.svc:8096/health",
+   "icon": "/icons/jellyfin.svg"
+  },
+  {
+   "id": "grafana",
+   "name": "Grafana",
+   "group": "watch",
+   "title": "指标看板",
+   "desc": "集群和主机图表",
+   "href": "https://grafana.dev.example.com",
+   "ping": "http://kps-grafana.monitoring.svc/api/health",
+   "icon": "/icons/grafana.svg"
+  },
+  {
+   "id": "scrutiny",
+   "name": "Scrutiny",
+   "group": "watch",
+   "title": "硬盘健康",
+   "desc": "SMART 数据",
+   "href": "https://scrutiny.dev.example.com",
+   "ping": "http://scrutiny.homelab-external.svc:8080/api/health",
+   "icon": "/icons/scrutiny.svg"
+  },
+  {
+   "id": "pbs",
+   "name": "PBS",
+   "group": "infra",
+   "title": "虚拟机备份",
+   "desc": "Proxmox Backup Server",
+   "href": "https://pbs.dev.example.com",
+   "ping": "https://pbs.dev.example.com",
+   "icon": "/icons/pbs.svg"
+  },
+  {
+   "id": "immich",
+   "name": "Immich",
+   "group": "media",
+   "title": "照片库",
+   "desc": "备份和相册",
+   "href": "https://photos.dev.example.com",
+   "ping": "http://server.immich.svc:2283/api/server/ping",
+   "icon": "/icons/immich.svg"
+  },
+  {
+   "id": "paperless",
+   "name": "Paperless",
+   "group": "tools",
+   "title": "文档归档",
+   "desc": "OCR 和全文搜索",
+   "href": "https://paperless.dev.example.com",
+   "ping": "http://web.paperless.svc:8000/",
+   "icon": "/icons/paperless.svg"
+  },
+  {
+   "id": "stirling-pdf",
+   "name": "Stirling PDF",
+   "group": "tools",
+   "title": "PDF 工具",
+   "desc": "合并、拆分和转换",
+   "href": "https://pdf.dev.example.com",
+   "ping": "http://stirling-pdf.tools.svc:8080/",
+   "icon": "/icons/stirling-pdf.svg"
+  },
+  {
+   "id": "it-tools",
+   "name": "IT-Tools",
+   "group": "tools",
+   "title": "开发小工具",
+   "desc": "编码、哈希和格式化",
+   "href": "https://tools.dev.example.com",
+   "ping": "http://it-tools.tools.svc/",
+   "icon": "/icons/it-tools.svg"
+  },
+  {
+   "id": "cyberchef",
+   "name": "CyberChef",
+   "group": "tools",
+   "title": "数据处理",
+   "desc": "编解码和格式转换",
+   "href": "https://cyberchef.dev.example.com",
+   "ping": "http://cyberchef.tools.svc/",
+   "icon": "/icons/cyberchef.svg"
+  },
+  {
+   "id": "searxng",
+   "name": "SearXNG",
+   "group": "tools",
+   "title": "元搜索",
+   "desc": "聚合多个搜索引擎",
+   "href": "https://search.dev.example.com",
+   "ping": "http://searxng.tools.svc:8080/healthz",
+   "icon": "/icons/searxng.svg"
+  },
+  {
+   "id": "change-detection",
+   "name": "Change Detection",
+   "group": "tools",
+   "title": "网页监控",
+   "desc": "跟踪页面变化",
+   "href": "https://changes.dev.example.com",
+   "ping": "http://changedetection.tools.svc:5000/",
+   "icon": "/icons/change-detection.svg"
+  },
+  {
+   "id": "argo-cd",
+   "name": "Argo CD",
+   "group": "infra",
+   "title": "持续部署",
+   "desc": "Git 提交自动同步到集群",
+   "href": "https://argocd.dev.example.com",
+   "ping": "https://argocd.dev.example.com/healthz",
+   "icon": "/icons/argo-cd.svg"
+  },
+  {
+   "id": "star-monitor",
+   "name": "Star Monitor",
+   "group": "watch",
+   "title": "GitHub/GitLab 增星榜",
+   "desc": "近 15 天正在升温的仓库",
+   "href": "https://stars.dev.example.com",
+   "ping": "https://stars.dev.example.com/healthz",
+   "icon": "/icons/star-monitor.svg"
+  },
+  {
+   "id": "headlamp",
+   "name": "Headlamp",
+   "group": "infra",
+   "title": "k8s 仪表板（只读）",
+   "desc": "节点、Pod、日志和事件",
+   "href": "https://headlamp.dev.example.com",
+   "ping": "https://headlamp.dev.example.com",
+   "icon": "/icons/headlamp.svg"
+  },
+  {
+   "id": "readeck",
+   "name": "Readeck",
+   "group": "read",
+   "title": "稍后读",
+   "desc": "保存网页和长文，可搜索、打标签",
+   "href": "https://readeck.dev.example.com",
+   "ping": "http://readeck.tools.svc:8000/api/info",
+   "icon": "/icons/readeck.svg"
+  },
+  {
+   "id": "freshrss",
+   "name": "FreshRSS",
+   "group": "read",
+   "title": "RSS 阅读",
+   "desc": "订阅源经 RSSHub 转换，手机 App 可用",
+   "href": "https://rss.dev.example.com",
+   "ping": "http://freshrss.tools.svc/i/",
+   "icon": "/icons/freshrss.svg"
+  },
+  {
+   "id": "sonarr",
+   "name": "Sonarr",
+   "group": "media",
+   "title": "剧集自动追更",
+   "desc": "添加剧集后自动搜索、下载、入库",
+   "href": "https://sonarr.dev.example.com",
+   "ping": "http://sonarr.homelab-external.svc:8989/ping",
+   "icon": "/icons/sonarr.svg"
+  },
+  {
+   "id": "radarr",
+   "name": "Radarr",
+   "group": "media",
+   "title": "电影自动下载",
+   "desc": "添加电影后自动搜索、下载、入库",
+   "href": "https://radarr.dev.example.com",
+   "ping": "http://radarr.homelab-external.svc:7878/ping",
+   "icon": "/icons/radarr.svg"
+  },
+  {
+   "id": "prowlarr",
+   "name": "Prowlarr",
+   "group": "media",
+   "title": "索引站管理",
+   "desc": "统一配置后同步给 Sonarr 和 Radarr",
+   "href": "https://prowlarr.dev.example.com",
+   "ping": "http://prowlarr.homelab-external.svc:9696/ping",
+   "icon": "/icons/prowlarr.svg"
+  },
+  {
+   "id": "qbittorrent",
+   "name": "qBittorrent",
+   "group": "media",
+   "title": "下载器",
+   "desc": "不转发端口，做种到 0.5 或 1 小时即停",
+   "href": "https://qbit.dev.example.com",
+   "ping": "http://qbittorrent.homelab-external.svc:8080/",
+   "icon": "/icons/qbittorrent.svg"
+  },
+  {
+   "id": "syncthing",
+   "name": "Syncthing",
+   "group": "tools",
+   "title": "文件同步",
+   "desc": "手机、电脑和 TrueNAS 之间同步文件夹",
+   "href": "https://syncthing.dev.example.com",
+   "ping": "http://syncthing.homelab-external.svc:20910/rest/noauth/health",
+   "icon": "/icons/syncthing.svg"
+  },
+  {
+   "id": "whoami",
+   "name": "whoami",
+   "group": "public",
+   "title": "公网连通性测试",
+   "desc": "回显请求信息",
+   "href": "https://whoami.example.com",
+   "ping": "http://whoami.whoami.svc/",
+   "icon": "/icons/whoami.svg"
+  },
+  {
+   "id": "github",
+   "name": "GitHub",
+   "group": "personal",
+   "title": "github.com/yimin12",
+   "desc": "代码仓库",
+   "href": "https://github.com/yimin12",
+   "ping": null,
+   "icon": "/icons/github.png"
+  },
+  {
+   "id": "github-pages",
+   "name": "GitHub Pages",
+   "group": "personal",
+   "title": "yimin12.github.io",
+   "desc": "个人主页",
+   "href": "https://yimin12.github.io",
+   "ping": null,
+   "icon": "/icons/github-pages.svg"
+  }
+ ]
+}
