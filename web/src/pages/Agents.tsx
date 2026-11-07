@@ -9,7 +9,7 @@ import { Segmented } from "../components/Segmented";
 import { IconSend } from "../components/icons";
 import { spring } from "../lib/motion";
 import { useTopic } from "../lib/stream";
-import type { AgentMessage, AgentState, AgentTask, AgentTaskDetail, AgentsTopic } from "../lib/types";
+import type { AgentExecJob, AgentExecutor, AgentMessage, AgentState, AgentTask, AgentTaskDetail, AgentsTopic } from "../lib/types";
 
 const STATE: Record<AgentState, { label: string; color: string }> = {
   progress: { label: "进行中", color: "var(--color-blue)" },
@@ -90,6 +90,79 @@ function Composer({ placeholder, onSend, autoFocusEvent }: { placeholder: string
   );
 }
 
+const JOB: Record<string, { label: string; color: string }> = {
+  queued: { label: "排队", color: "var(--color-amber)" },
+  claimed: { label: "执行中", color: "var(--color-blue)" },
+  done: { label: "完成", color: "var(--color-green)" },
+  failed: { label: "失败", color: "var(--color-red)" },
+  cancelled: { label: "取消", color: "var(--color-faint)" },
+};
+const CAP: Record<string, string> = {
+  transcribe: "视频转笔记", obsidian_read: "读 Obsidian", obsidian_write: "写 Obsidian",
+  claude_task: "本机 Claude", file_report: "归档报告",
+};
+
+function JobRow({ j }: { j: AgentExecJob }) {
+  const s = JOB[j.status] ?? JOB.queued;
+  return (
+    <div className="flex min-w-0 items-baseline gap-2 border-t border-dashed border-line py-1.5 text-[12px] first:border-t-0">
+      <span className="num w-10 shrink-0 text-faint">#{j.id}</span>
+      <span className="shrink-0" style={{ color: s.color }}>{s.label}</span>
+      <span className="shrink-0 text-ink">{CAP[j.capability] ?? j.capability}</span>
+      {j.task_id && <span className="shrink-0 text-violet">任务 #{j.task_id}</span>}
+      <span className="truncate text-faint" title={j.error || j.summary}>{j.error ? `$ ${j.error}` : j.summary}</span>
+      <span className="num ml-auto w-20 shrink-0 text-right text-faint">{ago(j.finished_ts || j.claimed_ts || j.ts)}</span>
+    </div>
+  );
+}
+
+// The Mac executor (D9): online when it checked in within the last 90 s; its jobs wait in the hub while it is off.
+function Executor({ executors, jobs }: { executors: AgentExecutor[]; jobs: AgentExecJob[] }) {
+  const mac = executors.find((e) => e.name === "mac");
+  return (
+    <Card id="agents-executor" label="agents // mac executor" className="lg:col-span-6"
+      aside={<span className="flex items-center gap-1.5 text-[11px]" style={{ color: mac?.online ? "var(--color-green)" : "var(--color-faint)" }}>
+        <span className={`h-2 w-2 rounded-full ${mac?.online ? "animate-pulse" : ""}`} style={{ background: "currentColor" }} />
+        {mac ? (mac.online ? "在线" : `离线 · ${mac.last_seen ? ago(mac.last_seen) : "从未连接"}`) : "未安装"}
+        {mac && mac.queued > 0 && <span className="text-amber"> · 排队 {mac.queued}</span>}
+      </span>}>
+      <div className="scroll-thin flex max-h-60 flex-col overflow-y-auto">
+        {jobs.map((j) => <JobRow key={j.id} j={j} />)}
+        {!jobs.length && <div className="py-6 text-center text-[13px] text-faint">还没有 Mac 任务。worker 需要转写视频、读写 Obsidian、本机 Claude 或归档报告时会派到这里。</div>}
+      </div>
+    </Card>
+  );
+}
+
+// D6: new GitHub issues; a speculative worker opens a draft PR only when it reproduced and fixed the issue.
+function Speculative({ spec, tasks }: { spec: NonNullable<AgentsTopic["speculative"]>; tasks: AgentTask[] }) {
+  const runs = tasks.filter((t) => t.kind === "speculative");
+  const mode = { off: "关闭", observe: "观察模式（只记录）", on: "开启" }[spec.mode] ?? spec.mode;
+  return (
+    <Card id="agents-speculative" label="agents // speculative" className="lg:col-span-6"
+      aside={<span className="text-[11px] text-faint">{mode} · {spec.repos.length} 个仓库</span>}>
+      <div className="scroll-thin flex max-h-60 flex-col overflow-y-auto">
+        {runs.map((t) => (
+          <div key={`t${t.id}`} className="flex min-w-0 items-baseline gap-2 border-t border-dashed border-line py-1.5 text-[12px] first:border-t-0">
+            <Chip state={t.state} />
+            <span className="truncate text-ink">{t.title}</span>
+            {t.pr_url && <a href={t.pr_url} target="_blank" rel="noopener" className="shrink-0 text-blue">草稿 PR ↗</a>}
+            <span className="truncate text-faint">{t.pr_url ? "" : t.summary}</span>
+          </div>
+        ))}
+        {spec.issues.filter((i) => !i.task_id).map((i) => (
+          <div key={`${i.repo}#${i.number}`} className="flex min-w-0 items-baseline gap-2 border-t border-dashed border-line py-1.5 text-[12px] first:border-t-0">
+            <a href={i.url} target="_blank" rel="noopener" className="num shrink-0 text-blue">{i.repo}#{i.number}</a>
+            <span className="truncate text-ink">{i.title}</span>
+            <span className="ml-auto shrink-0 text-faint">{i.decision}</span>
+          </div>
+        ))}
+        {!runs.length && !spec.issues.length && <div className="py-6 text-center text-[13px] text-faint">还没有新 issue。</div>}
+      </div>
+    </Card>
+  );
+}
+
 function Feed({ messages, tasks }: { messages: AgentMessage[]; tasks: AgentTask[] }) {
   const title = (id: number | null) => tasks.find((t) => t.id === id)?.title;
   return (
@@ -130,6 +203,18 @@ function TaskDetail({ id }: { id: number }) {
           <div className="label mb-1">任务说明</div>
           <div className="inner scroll-thin max-h-48 overflow-y-auto px-3 py-2 text-[12.5px] whitespace-pre-wrap text-muted">{d.spec}</div>
         </div>
+        {d.pr_url && (
+          <a href={d.pr_url} target="_blank" rel="noopener"
+            className="inline-flex w-fit items-center rounded-full border border-line px-3 py-1 text-[12px] text-green transition hover:border-violet/60">
+            草稿 PR ↗
+          </a>
+        )}
+        {!!d.exec_jobs?.length && (
+          <div>
+            <div className="label mb-1">Mac 任务</div>
+            <div className="inner px-3 py-1">{d.exec_jobs.map((j) => <JobRow key={j.id} j={j} />)}</div>
+          </div>
+        )}
         {d.has_report && (
           <a href={`/api/agents/tasks/${id}/report`} target="_blank" rel="noopener"
             className="inline-flex w-fit items-center rounded-full border border-line px-3 py-1 text-[12px] text-blue transition hover:border-violet/60">
@@ -234,6 +319,8 @@ export default function Agents() {
         </p>
       </Card>
       <Tasks tasks={tasks} />
+      {data?.executors && <Executor executors={data.executors} jobs={data.exec_jobs ?? []} />}
+      {data?.speculative && <Speculative spec={data.speculative} tasks={tasks} />}
     </div>
   );
 }

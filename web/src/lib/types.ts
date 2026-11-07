@@ -107,10 +107,23 @@ export type AgentState = "progress" | "waiting" | "ready" | "blocked" | "failed"
 export type AgentTask = {
   id: number; title: string; status: string; state: AgentState; attention: string | null; summary: string | null;
   model: string; step: number; ts: number; updated: number; origin_thread: string | null;
+  kind?: "task" | "speculative"; pr_url?: string | null; issue_url?: string | null;
 };
+export type AgentExecJob = {
+  id: number; ts: number; executor: string; capability: string; task_id: number | null; status: string;
+  attempts: number; claimed_ts: number | null; finished_ts: number | null; exit_status: number | null;
+  error: string | null; summary: string; paths: string[];
+};
+export type AgentExecutor = { name: string; last_seen: number | null; version: string | null; capabilities: string[]; online: boolean; queued: number };
+export type AgentIssue = { repo: string; number: number; title: string; url: string; decision: string; mode: string; ts: number; task_id?: number };
 export type AgentMessage = { id: number; ts: number; sender: string; thread: string; text: string; task_id: number | null };
 export type AgentsTopic = {
   ok: boolean; error?: string; at: number; tasks: AgentTask[]; outbox: AgentMessage[];
   router_error: string | null; counts: Record<AgentState, number>;
+  executors?: AgentExecutor[]; exec_jobs?: AgentExecJob[];
+  speculative?: { mode: string; repos: string[]; issues: AgentIssue[] };
 };
-export type AgentTaskDetail = AgentTask & { spec: string; has_report: boolean; steps: { ts: number; actor: string; step: string; note: string }[] };
+export type AgentTaskDetail = AgentTask & {
+  spec: string; has_report: boolean; steps: { ts: number; actor: string; step: string; note: string }[];
+  exec_jobs?: AgentExecJob[];
+};
