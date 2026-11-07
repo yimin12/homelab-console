@@ -96,7 +96,8 @@ the change with your local login) and stops the push if either fails.
 
 The review runs only there, with your own Claude login; no Claude token is stored anywhere else.
 The primary repository is `https://git.dev.example.com/yimin12/homelab-dashboard` (Forgejo in the
-homelab); GitHub is a push mirror of `main` with Actions off, so never merge on GitHub.
+homelab); GitHub is a push mirror of all branches with Actions off. Never push or merge on GitHub:
+branches that exist only there are deleted on the next mirror sync.
 Forgejo Actions (`.forgejo/workflows/ci.yml`) then runs: test →
 image `git.dev.example.com/yimin12/homelab-dashboard:sha-<commit>` → Trivy scan (fixable HIGH/CRITICAL
 block) → deploy, which sets `newName`/`newTag` in `deploy/kustomization.yaml` and commits. Forgejo's
