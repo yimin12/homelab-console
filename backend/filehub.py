@@ -1561,21 +1561,38 @@ def index_storage(s):
         INDEXING.discard(s["id"])
 
 
+def blocklist_fingerprint():
+    """Changes whenever the credential rules change (BLOCKED_* and the code of blocked()), so the index
+    is rebuilt and paths that became protected leave it, without anyone re-indexing by hand."""
+    import inspect
+    parts = [inspect.getsource(blocked)]
+    for name in sorted(n for n in globals() if n.startswith("BLOCKED")):
+        v = globals()[name]
+        parts.append(name + "=" + (v.pattern if hasattr(v, "pattern") else repr(sorted(v) if isinstance(v, (set, frozenset)) else v)))
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
+
+
 def index_loop():
-    """Storages never indexed get indexed a few minutes after start; all of them again every night."""
+    """Storages never indexed get indexed a few minutes after start; all of them again every night, and
+    all of them as soon as the blocklist has changed since the index was built."""
     time.sleep(int(os.environ.get("FILEHUB_INDEX_DELAY", "300")))
     done_day = None
+    fp = blocklist_fingerprint()
+    rules_changed = IDX.meta("blocklist") != fp
     while True:
         known = {r["storage"]: r for r in IDX.status()}
         now = time.gmtime()
         nightly = now.tm_hour == INDEX_HOUR_UTC and done_day != now.tm_yday
         for s in list(STORAGES.values()):
-            if nightly or s["id"] not in known or known[s["id"]].get("entries") is None:
+            if rules_changed or nightly or s["id"] not in known or known[s["id"]].get("entries") is None:
                 if s["type"] == "sftp" and PROBE.get(s["id"]) is False:
                     continue  # the machine is off: keep its last index
                 index_storage(s)
         if nightly:
             done_day = now.tm_yday
+        if rules_changed:
+            IDX.meta("blocklist", fp)
+            rules_changed = False
         time.sleep(600)
 
 

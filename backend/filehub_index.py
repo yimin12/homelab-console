@@ -34,6 +34,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS names USING fts5(storage UNINDEXED, path UNIN
 CREATE TABLE IF NOT EXISTS dirs (storage TEXT, path TEXT, parent TEXT, bytes INTEGER, files INTEGER,
                                  PRIMARY KEY (storage, path)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS dirs_parent ON dirs (storage, parent);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS runs (storage TEXT PRIMARY KEY, started INTEGER, finished INTEGER, entries INTEGER,
                                  bytes INTEGER, partial INTEGER, error TEXT);
 """
@@ -253,6 +254,16 @@ class Index:
         return {"storage": storage, "path": rel, "bytes": total[0] if total else None, "files": total[1] if total else None,
                 "items": items[:top], "largest": [{"path": p, "bytes": z, "mtime": m} for p, z, m in biggest],
                 "indexed": run[0] if run else None, "partial": bool(run and run[2]), "error": run[3] if run else None}
+
+    def meta(self, key, value=None):
+        """Read (value None) or write one setting, e.g. the blocklist fingerprint the index was built with."""
+        with self.lock:
+            if value is None:
+                row = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+                return row[0] if row else None
+            self.db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, value))
+            self.db.commit()
+            return value
 
     def status(self):
         with self.lock:
