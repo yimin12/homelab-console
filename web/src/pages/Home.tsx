@@ -1,7 +1,7 @@
 // 首页 = the portal. One compact row about me (clock, weather, the globe with my cities), then every
 // app grouped, with key information from inside the apps that have an integration.
-import { useEffect, useState } from "react";
 import { useTopic } from "../lib/stream";
+import { useWhoami } from "../lib/whoami";
 import type { AppsTopic, MeTopic } from "../lib/types";
 import { GreetingCard, WeatherCard } from "../widgets/weather";
 import { GlobeCard } from "../widgets/globe";
@@ -15,10 +15,7 @@ function Skeleton({ className, h = 220 }: { className: string; h?: number }) {
 export default function Home() {
   const me = useTopic<MeTopic>("me");
   const apps = useTopic<AppsTopic>("apps");
-  const [user, setUser] = useState("");
-  useEffect(() => {
-    fetch("/api/whoami").then((r) => (r.ok ? r.json() : null)).then((u) => u && setUser(u.name)).catch(() => {});
-  }, []);
+  const user = useWhoami();
 
   return (
     <div className="rise grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-12">

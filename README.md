@@ -25,6 +25,18 @@ loads a topic only while someone subscribes, on the topic's interval (`TOPICS` i
 pushes it only when its JSON changed. Components read topics with `useTopic()`; numbers roll and
 charts tween to new values instead of re-rendering from scratch.
 
+**Cache first.** Every topic snapshot is also kept in `localStorage` (`topic:<build>:<name>`,
+written at most every 2 s), so a reload paints the last known data at once and the stream replaces
+it as it arrives. While any topic on screen still shows cached data, the status line says
+`cache <age> old` (amber) instead of `sse … ago`. The cache is per build (a deploy starts cold, so
+an old data shape is never rendered), entries older than 24 h are dropped, and it is cleared when
+`/api/whoami` returns a different user than the one who filled it. If rendering still crashes, the
+app clears the cache and reloads once. The data stays in the browser after logging out of Authentik
+(until replaced or 24 h old); clear site data on a borrowed device. Static files: `/assets/*`
+(hashed) are immutable, `index.html` is `no-cache`, other public files (icons, globe textures) are
+cached for a day; all are `private` (behind SSO, so no shared cache) and carry an `ETag`, so
+revalidation is a body-less 304.
+
 ## Motion rules
 
 The bar is airbnb.com's feel, measured with a frame-timing probe (2026-11-07): short transitions

@@ -6,6 +6,7 @@ import { Shell } from "./components/Shell";
 import { CommandPalette } from "./components/CommandPalette";
 import { usePage } from "./lib/router";
 import { spring } from "./lib/motion";
+import { clearTopicCache } from "./lib/stream";
 import Home from "./pages/Home";
 import Ai from "./pages/Ai";
 import Infra from "./pages/Infra";
@@ -27,7 +28,30 @@ function App() {
   );
 }
 
-createRoot(document.getElementById("root")!).render(
+// A render crash after loading cached data may come from that data: clear the cache and reload,
+// once per tab session, so a bad cache cannot keep the app blank.
+function onUncaughtError(err: unknown) {
+  console.error(err);
+  try {
+    if (sessionStorage.getItem("cache-reset")) return;
+    sessionStorage.setItem("cache-reset", "1");
+  } catch {
+    return;
+  }
+  clearTopicCache();
+  location.reload();
+}
+
+// After 10 s without a crash, allow the next crash its own recovery.
+setTimeout(() => {
+  try {
+    sessionStorage.removeItem("cache-reset");
+  } catch {
+    /* storage unavailable */
+  }
+}, 10000);
+
+createRoot(document.getElementById("root")!, { onUncaughtError }).render(
   <StrictMode>
     <App />
   </StrictMode>,

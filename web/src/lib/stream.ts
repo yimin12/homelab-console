@@ -1,5 +1,10 @@
 // One EventSource for the whole app. Components subscribe to topics; the server pushes a topic's
 // snapshot at once and again whenever it changes. Reconnects on its own (retry: 3000 from server).
+//
+// Cache first: every snapshot is also kept in localStorage, so the next page load paints the last
+// known data at once and the stream replaces it as live events arrive. The cache is per build (a
+// new deploy may change a topic's shape), entries older than a day are dropped, and the cache is
+// cleared when a different SSO user signs in.
 import { useSyncExternalStore } from "react";
 
 type Listener = () => void;
@@ -10,6 +15,113 @@ let source: EventSource | null = null;
 let topicsKey = "";
 let status: "connecting" | "live" | "offline" = "connecting";
 let lastAt = 0; // time of the last event received, for the status line
+
+declare const __BUILD_ID__: string;
+const ROOT = "topic:";
+const PREFIX = `topic:${__BUILD_ID__}:`;
+const OWNER = "topic-owner";
+const MAX_AGE = 24 * 3600 * 1000;
+const live = new Set<string>(); // topics that have had a live event since this page loaded
+const cachedAt = new Map<string, number>(); // topic -> when its cached snapshot was saved
+const unsaved = new Map<string, string>(); // topic -> raw JSON waiting to be written
+let saveTimer = 0;
+
+function store(): Storage | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null; // blocked storage (private mode, policy)
+  }
+}
+
+// Remove cache entries: all of them, or only those of other builds and those past MAX_AGE.
+export function clearTopicCache(all = true) {
+  const s = store();
+  if (!s) return;
+  try {
+    const now = Date.now();
+    for (const k of Object.keys(s)) {
+      if (!k.startsWith(ROOT)) continue;
+      let drop = all || !k.startsWith(PREFIX);
+      if (!drop) {
+        try {
+          drop = now - (JSON.parse(s.getItem(k) ?? "") as { at: number }).at > MAX_AGE;
+        } catch {
+          drop = true;
+        }
+      }
+      if (drop) s.removeItem(k);
+    }
+  } catch {
+    /* storage unavailable */
+  }
+}
+if (typeof window !== "undefined") clearTopicCache(false);
+
+// Read a topic's cached snapshot once, before its first render.
+function hydrate(topic: string) {
+  if (data.has(topic)) return;
+  try {
+    const raw = store()?.getItem(PREFIX + topic);
+    if (!raw) return;
+    const { at, v } = JSON.parse(raw) as { at: number; v: unknown };
+    if (typeof at !== "number" || Date.now() - at > MAX_AGE) {
+      store()?.removeItem(PREFIX + topic);
+      return;
+    }
+    data.set(topic, v);
+    cachedAt.set(topic, at);
+  } catch {
+    /* a corrupt entry is ignored and overwritten by the next live event */
+  }
+}
+
+// Writes are batched: some topics change every few seconds, and serialising is already done (the
+// raw event text is stored as is), so this costs one setItem per changed topic every 2 s at most.
+function flush() {
+  saveTimer = 0;
+  const s = store();
+  const at = Date.now();
+  for (const [t, raw] of unsaved) {
+    try {
+      s?.setItem(PREFIX + t, `{"at":${at},"v":${raw}}`);
+    } catch {
+      /* quota exceeded: this topic just is not cached */
+    }
+  }
+  unsaved.clear();
+}
+function save(topic: string, raw: string) {
+  unsaved.set(topic, raw);
+  if (!saveTimer) saveTimer = window.setTimeout(flush, 2000);
+}
+if (typeof window !== "undefined") window.addEventListener("pagehide", () => unsaved.size && flush());
+
+// Called with the signed-in user's username. If the cache belongs to someone else, or to nobody we
+// know of, drop it and blank every topic still showing cached data. Topics that already had a live
+// event are this user's own data: they are saved again.
+export function setCacheOwner(username: string) {
+  const s = store();
+  if (!s) return;
+  try {
+    if (s.getItem(OWNER) === username) return;
+    clearTopicCache();
+    s.removeItem("whoami:v1");
+    let changed = false;
+    for (const t of cachedAt.keys()) {
+      if (!live.has(t)) {
+        data.delete(t);
+        changed = true;
+      }
+    }
+    cachedAt.clear();
+    for (const t of live) if (!unsaved.has(t)) save(t, JSON.stringify(data.get(t)));
+    if (changed) emit();
+    s.setItem(OWNER, username);
+  } catch {
+    /* storage unavailable */
+  }
+}
 
 function emit() {
   for (const l of listeners) l();
@@ -36,8 +148,11 @@ function reconnect() {
   for (const t of topics) {
     es.addEventListener(t, (ev) => {
       try {
-        data.set(t, JSON.parse((ev as MessageEvent).data));
+        const raw = (ev as MessageEvent).data as string;
+        data.set(t, JSON.parse(raw));
+        live.add(t);
         lastAt = Date.now();
+        save(t, raw);
         emit();
       } catch {
         /* a malformed event is dropped; the next one replaces it */
@@ -70,7 +185,10 @@ function subscribe(topic: string) {
 const subs = new Map<string, (l: Listener) => () => void>();
 
 export function useTopic<T>(topic: string): T | undefined {
-  if (!subs.has(topic)) subs.set(topic, subscribe(topic));
+  if (!subs.has(topic)) {
+    hydrate(topic);
+    subs.set(topic, subscribe(topic));
+  }
   return useSyncExternalStore(subs.get(topic)!, () => data.get(topic) as T | undefined);
 }
 
@@ -85,3 +203,14 @@ export function useStreamStatus() {
 // When the last event arrived (0 before the first). Read by the status line on its own clock tick,
 // so it does not need to subscribe.
 export const lastEventAt = () => lastAt;
+
+// When the oldest cached snapshot still on screen was saved (0 when every topic shown is live).
+// Only topics with subscribers count, so a page switch that shows cached data reports it.
+export function cacheAge(): number {
+  let oldest = 0;
+  for (const [t, at] of cachedAt) {
+    if (live.has(t) || !(wanted.get(t) ?? 0)) continue;
+    if (!oldest || at < oldest) oldest = at;
+  }
+  return oldest;
+}

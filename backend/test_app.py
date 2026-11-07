@@ -28,6 +28,8 @@ class Base(unittest.TestCase):
             f.write("<!doctype html><title>t</title>")
         with open(os.path.join(app.STATIC, "assets", "a.js"), "w") as f:
             f.write("1")
+        with open(os.path.join(app.STATIC, "favicon.svg"), "w") as f:
+            f.write("<svg/>")
         app.TOPICS["fake"] = (1, lambda: {"ok": True, "n": Base.counter})
         cls.port = free_port()
         cls.srv = app.Server(("127.0.0.1", cls.port), app.Handler)
@@ -122,6 +124,33 @@ class AuthAndStatic(Base):
         code, headers, _ = self.get("/assets/a.js")
         self.assertEqual(code, 200)
         self.assertIn("immutable", headers["Cache-Control"])
+
+    def test_index_revalidates_with_etag(self):
+        code, headers, _ = self.get("/")
+        self.assertEqual((code, headers["Cache-Control"]), (200, "no-cache"))
+        etag = headers["ETag"]
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/infra",
+                                     headers={"X-Authentik-Username": "alice", "If-None-Match": f'"x", W/{etag}'})
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(ctx.exception.code, 304)
+        self.assertEqual(ctx.exception.read(), b"")
+        self.assertEqual(ctx.exception.headers["ETag"], etag)
+
+    def test_public_files_cache_a_day(self):
+        code, headers, body = self.get("/favicon.svg")
+        self.assertEqual((code, body), (200, b"<svg/>"))
+        self.assertIn("private, max-age=86400", headers["Cache-Control"])
+        self.assertTrue(headers["ETag"].startswith('"'))
+
+    def test_stale_etag_gets_full_body(self):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/favicon.svg",
+                                     headers={"X-Authentik-Username": "alice", "If-None-Match": '"old"'})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            self.assertEqual((r.status, r.read()), (200, b"<svg/>"))
+
+    def test_static_needs_auth(self):
+        self.assertEqual(self.get("/favicon.svg", user=None)[0], 401)
 
     def test_no_path_traversal(self):
         code, _, body = self.get("/%2e%2e/%2e%2e/etc/passwd")

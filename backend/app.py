@@ -247,12 +247,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "same-origin")
 
-    def send(self, code, body, ctype="application/json", cache="no-store"):
+    def send(self, code, body, ctype="application/json", cache="no-store", etag=None):
         self.send_response(code)
         if self.close_connection:
             # Tell the proxy, so it does not put this connection back in its pool and send the
             # next request into a socket we are about to close.
             self.send_header("Connection", "close")
+        if etag:
+            self.send_header("ETag", etag)
         self.headers_common(ctype, cache, len(body))
         self.end_headers()
         self.wfile.write(body)
@@ -384,10 +386,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
         if ctype.startswith("text/") or ctype in ("application/javascript", "application/json", "image/svg+xml"):
             ctype += "; charset=utf-8"
-        # Hashed build assets never change; everything else must be revalidated.
-        cache = "public, max-age=31536000, immutable" if "/assets/" in full else "no-cache"
+        # Hashed build assets never change. index.html must be revalidated on every load (it names
+        # the current bundle); other public files (icons, globe textures) may be reused for a day
+        # and then revalidated in the background.
+        rel_full = os.path.relpath(full, root)
+        if rel_full.startswith("assets" + os.sep):
+            cache = "private, max-age=31536000, immutable"
+        elif rel_full == "index.html":
+            cache = "no-cache"
+        else:
+            cache = "private, max-age=86400, stale-while-revalidate=604800"
+        # "private": these are served behind Authentik, so no shared cache (such as a CDN edge) may
+        # keep them. A validator, so revalidation is a 304 with no body. Same image on every replica, so the
+        # mtime and size agree across replicas.
+        st = os.stat(full)
+        etag = '"%x-%x"' % (st.st_mtime_ns, st.st_size)
+        inm = self.headers.get("If-None-Match", "")
+        tags = [t.strip().removeprefix("W/") for t in inm.split(",")]
+        if etag in tags or "*" in tags:
+            self.send_response(304)
+            if self.close_connection:
+                self.send_header("Connection", "close")
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache)
+            self.end_headers()
+            return
         with open(full, "rb") as f:
-            return self.send(200, f.read(), ctype, cache)
+            return self.send(200, f.read(), ctype, cache, etag=etag)
 
 
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):

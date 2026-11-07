@@ -10,19 +10,12 @@ import { useEffect, useState, type ReactNode } from "react";
 import { motion } from "motion/react";
 import { spring } from "../lib/motion";
 import { navigate, PAGES, usePage, type Page } from "../lib/router";
-import { lastEventAt, useStreamStatus } from "../lib/stream";
+import { cacheAge, lastEventAt, useStreamStatus } from "../lib/stream";
+import { useWhoami } from "../lib/whoami";
 import { showPalette } from "./CommandPalette";
 import { IconBot, IconHome, IconSearch, IconServer, IconSidebar, IconSpark } from "./icons";
 
 const ICONS: Record<Page["id"], typeof IconHome> = { home: IconHome, infra: IconServer, ai: IconSpark, agents: IconBot };
-
-function useWhoami() {
-  const [name, setName] = useState<string>("");
-  useEffect(() => {
-    fetch("/api/whoami").then((r) => (r.ok ? r.json() : null)).then((u) => u && setName(u.name)).catch(() => {});
-  }, []);
-  return name;
-}
 
 function useCollapsed(): [boolean, () => void] {
   const [c, setC] = useState(() => {
@@ -214,7 +207,11 @@ function StatusLine({ page, status, user, left }: { page: Page; status: string; 
     return () => clearInterval(t);
   }, []);
   const last = lastEventAt();
-  const age = last ? Math.max(0, Math.round((now - last) / 1000)) : null;
+  const cached = cacheAge();
+  const ago = (t: number) => {
+    const a = Math.max(0, Math.round((now - t) / 1000));
+    return a < 60 ? `${a}s` : a < 3600 ? `${Math.floor(a / 60)}m` : `${Math.floor(a / 3600)}h`;
+  };
   const clock = new Date(now).toLocaleTimeString("en-GB", { hour12: false });
   const tone = status === "live" ? "text-green" : status === "connecting" ? "text-amber" : "text-red";
   return (
@@ -234,7 +231,9 @@ function StatusLine({ page, status, user, left }: { page: Page; status: string; 
       <span className="ml-auto flex items-center gap-4 px-3">
         <span className="hidden lg:inline"><kbd className="key">1-4</kbd> 切页 <kbd className="key">/</kbd> 搜索</span>
         <span className={tone}>● {status}</span>
-        <span>{age === null ? "sse —" : `sse ${age < 60 ? `${age}s` : `${Math.floor(age / 60)}m`} ago`}</span>
+        <span title={cached ? "显示的是上次的数据，正在等服务器推送" : undefined}>
+          {cached ? <span className="text-amber">cache {ago(cached)} old</span> : last ? `sse ${ago(last)} ago` : "sse —"}
+        </span>
         <span className="text-muted">{clock}</span>
         {user && <span className="text-blue">{user}@sso</span>}
       </span>
