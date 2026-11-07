@@ -41,7 +41,7 @@ export function CommandPalette() {
         {open && (
           <Dialog.Portal forceMount>
             <Dialog.Overlay asChild forceMount>
-              <motion.div className="fixed inset-0 z-50 bg-[#07050f]/60 backdrop-blur-sm"
+              <motion.div className="fixed inset-0 z-50 bg-[#05030c]/80"
                 initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }} />
             </Dialog.Overlay>
             <Dialog.Content asChild forceMount aria-describedby={undefined}>
@@ -52,7 +52,7 @@ export function CommandPalette() {
                 exit={{ opacity: 0, scale: 0.97, y: -6, transition: { duration: 0.14 } }}
               >
                 <Dialog.Title className="sr-only">搜索</Dialog.Title>
-                <Command className="card overflow-hidden bg-[#140f2a]/95" style={{ borderRadius: 20 }} loop>
+                <Command className="card overflow-hidden bg-[#140f2a]/95" loop>
                   <div className="flex items-center gap-3 border-b border-line px-4">
                     <IconSearch size={18} className="text-faint" />
                     <Command.Input autoFocus placeholder="搜应用、跳页面…"

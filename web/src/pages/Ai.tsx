@@ -1,7 +1,5 @@
 // AI · 开发: AI usage and cost across the machines, today's activity, quotas, projects and the Orca
 // fleet; star-monitor's CI/CD pipeline; and the rising repositories it tracks.
-import { motion } from "motion/react";
-import { stagger } from "../lib/motion";
 import { useTopic } from "../lib/stream";
 import type { AiTopic, CicdTopic, StarsTopic } from "../lib/types";
 import { ActivityCard, OrcaCard, ProjectsCard, QuotaCard, UsageCard } from "../widgets/ai/usage";
@@ -28,7 +26,7 @@ export default function Ai() {
   const aiOk = ai?.ok && ai.nodes;
 
   return (
-    <motion.div variants={stagger} initial="hidden" animate="show" className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-12">
+    <div className="rise grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-12">
       {!ai ? (
         <><Skeleton className="lg:col-span-8" h={560} /><Skeleton className="lg:col-span-4" h={560} /></>
       ) : aiOk ? (
@@ -48,6 +46,6 @@ export default function Ai() {
         <Unavailable className="lg:col-span-7" label="ci/cd // star-monitor" error={(cicd as unknown as { error?: string }).error} />}
       {!stars ? <Skeleton className="lg:col-span-5" /> : stars.ok && stars.github ? <StarsCard d={stars} /> :
         <Unavailable className="lg:col-span-5" label="stars // rising" error={(stars as unknown as { error?: string }).error} />}
-    </motion.div>
+    </div>
   );
 }

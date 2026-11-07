@@ -9,6 +9,7 @@ const wanted = new Map<string, number>(); // topic -> subscriber count
 let source: EventSource | null = null;
 let topicsKey = "";
 let status: "connecting" | "live" | "offline" = "connecting";
+let lastAt = 0; // time of the last event received, for the status line
 
 function emit() {
   for (const l of listeners) l();
@@ -36,6 +37,7 @@ function reconnect() {
     es.addEventListener(t, (ev) => {
       try {
         data.set(t, JSON.parse((ev as MessageEvent).data));
+        lastAt = Date.now();
         emit();
       } catch {
         /* a malformed event is dropped; the next one replaces it */
@@ -79,3 +81,7 @@ const statusSub = (l: Listener) => {
 export function useStreamStatus() {
   return useSyncExternalStore(statusSub, () => status);
 }
+
+// When the last event arrived (0 before the first). Read by the status line on its own clock tick,
+// so it does not need to subscribe.
+export const lastEventAt = () => lastAt;

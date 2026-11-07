@@ -10,7 +10,7 @@
   --color-bg: #0b0817;
   --color-ink: #ece9fb;
   --color-muted: #a7a1c7;
-  --color-faint: #6c6790;
+  --color-faint: #8a85ad;
   --color-line: rgb(135 113 246 / 0.2);
   --color-card: rgb(17 13 35 / 0.78);
   --color-card-hi: rgb(34 27 66 / 0.7);
@@ -25,8 +25,13 @@
   --color-red: #ff6b7f;
   --color-amber: #ffc46b;
 
-  --radius-card: 16px;
-  --radius-inner: 10px;
+  --radius-card: 10px;
+  --radius-inner: 6px;
+
+  /* Motion, measured from airbnb.com: short transform-only transitions with a decelerating curve,
+     and a spring written as a CSS linear() curve so it runs on the compositor, not in JS. */
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --ease-spring: linear(0, 0.255 12.5%, 0.643 25%, 0.906 37.5%, 1.024 50%, 1.04 62.5%, 1.018 75%, 1 100%);
 }
 
 :root {
@@ -62,8 +67,8 @@ body {
   letter-spacing: -0.02em;
 }
 
-/* Aurora: large soft colour fields drifting slowly. Only transform animates, so it stays on the
-   compositor; the colours are already soft gradients, so no blur filter is needed. */
+/* Aurora: large soft colour fields, now static. A moving layer behind the translucent bars made the
+   browser redo their blur on every frame; the geek look does not need the drift. */
 .aurora {
   position: fixed;
   inset: 0;
@@ -76,26 +81,22 @@ body {
   width: 70vmax;
   height: 70vmax;
   border-radius: 50%;
-  opacity: 0.4;
-  will-change: transform;
+  opacity: 0.32;
 }
 .aurora i:nth-child(1) {
   left: -20vmax;
   top: -30vmax;
   background: radial-gradient(closest-side, rgb(135 113 246 / 0.5), transparent);
-  animation: drift-a 38s ease-in-out infinite alternate;
 }
 .aurora i:nth-child(2) {
   right: -25vmax;
   top: -10vmax;
   background: radial-gradient(closest-side, rgb(109 141 255 / 0.4), transparent);
-  animation: drift-b 46s ease-in-out infinite alternate;
 }
 .aurora i:nth-child(3) {
   left: 20vmax;
   bottom: -40vmax;
   background: radial-gradient(closest-side, rgb(176 122 245 / 0.32), transparent);
-  animation: drift-c 52s ease-in-out infinite alternate;
 }
 .aurora::after {
   /* Fine grain keeps large gradients from banding. */
@@ -105,47 +106,63 @@ body {
   opacity: 0.06;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
-@keyframes drift-a {
-  to { transform: translate3d(18vmax, 12vmax, 0) scale(1.15); }
-}
-@keyframes drift-b {
-  to { transform: translate3d(-14vmax, 18vmax, 0) scale(0.9); }
-}
-@keyframes drift-c {
-  to { transform: translate3d(10vmax, -16vmax, 0) scale(1.2); }
-}
 
-/* Card in the old board's style: deep violet fill, violet outline, a soft violet wash in the top
-   left, and glow on hover. The highlight also follows the pointer (--mx/--my set in JS). No backdrop
-   blur: the card is nearly opaque, and blur would repaint on every scroll frame. */
+/* Card: deep violet fill and a violet outline. Hover lifts it 2 px and lights four corner brackets,
+   like a terminal selection. Everything that moves is transform or opacity on the compositor; the
+   shadows and borders that would repaint never transition. */
 @layer components {
 .card {
   position: relative;
   background:
-    linear-gradient(160deg, rgb(135 113 246 / 0.08), transparent 42%),
+    linear-gradient(160deg, rgb(135 113 246 / 0.07), transparent 42%),
     var(--color-card);
   border: 1px solid var(--color-line);
   border-radius: var(--radius-card);
   box-shadow: inset 0 0 26px rgb(135 113 246 / 0.05), 0 8px 24px -10px rgb(0 0 0 / 0.7);
   isolation: isolate;
-  transition: border-color 0.35s, box-shadow 0.45s;
 }
-.card:hover {
-  border-color: rgb(135 113 246 / 0.55);
-  box-shadow: inset 0 0 26px rgb(135 113 246 / 0.08), 0 0 22px rgb(135 113 246 / 0.18), 0 14px 32px -12px rgb(0 0 0 / 0.8);
-}
-.card::before {
+.card::after {
   content: "";
   position: absolute;
-  inset: 0;
+  inset: -1px;
   border-radius: inherit;
-  z-index: -1;
+  pointer-events: none;
   opacity: 0;
-  transition: opacity 0.4s;
-  background: radial-gradient(380px circle at var(--mx, 50%) var(--my, 0%), rgb(135 113 246 / 0.14), transparent 60%);
+  transition: opacity 0.2s var(--ease-out);
+  --b: rgb(135 113 246 / 0.9);
+  background:
+    linear-gradient(var(--b), var(--b)) top left / 12px 1px no-repeat,
+    linear-gradient(var(--b), var(--b)) top left / 1px 12px no-repeat,
+    linear-gradient(var(--b), var(--b)) top right / 12px 1px no-repeat,
+    linear-gradient(var(--b), var(--b)) top right / 1px 12px no-repeat,
+    linear-gradient(var(--b), var(--b)) bottom left / 12px 1px no-repeat,
+    linear-gradient(var(--b), var(--b)) bottom left / 1px 12px no-repeat,
+    linear-gradient(var(--b), var(--b)) bottom right / 12px 1px no-repeat,
+    linear-gradient(var(--b), var(--b)) bottom right / 1px 12px no-repeat;
+  box-shadow: 0 0 0 1px rgb(135 113 246 / 0.28), 0 0 24px rgb(135 113 246 / 0.16);
 }
-.card:hover::before {
+/* .lift: the element rises under the pointer and sinks when pressed. */
+.lift {
+  transition: transform 0.25s var(--ease-out);
+}
+@media (hover: hover) {
+  .lift:hover {
+    transform: translateY(-2px);
+  }
+  .card.lift:hover::after,
+  .card:has(> .lift:hover)::after {
+    opacity: 1;
+  }
+}
+.lift:focus-visible {
+  outline: none;
+}
+.card.lift:focus-visible::after {
   opacity: 1;
+}
+.lift:active {
+  transform: translateY(0) scale(0.98);
+  transition-duration: 0.1s;
 }
 .inner {
   background: rgb(14 11 28 / 0.75);
@@ -210,14 +227,104 @@ body {
   50% { opacity: 0; }
 }
 
+/* The page's command types itself: one CSS animation that reveals one monospace cell per step. */
+.typed {
+  display: inline-block;
+  overflow: hidden;
+  white-space: nowrap;
+  vertical-align: bottom;
+  max-width: 0;
+  animation: type calc(var(--n) * 22ms) steps(var(--n), end) 0.12s forwards;
+}
+@keyframes type {
+  to { max-width: calc(var(--n) * 1ch); }
+}
+
+/* Page switch: the new page fades up at once (no waiting for the old one to leave), and its
+   cards follow 25 ms apart. Transform and opacity only. */
+.page-in {
+  animation: page-in 0.28s var(--ease-out) both;
+}
+@keyframes page-in {
+  from { opacity: 0; transform: translateY(8px); }
+}
+.rise > * {
+  animation: page-in 0.4s var(--ease-out) both;
+}
+.rise > *:nth-child(2) { animation-delay: 25ms; }
+.rise > *:nth-child(3) { animation-delay: 50ms; }
+.rise > *:nth-child(4) { animation-delay: 75ms; }
+.rise > *:nth-child(5) { animation-delay: 100ms; }
+.rise > *:nth-child(6) { animation-delay: 125ms; }
+.rise > *:nth-child(7) { animation-delay: 150ms; }
+.rise > *:nth-child(n + 8) { animation-delay: 175ms; }
+
+/* Hover cards and sheets pop with the spring curve. */
+.pop {
+  animation: pop 0.32s var(--ease-spring) both;
+  transform-origin: var(--origin, 50% 100%);
+}
+@keyframes pop {
+  from { opacity: 0; transform: translate(var(--px, 0), 6px) scale(0.96); }
+  to { opacity: 1; transform: translate(var(--px, 0), 0) scale(1); }
+}
+
+/* Horizontal rows on phones scroll natively and snap card by card, like airbnb's carousels. */
+.snap-row {
+  scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.snap-row::-webkit-scrollbar {
+  display: none;
+}
+.snap-row > * {
+  scroll-snap-align: start;
+}
+
+/* tmux-style status line along the bottom on desktop. */
+.statusline {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+kbd.key {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 0 5px;
+  border: 1px solid var(--color-line);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  color: var(--color-muted);
+}
+
 .scroll-thin {
   scrollbar-width: thin;
   scrollbar-color: rgb(255 255 255 / 0.12) transparent;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .aurora i,
-  .cursor {
-    animation: none;
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .lift:hover,
+  .lift:active {
+    transform: none;
+  }
+}
+
+/* App tile: the icon grows a little with the lift. */
+.tile-icon {
+  transition: transform 0.25s var(--ease-out);
+}
+@media (hover: hover) {
+  .tile:hover .tile-icon {
+    transform: scale(1.08);
   }
 }

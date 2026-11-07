@@ -7,7 +7,7 @@ import { Card } from "../components/Card";
 import { Num } from "../components/Num";
 import { Segmented } from "../components/Segmented";
 import { IconSend } from "../components/icons";
-import { spring, stagger } from "../lib/motion";
+import { spring } from "../lib/motion";
 import { useTopic } from "../lib/stream";
 import type { AgentMessage, AgentState, AgentTask, AgentTaskDetail, AgentsTopic } from "../lib/types";
 
@@ -210,7 +210,7 @@ export default function Agents() {
   const data = useTopic<AgentsTopic>("agents");
   const tasks = data?.tasks ?? [];
   return (
-    <motion.div variants={stagger} initial="hidden" animate="show" className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-12">
+    <div className="rise grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-12">
       <Card id="agents-router" label="agents // router" className="lg:col-span-8"
         aside={<span className="text-[11px] text-faint">Enter 发送 · Shift+Enter 换行 · 也可以在 Slack #agents 里说</span>}>
         {data && !data.ok && <div className="text-[13px] text-amber">$ {data.error === "agents not configured" ? "Agents 还没部署或没有配置令牌" : data.error}</div>}
@@ -234,6 +234,6 @@ export default function Agents() {
         </p>
       </Card>
       <Tasks tasks={tasks} />
-    </motion.div>
+    </div>
   );
 }

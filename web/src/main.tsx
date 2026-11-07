@@ -1,6 +1,6 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { AnimatePresence, motion, MotionConfig } from "motion/react";
+import { MotionConfig } from "motion/react";
 import "./styles.css";
 import { Shell } from "./components/Shell";
 import { CommandPalette } from "./components/CommandPalette";
@@ -17,16 +17,10 @@ function App() {
     // reducedMotion="user": transforms are dropped for people who ask the OS for less motion.
     <MotionConfig reducedMotion="user" transition={spring.soft}>
       <Shell>
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.div
-            key={page.id}
-            initial={{ opacity: 0, y: 18, scale: 0.99 }}
-            animate={{ opacity: 1, y: 0, scale: 1, transition: spring.soft }}
-            exit={{ opacity: 0, y: -10, scale: 0.99, transition: { duration: 0.16 } }}
-          >
-            {page.id === "home" ? <Home /> : page.id === "ai" ? <Ai /> : page.id === "agents" ? <Agents /> : <Infra />}
-          </motion.div>
-        </AnimatePresence>
+        {/* The new page fades up at once in CSS (.page-in); there is no exit animation to wait for. */}
+        <div key={page.id} className="page-in">
+          {page.id === "home" ? <Home /> : page.id === "ai" ? <Ai /> : page.id === "agents" ? <Agents /> : <Infra />}
+        </div>
       </Shell>
       <CommandPalette />
     </MotionConfig>

@@ -1,15 +1,19 @@
 // Numbers that roll to their new value with a spring (and roll up from zero when they first appear),
 // and clock digits that slide like a flip counter.
 import { useEffect } from "react";
-import { motion, useSpring, useTransform } from "motion/react";
+import { motion, useReducedMotion, useSpring, useTransform } from "motion/react";
 
 export function Num({ value, format = (v) => Math.round(v).toString(), className = "" }: {
   value: number; format?: (v: number) => string; className?: string;
 }) {
+  const reduced = useReducedMotion();
   const mv = useSpring(0, { stiffness: 90, damping: 18, mass: 0.9 });
   useEffect(() => {
-    mv.set(Number.isFinite(value) ? value : 0);
-  }, [mv, value]);
+    const v = Number.isFinite(value) ? value : 0;
+    // With reduced motion the number is simply shown, not rolled.
+    if (reduced) mv.jump(v);
+    else mv.set(v);
+  }, [mv, value, reduced]);
   const text = useTransform(mv, format);
   return <motion.span className={`num ${className}`}>{text}</motion.span>;
 }

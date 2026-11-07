@@ -14,7 +14,7 @@ repo (`k3s/platform/84-dashboard.yaml`, develop.md section 23).
 | `backend/infra.py` | Infra page topics `pve`, `nas`, `storage`, `health` (TrueNAS heatmaps, free space everywhere, PVCs, Scrutiny, Kuma) |
 | `backend/apps.json` | App catalogue: groups, links, health URLs, icons |
 | `web/src/lib` | Event-stream store, spring presets, router, types |
-| `web/src/components` | Shell (sidebar, tabs, aurora), Card (expandable), Num/Digits, Segmented, ⌘K palette |
+| `web/src/components` | Shell (sidebar, tabs, status line, keys), Card (expandable), Num/Digits, Segmented, ⌘K palette |
 | `web/src/pages` | 首页 (`Home`), 基础设施 (`Infra`), AI · 开发 (`Ai`) |
 | `web/src/widgets` | Portal tiles with hover cards, weather/globe, media row, infra and AI cards |
 
@@ -27,10 +27,39 @@ charts tween to new values instead of re-rendering from scratch.
 
 ## Motion rules
 
-- One set of springs (`web/src/lib/motion.ts`); nothing uses linear tweens except chart drawing.
-- Only `transform` and `opacity` animate. No `backdrop-filter` on scrolling cards (the background is
-  already soft); blur only on fixed chrome (sidebar, tab bar, overlays).
-- `MotionConfig reducedMotion="user"` honours the OS setting.
+The bar is airbnb.com's feel, measured with a frame-timing probe (2026-11-07): short transitions
+on transform only, a decelerating curve, native scroll.
+
+- **Hover, press, entry and pop-ups are CSS**, so they run on the compositor and not in JS:
+  - `.lift` (hover rises 2 px, press scales to 0.98), `.rise` (cards fade up 25 ms apart),
+    `.page-in`, `.pop` and `.typed`.
+  - The curves are `--ease-out` (`cubic-bezier(0.2, 0, 0, 1)`) and `--ease-spring` (a spring
+    written as CSS `linear()`).
+- **Motion (`web/src/lib/motion.ts`) only where CSS can't do it:** detail sheets with
+  drag-to-close, the nav pill, number roll-ups and charts.
+  - **No `layoutId` on cards:** live data re-renders them every few seconds, and Motion would
+    measure their layout each time.
+- **Only `transform` and `opacity` animate.** Never `width` or `padding`; collapsing the sidebar
+  is instant.
+- **No `backdrop-filter` anywhere.** Blur is recomputed on every frame that anything behind it
+  moves. Bars and overlays are opaque instead.
+- **No endless animations** except the prompt cursor; the aurora is static.
+- **App tiles open their pop-up card only after the pointer rests 120 ms**, or on keyboard focus,
+  so sweeping across the grid mounts nothing.
+- **Heavy work waits until after page entry:** the globe's WebGL setup (~150 ms) waits for the
+  entry animation and an idle moment.
+- **Reduced motion:** `prefers-reduced-motion` stops all CSS animation and transitions. Motion
+  also honours the setting through `MotionConfig reducedMotion="user"`, and numbers jump instead
+  of rolling.
+- **Testing:** browser and frame-timing tests run headless on the Mac mini (`ssh macmini`), not on
+  the laptop. Compare old and new builds on the same machine.
+
+## Keyboard
+
+`1`–`4` open a page, `[` and `]` step through pages, `/` or `⌘K` opens search. Tab reaches every
+app tile (its pop-up card opens on focus) and every expandable card (Enter or Space opens it, Esc
+closes it). The status line along the bottom (desktop) shows the windows, the stream state, the
+time since the last event, the clock and the user.
 
 ## Develop
 

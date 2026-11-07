@@ -1,10 +1,16 @@
-// App frame: drifting aurora behind everything, a collapsible left sidebar on desktop (pages, search,
-// connection state, user) and a bottom tab bar on phones. The active-page pill slides between items.
+// App frame: a static aurora and circuit texture behind everything, a collapsible left sidebar on
+// desktop (pages, search, connection state, user), a tmux-style status line along the bottom, and a
+// bottom tab bar on phones. The active-page pill slides between items.
+//
+// Keyboard: 1–4 open a page, [ and ] step through pages, / opens search (⌘K works too).
+//
+// Smoothness: the bars are opaque (a backdrop blur is recomputed every frame something moves behind
+// it), and collapsing the sidebar changes width at once instead of animating layout every frame.
 import { useEffect, useState, type ReactNode } from "react";
 import { motion } from "motion/react";
 import { spring } from "../lib/motion";
 import { navigate, PAGES, usePage, type Page } from "../lib/router";
-import { useStreamStatus } from "../lib/stream";
+import { lastEventAt, useStreamStatus } from "../lib/stream";
 import { showPalette } from "./CommandPalette";
 import { IconBot, IconHome, IconSearch, IconServer, IconSidebar, IconSpark } from "./icons";
 
@@ -38,12 +44,41 @@ function useCollapsed(): [boolean, () => void] {
   return [c, toggle];
 }
 
+// Page shortcuts. Ignored while typing, with a modifier held, or when a dialog is open.
+function useKeys(page: Page) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      if (document.querySelector("[role=dialog]")) return;
+      const i = PAGES.findIndex((p) => p.id === page.id);
+      let to: Page | undefined;
+      if (/^[1-9]$/.test(e.key)) to = PAGES[+e.key - 1];
+      else if (e.key === "]") to = PAGES[(i + 1) % PAGES.length];
+      else if (e.key === "[") to = PAGES[(i - 1 + PAGES.length) % PAGES.length];
+      else if (e.key === "/") {
+        e.preventDefault();
+        showPalette();
+        return;
+      }
+      if (to) {
+        e.preventDefault();
+        navigate(to.path);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [page]);
+}
+
 export function Shell({ children }: { children: ReactNode }) {
   const page = usePage();
   const status = useStreamStatus();
   const user = useWhoami();
   const [collapsed, toggle] = useCollapsed();
   const width = collapsed ? 76 : 232;
+  useKeys(page);
 
   return (
     <div className="relative min-h-screen">
@@ -51,39 +86,41 @@ export function Shell({ children }: { children: ReactNode }) {
       <div className="texture" aria-hidden />
 
       {/* Desktop sidebar */}
-      <motion.aside
-        animate={{ width }}
-        transition={spring.layout}
-        className="fixed top-0 bottom-0 left-0 z-30 hidden flex-col gap-2 border-r border-line bg-[#0d0a1c]/70 px-3 py-5 backdrop-blur-xl md:flex"
+      <aside
+        style={{ width }}
+        className="fixed top-0 bottom-0 left-0 z-30 hidden flex-col gap-2 border-r border-line bg-[#0c0919] px-3 py-5 md:flex"
       >
         <button onClick={() => navigate("/")} className="flex h-10 items-center gap-2.5 overflow-hidden px-2.5 text-left">
           <img src="/favicon.svg" alt="" className="h-8 w-8 shrink-0" />
           {!collapsed && (
-            <motion.span initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="num text-[15px] whitespace-nowrap text-ink">
+            <span className="num text-[15px] whitespace-nowrap text-ink">
               homelab:{page.short === "~" ? "~" : `~/${page.short}`}$<span className="cursor" />
-            </motion.span>
+            </span>
           )}
         </button>
 
         <button onClick={showPalette}
-          className="mt-3 mb-2 flex h-10 items-center gap-3 overflow-hidden rounded-xl border border-line bg-white/[0.03] px-3 text-[13px] text-faint transition hover:text-ink">
+          className="mt-3 mb-2 flex h-10 items-center gap-3 overflow-hidden rounded-md border border-line bg-white/[0.03] px-3 text-[13px] text-faint transition-colors hover:text-ink">
           <IconSearch size={17} className="shrink-0" />
-          {!collapsed && (<><span className="whitespace-nowrap">搜索</span><kbd className="num ml-auto text-[11px]">⌘K</kbd></>)}
+          {!collapsed && (<><span className="whitespace-nowrap">搜索</span><kbd className="key ml-auto">/</kbd></>)}
         </button>
 
         <nav className="flex flex-col gap-1">
-          {PAGES.map((p) => {
+          {PAGES.map((p, i) => {
             const Icon = ICONS[p.id];
             const active = p.id === page.id;
             return (
-              <button key={p.id} onClick={() => navigate(p.path)} title={p.label}
-                className={`relative flex h-11 items-center gap-3 overflow-hidden rounded-xl px-3 text-[14px] transition-colors ${active ? "text-ink" : "text-muted hover:text-ink"}`}>
+              <button key={p.id} onClick={() => navigate(p.path)} title={`${p.label}（${i + 1}）`} aria-current={active ? "page" : undefined}
+                className={`relative flex h-11 items-center gap-3 overflow-hidden rounded-md px-3 text-[14px] transition-colors ${active ? "text-ink" : "text-muted hover:text-ink"}`}>
                 {active && (
                   <motion.span layoutId="nav-pill" transition={spring.snappy}
-                    className="absolute inset-0 rounded-xl border border-violet/30 bg-gradient-to-r from-violet/25 to-blue/10 shadow-[0_6px_20px_-8px_rgb(135_113_246/0.6)]" />
+                    className="absolute inset-0 rounded-md border border-violet/30 bg-gradient-to-r from-violet/25 to-blue/10">
+                    <span className="absolute top-2 bottom-2 left-0 w-[2px] rounded-full bg-violet shadow-[0_0_8px_var(--color-violet)]" />
+                  </motion.span>
                 )}
                 <Icon size={19} className="relative shrink-0" />
                 {!collapsed && <span className="relative whitespace-nowrap">{p.label}</span>}
+                {!collapsed && <kbd className="key relative ml-auto">{i + 1}</kbd>}
               </button>
             );
           })}
@@ -91,10 +128,7 @@ export function Shell({ children }: { children: ReactNode }) {
 
         <div className="mt-auto flex flex-col gap-2">
           <div className="flex items-center gap-2.5 overflow-hidden px-3 text-[12px] text-faint" title="实时数据连接">
-            <span className={`relative flex h-2 w-2 shrink-0`}>
-              {status === "live" && <span className="absolute inset-0 animate-ping rounded-full bg-green/60" />}
-              <span className={`relative h-2 w-2 rounded-full ${status === "live" ? "bg-green" : status === "connecting" ? "bg-amber" : "bg-red"}`} />
-            </span>
+            <span className={`h-2 w-2 shrink-0 rounded-full ${status === "live" ? "bg-green shadow-[0_0_6px_var(--color-green)]" : status === "connecting" ? "bg-amber" : "bg-red"}`} />
             {!collapsed && <span className="whitespace-nowrap">{status === "live" ? "实时" : status === "connecting" ? "连接中" : "离线"}</span>}
           </div>
           {user && (
@@ -106,20 +140,22 @@ export function Shell({ children }: { children: ReactNode }) {
             </div>
           )}
           <button onClick={toggle} title={collapsed ? "展开侧栏" : "收起侧栏"}
-            className="flex h-9 items-center gap-3 rounded-xl px-3 text-faint transition hover:bg-white/5 hover:text-ink">
+            className="flex h-9 items-center gap-3 rounded-md px-3 text-faint transition-colors hover:bg-white/5 hover:text-ink">
             <IconSidebar size={18} className="shrink-0" />
             {!collapsed && <span className="text-[12px] whitespace-nowrap">收起</span>}
           </button>
         </div>
-      </motion.aside>
+      </aside>
+
+      <StatusLine page={page} status={status} user={user} left={width} />
 
       {/* Mobile bottom tabs */}
-      <nav className="fixed right-3 bottom-[max(12px,env(safe-area-inset-bottom))] left-3 z-30 flex gap-1 rounded-2xl border border-line bg-[#0d0a1c]/80 p-1.5 backdrop-blur-xl md:hidden">
+      <nav className="fixed right-3 bottom-[max(12px,env(safe-area-inset-bottom))] left-3 z-30 flex gap-1 rounded-2xl border border-line bg-[#0c0919] p-1.5 shadow-[0_-8px_24px_-8px_rgb(0_0_0/0.7)] md:hidden">
         {PAGES.map((p) => {
           const Icon = ICONS[p.id];
           const active = p.id === page.id;
           return (
-            <button key={p.id} onClick={() => navigate(p.path)}
+            <button key={p.id} onClick={() => navigate(p.path)} aria-current={active ? "page" : undefined}
               className={`relative flex flex-1 flex-col items-center gap-0.5 rounded-xl py-2 text-[11px] ${active ? "text-ink" : "text-faint"}`}>
               {active && <motion.span layoutId="tab-pill" transition={spring.snappy} className="absolute inset-0 rounded-xl bg-violet/20" />}
               <Icon size={19} className="relative" />
@@ -132,16 +168,12 @@ export function Shell({ children }: { children: ReactNode }) {
         </button>
       </nav>
 
-      <motion.main
-        animate={{ paddingLeft: width }}
-        transition={spring.layout}
-        className="relative z-10 max-md:!pl-0"
-      >
-        <div className="mx-auto max-w-[1680px] px-4 pt-5 pb-28 sm:px-6 md:px-8 md:pt-6 md:pb-12">
+      <main style={{ paddingLeft: width }} className="relative z-10 max-md:!pl-0">
+        <div className="mx-auto max-w-[1680px] px-4 pt-5 pb-28 sm:px-6 md:px-8 md:pt-6 md:pb-16">
           <Prompt page={page} status={status} />
           {children}
         </div>
-      </motion.main>
+      </main>
     </div>
   );
 }
@@ -160,18 +192,52 @@ function Prompt({ page, status }: { page: Page; status: string }) {
     <div className="mb-5 flex items-center gap-3 overflow-hidden">
       <h1 key={page.id} className="glow num flex min-w-0 items-baseline gap-2 text-[20px] font-semibold whitespace-nowrap text-violet sm:text-[24px]">
         <span>homelab:{page.short === "~" ? "~" : `~/${page.short}`}$</span>
-        <span className="truncate text-[14px] font-normal text-muted sm:text-[15px]">
-          {cmd.split("").map((ch, i) => (
-            <motion.span key={i} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.15 + i * 0.022, duration: 0.01 }}>
-              {ch}
-            </motion.span>
-          ))}
+        <span className="min-w-0 truncate text-[14px] font-normal text-muted sm:text-[15px]">
+          <span className="typed" style={{ ["--n" as string]: cmd.length }}>{cmd}</span>
         </span>
         <span className="cursor" />
       </h1>
-      <span className={`num ml-auto hidden shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] sm:inline ${status === "live" ? "border-green/30 text-green" : "border-amber/30 text-amber"}`}>
+      <span className={`num ml-auto shrink-0 rounded-md border px-2 py-0.5 text-[11px] md:hidden ${status === "live" ? "border-green/30 text-green" : status === "connecting" ? "border-amber/30 text-amber" : "border-red/40 text-red"}`}>
         {status === "live" ? "● live" : "○ " + status}
       </span>
     </div>
+  );
+}
+
+// tmux-style status line: session name, the pages as numbered windows (the current one starred),
+// then the stream state, seconds since the last event, the clock and the user. Only this small
+// component re-renders every second.
+function StatusLine({ page, status, user, left }: { page: Page; status: string; user: string; left: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const last = lastEventAt();
+  const age = last ? Math.max(0, Math.round((now - last) / 1000)) : null;
+  const clock = new Date(now).toLocaleTimeString("en-GB", { hour12: false });
+  const tone = status === "live" ? "text-green" : status === "connecting" ? "text-amber" : "text-red";
+  return (
+    <footer style={{ left }} className="statusline fixed right-0 bottom-0 z-30 hidden h-7 items-stretch border-t border-line bg-[#0c0919] text-faint md:flex">
+      <span className="flex items-center bg-violet px-3 font-semibold text-[#0b0817]">homelab</span>
+      <nav className="flex items-stretch">
+        {PAGES.map((p, i) => {
+          const active = p.id === page.id;
+          return (
+            <button key={p.id} onClick={() => navigate(p.path)} aria-current={active ? "page" : undefined}
+              className={`flex items-center px-2.5 transition-colors ${active ? "bg-violet/20 text-ink" : "hover:text-ink"}`}>
+              {i + 1}:{p.short}{active ? "*" : ""}
+            </button>
+          );
+        })}
+      </nav>
+      <span className="ml-auto flex items-center gap-4 px-3">
+        <span className="hidden lg:inline"><kbd className="key">1-4</kbd> 切页 <kbd className="key">/</kbd> 搜索</span>
+        <span className={tone}>● {status}</span>
+        <span>{age === null ? "sse —" : `sse ${age < 60 ? `${age}s` : `${Math.floor(age / 60)}m`} ago`}</span>
+        <span className="text-muted">{clock}</span>
+        {user && <span className="text-blue">{user}@sso</span>}
+      </span>
+    </footer>
   );
 }

@@ -1,13 +1,16 @@
 // The portal, laid out like the old board: one large frame "// 内网服务（外部访问需 VPN）" holding a
 // uniform grid of square app tiles (name, big icon, status dot), and on the right the small frames
 // "// 公网服务" and "// 个人". Key information from inside an app (topic "appinfo") appears in a card
-// that springs open when the pointer rests on its tile, so the grid itself stays calm and even.
-// Every tile opens its app; internal pages (href "/…") open in place.
-import { useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
-import { AnimatePresence, motion } from "motion/react";
-import { spotlight } from "../components/Card";
+// that springs open when the pointer rests on its tile (or the tile has keyboard focus), so the grid
+// itself stays calm and even. Every tile opens its app; internal pages (href "/…") open in place.
+//
+// Smoothness: hover, press and the card's pop are CSS transitions on transform/opacity, so they run
+// on the compositor. The card waits for the pointer to rest 120 ms, so sweeping across the grid
+// does not mount and unmount a dozen cards (that sweep used to stall a frame for ~250 ms).
+import { useEffect, useRef, useState, type FocusEvent, type MouseEvent, type ReactNode } from "react";
+import { motion } from "motion/react";
 import { Num } from "../components/Num";
-import { spring, rise } from "../lib/motion";
+import { spring } from "../lib/motion";
 import { navigate } from "../lib/router";
 import { useTopic } from "../lib/stream";
 import type { App, AppInfo, AppInfoTopic, AppsTopic } from "../lib/types";
@@ -49,13 +52,11 @@ function Spark({ data, color }: { data: number[]; color: string }) {
 function Peek({ app, info, color, align }: { app: App; info?: AppInfo; color: string; align: "left" | "center" | "right" }) {
   const s = app.status;
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 10, scale: 0.94 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: 6, scale: 0.97, transition: { duration: 0.12 } }}
-      transition={spring.snappy}
-      className={`card pointer-events-none absolute bottom-[calc(100%+10px)] z-30 w-[340px] p-5 text-left ${align === "left" ? "left-0" : align === "right" ? "right-0" : "left-1/2"}`}
-      style={{ borderRadius: 14, background: "#140f2a", x: align === "center" ? "-50%" : 0, originY: 1 }}
+    <div
+      role="tooltip"
+      className={`card pop pointer-events-none absolute bottom-[calc(100%+10px)] z-30 w-[340px] p-5 text-left ${align === "left" ? "left-0" : align === "right" ? "right-0" : "left-1/2"}`}
+      style={{ background: "#140f2a", ["--px" as string]: align === "center" ? "-50%" : "0px",
+        ["--origin" as string]: align === "left" ? "15% 100%" : align === "right" ? "85% 100%" : "50% 100%" }}
     >
       <div className="flex items-center gap-2">
         <span className="text-[15px] text-blue">{app.name}</span>
@@ -98,7 +99,7 @@ function Peek({ app, info, color, align }: { app: App; info?: AppInfo; color: st
           ))}
         </div>
       )}
-    </motion.div>
+    </div>
   );
 }
 
@@ -106,32 +107,40 @@ function Peek({ app, info, color, align }: { app: App; info?: AppInfo; color: st
 // icon, name, status dot), the main number in the middle (or the big icon for apps without an
 // integration) and two smaller numbers at the bottom. Hovering opens the full card (Peek).
 function Tile({ app, color, info }: { app: App; color: string; info?: AppInfo }) {
-  const [hover, setHover] = useState(false);
+  const [peek, setPeek] = useState(false);
   const [align, setAlign] = useState<"left" | "center" | "right">("center");
+  const timer = useRef(0);
+  useEffect(() => () => clearTimeout(timer.current), []);
   const s = app.status;
   const m = info?.metrics ?? [];
-  // Keep the 300 px card on screen: tiles near an edge of their frame open it aligned to that edge.
-  const enter = (e: PointerEvent<HTMLDivElement>) => {
-    const r = e.currentTarget.getBoundingClientRect(), mid = (r.left + r.right) / 2;
-    const f = (e.currentTarget.closest("section") ?? document.body).getBoundingClientRect();
+  // Keep the 340 px card on screen: tiles near an edge of their frame open it aligned to that edge.
+  const show = (el: HTMLElement, delay: number) => {
+    const r = el.getBoundingClientRect(), mid = (r.left + r.right) / 2;
+    const f = (el.closest("section") ?? document.body).getBoundingClientRect();
     setAlign(mid - f.left < 180 ? "left" : f.right - mid < 180 ? "right" : "center");
-    setHover(true);
+    clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setPeek(true), delay);
+  };
+  const hide = () => {
+    clearTimeout(timer.current);
+    setPeek(false);
   };
   const value = (x: (typeof m)[number]) =>
     typeof x.value === "number" ? <Num value={x.value} format={(v) => compact(v, Number.isInteger(x.value))} /> : <span className="num">{x.value}</span>;
   return (
-    <div className={`relative ${hover ? "z-30" : ""}`} onPointerEnter={enter} onPointerLeave={() => setHover(false)}>
-      <motion.a
+    <div className={`relative ${peek ? "z-30" : ""}`}
+      onPointerEnter={(e) => e.pointerType === "mouse" && show(e.currentTarget, 120)} onPointerLeave={hide}>
+      <a
         href={app.href} target={app.href.startsWith("/") ? undefined : "_blank"} rel="noopener"
-        onClick={(e) => open(e, app.href)} onPointerMove={spotlight}
-        whileHover="hover" whileTap={{ scale: 0.95 }}
-        variants={{ hover: { y: -4 } }} transition={spring.snappy}
-        className="card flex aspect-square min-w-0 flex-col gap-1 overflow-hidden p-2.5"
-        style={{ borderRadius: 14 }}
+        onClick={(e) => open(e, app.href)}
+        onFocus={(e: FocusEvent<HTMLAnchorElement>) => e.currentTarget.matches(":focus-visible") && show(e.currentTarget, 0)}
+        onBlur={hide}
+        onKeyDown={(e) => e.key === "Escape" && hide()}
+        aria-describedby={peek ? `peek-${app.id}` : undefined}
+        className="card lift tile flex aspect-square min-w-0 flex-col gap-1 overflow-hidden p-2.5"
       >
         <div className="flex min-w-0 items-center gap-1.5">
-          <motion.img src={app.icon} alt="" loading="lazy" className="h-[18px] w-[18px] shrink-0 object-contain"
-            variants={{ hover: { scale: 1.2, rotate: -8 } }} transition={spring.bouncy} />
+          <img src={app.icon} alt="" loading="lazy" className="tile-icon h-[18px] w-[18px] shrink-0 object-contain" />
           <span className="min-w-0 flex-1 truncate text-[12px] text-blue">{app.name}</span>
           {s && <span className={`h-2 w-2 shrink-0 rounded-full ${s.up ? "bg-green shadow-[0_0_6px_var(--color-green)]" : "bg-red shadow-[0_0_6px_var(--color-red)]"}`} />}
         </div>
@@ -149,15 +158,14 @@ function Tile({ app, color, info }: { app: App; color: string; info?: AppInfo })
         ) : (
           <>
             <div className="flex flex-1 items-center justify-center">
-              <motion.img src={app.icon} alt="" loading="lazy" className="h-[44%] w-[44%] object-contain"
-                style={{ filter: `drop-shadow(0 6px 14px ${color})` }}
-                variants={{ hover: { scale: 1.12, rotate: -5 } }} transition={spring.bouncy} />
+              <img src={app.icon} alt="" loading="lazy" className="tile-icon h-[44%] w-[44%] object-contain"
+                style={{ filter: `drop-shadow(0 6px 14px ${color})` }} />
             </div>
             <div className="truncate text-center text-[10px] text-faint">{app.title}</div>
           </>
         )}
-      </motion.a>
-      <AnimatePresence>{hover && <Peek app={app} info={info} color={color} align={align} />}</AnimatePresence>
+      </a>
+      {peek && <div id={`peek-${app.id}`}><Peek app={app} info={info} color={color} align={align} /></div>}
     </div>
   );
 }
@@ -165,11 +173,11 @@ function Tile({ app, color, info }: { app: App; color: string; info?: AppInfo })
 // A framed group with its `// label` chip on the border, like the old board's sections.
 function Frame({ label, aside, children, className = "" }: { label: string; aside?: string; children: ReactNode; className?: string }) {
   return (
-    <motion.section variants={rise} className={`card relative mt-2 min-w-0 p-4 pt-6 ${className}`} style={{ borderRadius: 16 }}>
+    <section className={`card relative mt-2 min-w-0 p-4 pt-6 ${className}`}>
       <span className="chip">{label}</span>
       {aside && <span className="num absolute top-2 right-4 text-[11px] text-faint">{aside}</span>}
       {children}
-    </motion.section>
+    </section>
   );
 }
 

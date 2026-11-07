@@ -9,5 +9,6 @@ export default defineConfig({
   // `pnpm preview` serves the production build and proxies /api the same way (e.g. to a
   // port-forwarded backend in the cluster, for a preview with real data).
   preview: { port: 5174, proxy: { "/api": { target: "http://localhost:18931", changeOrigin: true } } },
-  build: { target: "es2022", sourcemap: false, chunkSizeWarningLimit: 900 },
+  // assetsInlineLimit 0: no data: URLs, which the CSP (font-src 'self') would block.
+  build: { target: "es2022", sourcemap: false, chunkSizeWarningLimit: 900, assetsInlineLimit: 0 },
 });

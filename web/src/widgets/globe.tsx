@@ -32,7 +32,12 @@ export function GlobeCard({ me, className = "" }: { me: MeTopic; className?: str
     let disposed = false;
     const timers: number[] = [];
     let cleanup = () => {};
-    import("globe.gl")
+    // Building the WebGL scene blocks the main thread for ~150 ms. Start it after the page's entry
+    // animation (0.3 s) once the browser is idle, so that animation never stutters.
+    const idle = (fn: () => void) =>
+      "requestIdleCallback" in window ? window.requestIdleCallback(fn, { timeout: 1200 }) : globalThis.setTimeout(fn, 0);
+    const wait = new Promise<void>((done) => timers.push(window.setTimeout(() => idle(done), 320)));
+    wait.then(() => (disposed ? Promise.reject(new Error("disposed")) : import("globe.gl")))
       .then(({ default: Globe }) => {
         if (disposed || !box.current) return;
         const el = box.current;
@@ -93,7 +98,7 @@ export function GlobeCard({ me, className = "" }: { me: MeTopic; className?: str
   return (
     <Card id="globe" label="geo // rkv · nbo · akl · lim" className={className}
       aside={<span className="text-[11px] text-faint">拖动旋转</span>}>
-      <div className="relative -mx-5 -mb-5 min-h-[290px] flex-1 overflow-hidden rounded-b-[16px]">
+      <div className="relative -mx-5 -mb-5 min-h-[290px] flex-1 overflow-hidden rounded-b-[10px]">
         <motion.div ref={box} className="absolute inset-0 cursor-grab active:cursor-grabbing"
           initial={{ opacity: 0, scale: 0.92 }} animate={{ opacity: state === "ready" ? 1 : 0, scale: state === "ready" ? 1 : 0.92 }}
           transition={{ type: "spring", stiffness: 120, damping: 20 }} />

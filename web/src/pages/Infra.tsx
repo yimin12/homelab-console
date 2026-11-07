@@ -2,8 +2,6 @@
 // everywhere, TrueNAS (heatmaps, treemap, I/O), VMs and containers, PBS, Kubernetes nodes, pods and
 // volumes, then disks, DNS, uptime probes and the version radar. Topics: pve, nas, storage, health
 // (backend/infra.py), cluster and radar (backend/sources.py).
-import { motion } from "motion/react";
-import { stagger } from "../lib/motion";
 import { useTopic } from "../lib/stream";
 import type { ClusterTopic, HealthTopic, NasTopic, PveTopic, RadarTopic, StorageTopic } from "../lib/types";
 import { GuestsCard, PbsCard, ProxmoxCard, SpaceCard } from "../widgets/infra/proxmox";
@@ -24,7 +22,7 @@ export default function Infra() {
     // Same arrangement as the old board's infra page: Proxmox | TrueNAS on top, then DNS, space and
     // uptime, then cluster load and the version radar; the detail cards follow. Each card sits in a
     // wrapper that sets its width and lets it fill the row's height.
-    <motion.div variants={stagger} initial="hidden" animate="show" className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-12">
+    <div className="rise grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-12">
       <div className={`${col} lg:col-span-5`}><ProxmoxCard data={pve} /><PbsCard data={pve} /></div>
       <div className={`${col} lg:col-span-7`}><NasCard data={nas} /></div>
       <div className={`${col} lg:col-span-4`}><DnsCard data={health} /></div>
@@ -36,6 +34,6 @@ export default function Infra() {
       <div className={`${col} lg:col-span-5`}><PodsCard data={cluster} /></div>
       <div className={`${col} lg:col-span-12`}><DisksCard data={health} /></div>
       <div className={`${col} lg:col-span-12`}><PvcCard data={storage} /></div>
-    </motion.div>
+    </div>
   );
 }
