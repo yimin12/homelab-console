@@ -154,6 +154,9 @@ class Policy(unittest.TestCase):
                 self.assertEqual(f.read(), "secret")
             with self.assertRaises(F.Blocked):
                 F.move_to_trash(F.STORAGES["nas"], "x/sshKeys", F.trash_batch())
+            os.makedirs(os.path.join(a, "sshKeys.py"))  # a protected folder named like a code file
+            with self.assertRaises(F.Blocked):
+                F.clash(F.STORAGES["nas"], "x/sshkeys.py")
         finally:
             F.STORAGES["nas"].pop("readonly", None)
 

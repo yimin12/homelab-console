@@ -286,8 +286,8 @@ def check_no_links(s, rel, want_dir):
             # name and judge the real path. Only for such components, so big folders are not listed for
             # every request.
             if CAMEL_HINT.search(fold(part)):
-                real = next((n for n in os.listdir(cur) if n == part), None) or \
-                    next((n for n in os.listdir(cur) if fold(n) == fold(part)), None)
+                entries = os.listdir(cur)
+                real = part if part in entries else next((n for n in entries if fold(n) == fold(part)), None)
                 if real is None:
                     raise FileNotFoundError
                 real_rel = "/".join(real_parts + [real])
@@ -603,7 +603,7 @@ def clash_entry(s, rel, allow=None):
         if fold(n) == fold(name) and n != allow:  # the same "same name" as the disk's (case, NFKC)
             if d is None:
                 raise Refused("目标是符号链接")
-            if n != name and blocked((parent + "/" + n).lstrip("/")):
+            if n != name and blocked((parent + "/" + n).lstrip("/"), is_dir=bool(d)):
                 # A protected entry that differs only in case (sshKeys vs sshkeys on a case-insensitive
                 # disk): never overwrite or trash it, and never say what it is called.
                 raise Blocked("blocked path")
