@@ -2,7 +2,7 @@
 
 Self-built dashboard for the homelab, replacing Homarr. React 19 + Motion + Tailwind on the front, a
 Python standard-library API on the back, one image. Deployment, DNS and SSO live in the homelab
-repo (`k3s/platform/80-dashboard.yaml`, develop.md section 21).
+repo (`k3s/platform/80-dashboard.yaml`, develop.md section 23).
 
 ## Layout
 
