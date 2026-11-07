@@ -515,6 +515,7 @@ class Transfers(unittest.TestCase):
     def test_dir_overwrite_keeps_path_in_trash(self):
         write(os.path.join(self.a, "proj", "sub", "f.txt"), "new")
         write(os.path.join(self.b, "proj", "sub", "f.txt"), "old")
+        os.utime(os.path.join(self.b, "proj", "sub", "f.txt"), (1e9, 1e9))  # Linux mtimes are tick-coarse: make them differ
         [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "proj"}], "dst": {"s": "b", "p": ""},
                                                 "overwrite": True}))
         self.assertEqual(job["state"], "done", job.get("error"))
@@ -595,6 +596,7 @@ class Transfers(unittest.TestCase):
     def test_overwrite_goes_to_trash(self):
         write(os.path.join(self.a, "f.txt"), "new")
         write(os.path.join(self.b, "f.txt"), "old")
+        os.utime(os.path.join(self.b, "f.txt"), (1e9, 1e9))  # same size; Linux could give both the same mtime
         with self.assertRaises(F.Conflict):
             F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "f.txt"}], "dst": {"s": "b", "p": ""}})
         [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "f.txt"}], "dst": {"s": "b", "p": ""},
