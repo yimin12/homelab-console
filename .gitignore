@@ -3,3 +3,7 @@ web/dist/
 __pycache__/
 *.pyc
 .DS_Store
+
+# Local tool output
+logs/
+*.tsbuildinfo
