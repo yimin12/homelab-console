@@ -102,7 +102,7 @@ image `git.dev.example.com/yimin12/homelab-dashboard:sha-<commit>` → Trivy sca
 block) → deploy, which sets `newName`/`newTag` in `deploy/kustomization.yaml` and commits. Forgejo's
 push webhook makes Argo CD (app `dashboard`, homelab repo `82-argocd-apps-values.yaml`) sync `deploy/`
 right away. Only commits that pass every job reach the cluster. Roll back by reverting the
-`Deploy sha-…` commit.
+`Deploy sha-…` commit (it only touches `deploy/`, so no pipeline runs; Argo CD syncs in seconds).
 
 ## Add an app
 
