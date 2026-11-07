@@ -26,7 +26,7 @@ const LIGHT_STEP = 900, ARC_STEP = 700;
 export function GlobeCard({ me, className = "" }: { me: MeTopic; className?: string }) {
   const now = useNow(1000);
   const box = useRef<HTMLDivElement>(null);
-  const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
+  const [state, setState] = useState<"loading" | "ready" | "failed" | "stale">("loading");
 
   useEffect(() => {
     let disposed = false;
@@ -87,7 +87,9 @@ export function GlobeCard({ me, className = "" }: { me: MeTopic; className?: str
           el.replaceChildren();
         };
       })
-      .catch(() => !disposed && setState("failed"));
+      // A tab opened before a deploy asks for a chunk that no longer exists; that is not a WebGL
+      // problem, so say so and offer a reload (main.tsx also reloads once on vite:preloadError).
+      .catch((err: unknown) => !disposed && setState(isStaleChunk(err) ? "stale" : "failed"));
     return () => {
       disposed = true;
       timers.forEach(clearTimeout);
@@ -104,7 +106,11 @@ export function GlobeCard({ me, className = "" }: { me: MeTopic; className?: str
           transition={{ type: "spring", stiffness: 120, damping: 20 }} />
         {state !== "ready" && (
           <div className="num absolute inset-0 flex items-center justify-center text-[12px] text-faint">
-            {state === "loading" ? "$ start globe…" : "$ globe unavailable (WebGL)"}
+            {state === "loading" ? "$ start globe…" : state === "stale" ? (
+              <button type="button" className="btn pointer-events-auto" onClick={() => location.reload()}>
+                $ 看板已更新，点这里刷新
+              </button>
+            ) : "$ globe unavailable (WebGL)"}
           </div>
         )}
         <div className="pointer-events-none absolute right-3 bottom-3 left-3 grid grid-cols-2 gap-1.5">
@@ -130,4 +136,10 @@ export function GlobeCard({ me, className = "" }: { me: MeTopic; className?: str
       </div>
     </Card>
   );
+}
+
+/** True when a dynamic import failed because the chunk is gone (the tab predates a deploy). */
+export function isStaleChunk(err: unknown): boolean {
+  const m = err instanceof Error ? err.message : String(err);
+  return /dynamically imported module|Importing a module script failed|error loading dynamically imported module|Unable to preload CSS/i.test(m);
 }

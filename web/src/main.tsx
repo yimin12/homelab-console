@@ -53,6 +53,20 @@ function onUncaughtError(err: unknown) {
   location.reload();
 }
 
+// A tab that was open across a deploy asks for chunk files that no longer exist (hashed names).
+// Vite reports that as vite:preloadError: reload once (per minute) to pick up the new build.
+window.addEventListener("vite:preloadError", (e) => {
+  try {
+    const last = Number(sessionStorage.getItem("chunk-reload") || 0);
+    if (Date.now() - last < 60000) return; // already tried; let the widget show its message
+    sessionStorage.setItem("chunk-reload", String(Date.now()));
+  } catch {
+    return;
+  }
+  e.preventDefault();
+  location.reload();
+});
+
 // After 10 s without a crash, allow the next crash its own recovery.
 setTimeout(() => {
   try {
