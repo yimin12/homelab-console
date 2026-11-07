@@ -263,8 +263,9 @@ class Index:
 
 # ---------------------------------------------------------------- walkers
 
-def walk_local(root):
-    """os.walk below root without following or listing symlinks; prunes SKIP_DIRS."""
+def walk_local(root, prune=None):
+    """os.walk below root without following or listing symlinks; prunes SKIP_DIRS and, when given,
+    folders for which prune(rel) is true (credential paths: never descended into)."""
     def gen():
         for d, dirnames, filenames in os.walk(root, followlinks=False):
             rel_d = os.path.relpath(d, root).replace(os.sep, "/")
@@ -272,7 +273,7 @@ def walk_local(root):
             keep = []
             for n in dirnames:
                 p = os.path.join(d, n)
-                if os.path.islink(p) or skip(n):
+                if os.path.islink(p) or skip(n) or (prune and prune(f"{rel_d}/{n}" if rel_d else n)):
                     continue
                 keep.append(n)
                 try:
@@ -293,7 +294,7 @@ def walk_local(root):
     return gen
 
 
-def walk_rclone(rc, fs, parse_time):
+def walk_rclone(rc, fs, parse_time, prune=None):
     """One rclone operations/list per folder, breadth first (a recursive list would come back as one JSON
     document of the whole tree, in rclone's memory and ours). rclone's listings leave symlinks out
     (skip_links); SKIP_DIRS are not entered. rc is filehub's rc() function."""
@@ -316,6 +317,6 @@ def walk_rclone(rc, fs, parse_time):
                 rel = f"{d}/{e['Name']}" if d else e["Name"]
                 is_dir = bool(e.get("IsDir"))
                 yield rel, is_dir, max(0, e.get("Size") or 0), parse_time(e.get("ModTime") or "")
-                if is_dir and not skip(e["Name"]):
-                    queue.append(rel)
+                if is_dir and not skip(e["Name"]) and not (prune and prune(rel)):
+                    queue.append(rel)  # blocked folders (prune) are never listed, e.g. Windows junction loops
     return gen

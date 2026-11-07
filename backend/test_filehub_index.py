@@ -83,6 +83,20 @@ class Index(unittest.TestCase):
         with self.assertRaises(IOError):  # the root unreadable: the whole walk fails (old index kept)
             list(X.walk_rclone(rc, "h:/", lambda t: 0)())
 
+    def test_walk_prunes_blocked_folders(self):
+        tree = {"": [("AppData", True), ("docs", True)], "AppData": [("Application Data", True)],
+                "AppData/Application Data": [("Application Data", True)], "docs": [("a.txt", False)]}
+        seen = []
+
+        def rc(method, args, timeout=30):
+            seen.append(args["remote"])
+            return {"list": [{"Name": n, "IsDir": d, "Size": 1} for n, d in tree.get(args["remote"], [])]}
+        list(X.walk_rclone(rc, "h:/", lambda t: 0, prune=lambda rel: "application data" in rel.lower())())
+        self.assertNotIn("AppData/Application Data", seen)  # never listed
+        self.assertIn("docs", seen)
+        listed = [r for r, *_ in X.walk_local(self.root, prune=lambda rel: rel == "photos")()]
+        self.assertFalse(any(r.startswith("photos/") for r in listed))
+
     def test_rclone_walk_host_lost_midway_fails(self):
         tree = {"": [(f"d{i}", True) for i in range(5)]}
         calls = {"n": 0}
