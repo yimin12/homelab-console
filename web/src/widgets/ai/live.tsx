@@ -39,6 +39,10 @@ function SessionRow({ s }: { s: AiLiveSession }) {
   );
 }
 
+// A stale snapshot (the backend could not reach Prometheus) must not keep showing "running".
+const shown = (n: AiLiveNode, stale?: boolean): AiLiveNode => (stale && n.state !== "offline" ? { ...n, state: "unknown" } : n);
+const sessionKey = (x: AiLiveSession, i: number) => `${x.tool}:${x.id || x.project}:${i}`;
+
 function NodeTile({ n }: { n: AiLiveNode }) {
   const s = STATE[n.state];
   const busy = n.sessions.filter((x) => x.state !== "idle");  // running first, then background (server order)
@@ -53,8 +57,8 @@ function NodeTile({ n }: { n: AiLiveNode }) {
       </div>
       {n.state === "running" || n.state === "background" ? (
         <div className="flex min-w-0 flex-col gap-1">
-          {busy.slice(0, 3).map((x) => (
-            <div key={x.tool + x.id} className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted" title={x.title || x.project}>
+          {busy.slice(0, 3).map((x, i) => (
+            <div key={sessionKey(x, i)} className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted" title={x.title || x.project}>
               <span className={`h-1 w-1 shrink-0 rounded-full ${STATE[x.state].dot}`} />
               <span className="truncate">{x.project}{x.title ? ` · ${x.title}` : ""}</span>
             </div>
@@ -63,7 +67,7 @@ function NodeTile({ n }: { n: AiLiveNode }) {
         </div>
       ) : (
         <div className="num truncate text-[11px] text-faint">
-          {n.state === "offline" ? "连不上这台机器" : n.state === "unknown" ? `上次轮询 ${ago(n.polled)}` :
+          {n.state === "offline" ? "连不上这台机器" : n.state === "unknown" ? (n.polled ? `上次轮询 ${ago(n.polled)}` : "从未轮询") :
             n.idle ? `${n.idle} 个会话等待输入` : "没有打开的会话"}
         </div>
       )}
@@ -72,17 +76,18 @@ function NodeTile({ n }: { n: AiLiveNode }) {
 }
 
 export function LiveCard({ d }: { d: AiLiveTopic }) {
-  const idle = d.nodes.filter((n) => n.state === "idle").length;
+  const nodes = d.nodes.map((n) => shown(n, d.stale));
+  const idle = nodes.filter((n) => n.state === "idle").length;
   const detail = (
     <div className="flex flex-col gap-5">
-      {d.nodes.map((n) => (
+      {nodes.map((n) => (
         <div key={n.node} className="flex flex-col gap-1.5">
           <div className="flex items-center gap-2 text-[13px]">
             <Dot state={n.state} /><span className="text-ink">{n.node}</span>
             <span className={`num text-[11px] ${STATE[n.state].text}`}>{STATE[n.state].label}</span>
             <span className="num ml-auto text-[11px] text-faint">运行 {n.running} · 后台 {n.background} · 空闲 {n.idle}</span>
           </div>
-          {n.sessions.length ? n.sessions.map((s) => <SessionRow key={s.tool + s.id} s={s} />) :
+          {n.sessions.length ? n.sessions.map((s, i) => <SessionRow key={sessionKey(s, i)} s={s} />) :
             <div className="text-[12px] text-faint">没有打开的会话</div>}
         </div>
       ))}
@@ -94,7 +99,7 @@ export function LiveCard({ d }: { d: AiLiveTopic }) {
         <span className="text-green">{d.running} 个运行中</span> <span className="text-cyan">· {d.background} 个后台</span> <span className="text-faint">· {idle} 台空闲{d.stale ? " · 数据过期" : ""}</span>
       </span>}>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
-        {d.nodes.map((n) => <NodeTile key={n.node} n={n} />)}
+        {nodes.map((n) => <NodeTile key={n.node} n={n} />)}
       </div>
     </Card>
   );
