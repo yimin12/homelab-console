@@ -68,6 +68,26 @@ class Policy(unittest.TestCase):
                   "x/tokens.md", "dev.envoy.yaml", "etc/passwd"]:
             self.assertFalse(F.blocked(p), p)
 
+    def test_qa_round2_credentials(self):
+        """QA round 2 (2026-11-07): each gap it found, by calling blocked() directly."""
+        for p in ["Library/Group Containers/2BUA8C4S2C.com.1password/Library/Application Support/x.sqlite",
+                  "Library/Group Containers/2BUA8C4S2C.com.1password", "Library/Application Support/1Password/Data/x.db",
+                  "1password", "backups/1Password-export.1pux", "x/Bitwarden/data.json", "vault.kdbx",
+                  "oauth_tokens.json", "x/access_token", "gcp/service-account.json", "gcp/gcloud-key.json", ".envrc.local",
+                  ".env-local", ".terraformrc", ".claude.json.backup", "keys/private.asc", "x/refresh-token",
+                  "cfg/github_tokens.yaml", "x/api_key", "k/key.json", "app/prod.env.bak", "x/my-secret", "putty/server.ppk",
+                  "x/service_account_prod.json", "x/db.passphrase.txt"]:
+            self.assertTrue(F.blocked(p), p)
+        for p in ["models/llama/tokenizer.json", "models/llama/special_tokens_map.json", "models/added_tokens.json",
+                  "models/tokenizer_config.json", "models/tokenizer.model", "models/vocab.json", "notes/tokens.md",
+                  "docs/secret-plan.md", "envelope.txt", "src/environment.ts", "etc/passwd", "photos/env.jpg",
+                  "dev.envoy.yaml", "monkey.json", "keyboard.json", "src/tokenize.py", "readme.md", "Library/Application Support/Code",
+                  "nlp/tokenized/train.json", "api-keys/README", "x/openpass/a.txt"]:
+            self.assertFalse(F.blocked(p), p)
+        for name in ["1password", "Bitwarden", ".envrc.local", "oauth_tokens.json", ".terraformrc", "private.asc"]:
+            with self.assertRaises(F.Blocked, msg=name):  # nor can such a name be created
+                F.resolve("nas", name)
+
     def test_file_never_serves_a_directory(self):
         """QA #3: /file on the root (or ".." clamped to it) must not list the storage."""
         with self.assertRaises(FileNotFoundError):
@@ -293,10 +313,13 @@ class LocalWrites(unittest.TestCase):
 
     def test_rclone_filter_matches_blocklist(self):
         flt = F.rclone_filter()
-        self.assertIn(".ssh/**", flt["ExcludeRule"])
-        self.assertIn("library/launchagents/**", flt["ExcludeRule"])
+        rules = flt["FilterRule"]
+        allow = [i for i, r in enumerate(rules) if r.startswith("+ ")]
+        self.assertEqual(len(allow), 1)  # one allow rule (model files), after every folder rule
+        self.assertTrue(all(not r.endswith("/**") for r in rules[allow[0]:]))
+        self.assertIn("- .ssh/**", rules)
+        self.assertIn("- library/launchagents/**", rules)
         self.assertTrue(flt["IgnoreCase"])
-        self.assertEqual(sum(r.startswith("{{(?i)") for r in flt["ExcludeRule"]), 2)
 
     def test_write_blocked(self):
         """Auto-start and auto-executed locations: readable, never writable, at any depth."""
@@ -416,6 +439,18 @@ class Transfers(unittest.TestCase):
         trashed = [p for p in self.tree(self.b) if p.startswith(".trash/")]
         self.assertEqual(len(trashed), 1)
         self.assertTrue(trashed[0].endswith("/proj/sub/f.txt"), trashed)  # the folder name is kept
+
+    def test_copy_keeps_model_files_drops_tokens(self):
+        """The rclone filter matches blocked(): model files copy, token files and password-manager folders do not."""
+        for f in ["m/tokenizer.json", "m/special_tokens_map.json", "m/added_tokens.json", "m/oauth_tokens.json",
+                  "m/gcloud-key.json", "m/.envrc.local", "m/notes.md", "m/1Password/x.json", "m/.ssh/tokenizer.json",
+                  "m/tokenized/train.json", "m/api-keys/README", "m/my.env.d/a.txt"]:
+            write(os.path.join(self.a, f), "x")
+        [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "m"}], "dst": {"s": "b", "p": ""}}))
+        self.assertEqual(job["state"], "done", job.get("error"))
+        # A folder whose name looks like a blocked file name hides nothing below it (blocked() agrees).
+        self.assertEqual(self.tree(os.path.join(self.b, "m")), ["added_tokens.json", "api-keys/README", "my.env.d/a.txt", "notes.md",
+                                                                 "special_tokens_map.json", "tokenized/train.json", "tokenizer.json"])
 
     def test_checkpoints_are_copied(self):
         """.pth is a PyTorch checkpoint unless it sits in site-packages: a model folder copies whole."""

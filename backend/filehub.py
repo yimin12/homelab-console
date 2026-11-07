@@ -103,13 +103,27 @@ BLOCKED_FILES = re.compile(
     r"\.vault-token|\.pgpass|\.my\.cnf|id_(rsa|dsa|ecdsa|ed25519)(-cert)?(\.pub)?|.*\.(pem|key|p12|pfx|kdbx|keychain-db)|"
     r"auth\.json|credentials(\.json)?|secrets?\.(json|ya?ml|toml)|kubeconfig|.*\.tfstate(\.backup)?|"
     r"terraform\.tfvars|.*\.ovpn|wg\d*\.conf|.*_history|\.(bash|zsh)rc|\.profile|\.zshenv|\.zprofile|\.bash_profile|\.bash_login|login data|cookies(\.sqlite)?|web data|key[34]\.db|logins\.json|"
-    # Generalised (QA 2026-11-07): any env file (*.env, *.env.*, .envrc), keyrings and key stores, and any
-    # config-like file whose name has secret/credential/token/password/api key as a word ("orca-secret-
-    # protection.json", "github_token.txt"; not "tokenizer.json" or "special_tokens_map.json").
-    r".*\.env(\..*)?|\.envrc|.*\.keyring|.*\.(jks|keystore|gpg|age|kdb)|\.s3cfg|\.boto|\.dockercfg|\.htpasswd|\.git-credentials.*|"
-    r"(.*[._ -])?(secrets?|credentials?|token|passwords?|passwd|api[-_]?keys?|private[-_]keys?|auth[-_]tokens?)"
-    r"([._ -].*)?\.(json5?|jsonc|ya?ml|toml|env|ini|conf|cfg|txt|properties|xml|plist|db|sqlite3?|bak|enc)|"
-    r"(secrets?|credentials?|token|passwords?|api[-_]?keys?))$", re.I)
+    # Generalised after QA (2026-11-07, two rounds). Names are checked whole and ignoring case; EXT is any
+    # config-like extension (a .md or .py with such a word stays readable):
+    #  - env files with any suffix: .env*, .envrc*, *.env, *.env.*, *.env-*
+    #  - anything with token, secret, credential, password or passphrase in the name, or a _key/-key/.key
+    #    word, or service-account in it: bare (no extension) or with EXT
+    #  - key and key-store files: .keyring, .jks, .keystore, .gpg, .age, .asc, .kdb, .1pux
+    #  - .terraformrc, .claude.json* and .credentials.json* (backups too)
+    # Model files with "token" in the name (tokenizer.json, special_tokens_map.json, …) are allowed by
+    # BLOCKED_ALLOW, checked first.
+    r"\.env.*|.*\.env|.*\.env[._-].*|.*\.(keyring|jks|keystore|gpg|age|asc|kdb|1pux|ppk)|\.s3cfg|\.boto|\.dockercfg|\.htpasswd|"
+    r"\.git-credentials.*|\.terraformrc|terraform\.rc|\.claude\.json.*|\.credentials\.json.*|"
+    r"[^.]*(tokens?|secrets?|credentials?|passwords?|passphrase|[._-]keys?|service[-_ ]?accounts?)[^.]*|"
+    r".*(tokens?|secrets?|credentials?|passwords?|passphrase|[._-]keys?|service[-_ ]?accounts?).*"
+    r"\.(json5?|jsonc|ya?ml|toml|env|ini|conf|cfg|txt|properties|xml|plist|db|sqlite3?|bak|enc|backup|old|orig|save|dat|csv)|"
+    r"keys?\.(json5?|jsonc|ya?ml|toml|txt|env|ini|conf|cfg))$", re.I)
+# Exempt from BLOCKED_FILES (only the name rule; a blocked folder still blocks them): Hugging Face model files.
+BLOCKED_ALLOW = re.compile(r"^(tokenizer(_config)?\.json|special_tokens_map\.json|added_tokens\.json|tokenizer\.model|"
+                           r"vocab\.json|merges\.txt)$", re.I)
+# Any path component (folder or file) naming a password manager or key store, wherever it sits: macOS keeps
+# 1Password in "Library/Group Containers/<team>.com.1password" and "Library/Application Support/1Password".
+BLOCKED_COMPONENT = re.compile(r"^.*(1password|bitwarden|keepass(xc)?|lastpass|dashlane|(^|[^a-z0-9])enpass|keychains?|password[-_ ]?store).*$", re.I)
 
 
 class Blocked(PermissionError):
@@ -163,7 +177,9 @@ def blocked(rel):
     for i in range(len(parts)):  # every 1- to 4-component window ending at i, at any depth
         if any("/".join(parts[j:i + 1]) in BLOCKED_DIRS for j in range(max(0, i - 3), i + 1)):
             return True
-    return bool(parts) and bool(BLOCKED_FILES.match(parts[-1]))
+    if any(BLOCKED_COMPONENT.match(p) for p in parts):  # password managers and key stores, files or folders
+        return True
+    return bool(parts) and not BLOCKED_ALLOW.match(parts[-1]) and bool(BLOCKED_FILES.match(parts[-1]))
 
 
 def resolve(sid, path):
@@ -556,11 +572,18 @@ def forget(sid):
 def rclone_filter():
     """Exclude credential and auto-start paths at any depth from a directory copy/move/check (ignoring case).
     (No rule for the trash: a copy never starts at, or lands on, a storage root.)"""
-    rules = [d + "/**" for d in sorted(BLOCKED_DIRS)] + ["/".join(p) + "/**" for p in WRITE_BLOCKED_DIRS]
-    for rx in (BLOCKED_FILES, WRITE_BLOCKED_FILES):
-        rules.append("{{(?i)" + rx.pattern.removeprefix("^").removesuffix("$") + "}}")
-    rules += [d + "/*.pth" for d in PTH_DIRS]
-    return {"ExcludeRule": rules, "IgnoreCase": True}
+    def rx(r, name_only=False):
+        body = r.pattern.removeprefix("^").removesuffix("$")
+        if name_only:  # rclone anchors {{re}} as (^|/)re$, so "." classes must not cross "/" (a "tokenized/"
+            body = body.replace(".*", "[^/]*").replace("[^.]*", "[^./]*")  # folder must not hide files below it)
+        return "{{(?i)" + body + "}}"
+    folders = [d + "/**" for d in sorted(BLOCKED_DIRS)] + ["/".join(p) + "/**" for p in WRITE_BLOCKED_DIRS]
+    folders.append(rx(BLOCKED_COMPONENT, True) + "/**")
+    names = [rx(BLOCKED_COMPONENT, True), rx(BLOCKED_FILES, True), rx(WRITE_BLOCKED_FILES, True)] + [d + "/*.pth" for d in PTH_DIRS]
+    # In order, first match wins: blocked folders (everything inside, model-named files too), then the
+    # allowed model-file names, then the blocked names.
+    return {"FilterRule": ["- " + r for r in folders] + ["+ " + rx(BLOCKED_ALLOW, True)] + ["- " + r for r in names],
+            "IgnoreCase": True}
 
 
 def trash_batch():
