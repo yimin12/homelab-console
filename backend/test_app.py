@@ -58,7 +58,7 @@ class AuthAndStatic(Base):
             try:
                 while chunk := c.recv(65536):
                     out += chunk
-            except socket.timeout:
+            except (socket.timeout, ConnectionResetError):
                 pass
         return out
 
@@ -74,6 +74,20 @@ class AuthAndStatic(Base):
             out = self.pipeline(first + smuggled)
             self.assertEqual(out.count(b"HTTP/1.1 "), 1, out[:300])
             self.assertNotIn(b"forged", out)
+
+    def test_duplicate_or_empty_framing_headers_close(self):
+        smuggled = b"GET /api/whoami HTTP/1.1\r\nHost: x\r\nX-Authentik-Username: forged\r\n\r\n"
+        for first in (
+            b"GET /healthz HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nContent-Length: %d\r\n\r\n" % len(smuggled),
+            b"GET /healthz HTTP/1.1\r\nHost: x\r\nTransfer-Encoding:\r\n\r\n",
+        ):
+            out = self.pipeline(first + smuggled)
+            self.assertNotIn(b"forged", out)
+
+    def test_closing_responses_say_so(self):
+        out = self.pipeline(b"POST /api/agents/messages HTTP/1.1\r\nHost: x\r\nX-Authentik-Username: alice\r\n"
+                            b"Content-Length: 0\r\n\r\n")
+        self.assertIn(b"\r\nConnection: close\r\n", out)
 
     def test_chunked_bodies_are_refused(self):
         out = self.pipeline(b"GET /healthz HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"

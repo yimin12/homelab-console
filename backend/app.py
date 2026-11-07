@@ -249,6 +249,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def send(self, code, body, ctype="application/json", cache="no-store"):
         self.send_response(code)
+        if self.close_connection:
+            # Tell the proxy, so it does not put this connection back in its pool and send the
+            # next request into a socket we are about to close.
+            self.send_header("Connection", "close")
         self.headers_common(ctype, cache, len(body))
         self.end_headers()
         self.wfile.write(body)
@@ -267,11 +271,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         connection, with headers of the sender's choosing (such as X-Authentik-Username), behind
         Authentik's back. So: no chunked bodies at all, GET with a body closes, and POST always
         closes (it is rare: dispatching an agent task)."""
-        if self.headers.get("Transfer-Encoding"):
+        if "Transfer-Encoding" in self.headers:
             self.close_connection = True
             self.send(400, b'{"error":"transfer-encoding not supported"}')
             return False
-        if method == "POST" or (self.headers.get("Content-Length") or "0").strip() != "0":
+        # Keep-alive only for a GET whose body is certainly empty: no Content-Length, or exactly one
+        # that is 0. Anything else (two lengths, a non-zero one, any POST) closes afterwards.
+        lengths = self.headers.get_all("Content-Length") or []
+        if method == "POST" or len(lengths) > 1 or (lengths and lengths[0].strip() != "0"):
             self.close_connection = True
         return True
 
