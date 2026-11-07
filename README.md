@@ -46,7 +46,8 @@ Enable the local gate once per clone: `git config core.hooksPath .githooks`. Pus
 runs `scripts/ci.sh` (tests, typecheck, build, Docker image) and `scripts/review.sh` (Claude reviews
 the change with your local login) and stops the push if either fails.
 
-GitHub Actions runs the same chain again: test → Claude review (secret `CLAUDE_CODE_OAUTH_TOKEN`) →
+The review runs only there, with your own Claude login; no Claude token is stored on GitHub.
+GitHub Actions then runs: test →
 image `ghcr.io/yimin12/homelab-dashboard:sha-<commit>` (private) → Trivy scan (fixable HIGH/CRITICAL
 block) → deploy, which sets `newTag` in `deploy/kustomization.yaml` and commits. Argo CD (app
 `dashboard`, homelab repo `82-argocd-apps-values.yaml`) syncs `deploy/` within a minute or so.

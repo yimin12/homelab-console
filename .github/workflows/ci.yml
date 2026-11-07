@@ -1,5 +1,6 @@
-# test → Claude review → image → scan → deploy (bump deploy/kustomization.yaml; Argo CD syncs it).
-# The same checks run locally in the pre-push hook. Only commits that pass every job get deployed.
+# test → image → scan → deploy (bump deploy/kustomization.yaml; Argo CD syncs it). The Claude
+# review runs only locally, in the pre-push hook, with the developer's own Claude login.
+# Only commits that pass every job get deployed.
 name: ci
 on:
   push:
@@ -27,27 +28,8 @@ jobs:
         with: {node-version: 24, cache: pnpm, cache-dependency-path: web/pnpm-lock.yaml}
       - run: CI_DOCKER=0 scripts/ci.sh
 
-  review:
-    needs: test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with: {fetch-depth: 0}
-      - uses: actions/setup-node@v4
-        with: {node-version: 24}
-      - run: npm install -g @anthropic-ai/claude-code@2.1.319
-      - name: Claude review
-        env:
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-        run: |
-          test -n "$CLAUDE_CODE_OAUTH_TOKEN" || { echo "secret CLAUDE_CODE_OAUTH_TOKEN missing"; exit 1; }
-          scripts/review.sh "$BASE" "$HEAD_SHA" | tee review.md
-          echo '## Claude review' >> "$GITHUB_STEP_SUMMARY"; cat review.md >> "$GITHUB_STEP_SUMMARY"
-
   image:
-    needs: review
+    needs: test
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions: {contents: read, packages: write}
