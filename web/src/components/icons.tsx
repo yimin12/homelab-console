@@ -25,6 +25,9 @@ export const IconGauge = ({ size, ...p }: P) => (
 export const IconSpark = ({ size, ...p }: P) => (
   <svg {...base(size)} {...p}><path d="M12 3v4M12 17v4M3 12h4M17 12h4" /><path d="m6.5 6.5 2.5 2.5M15 15l2.5 2.5M6.5 17.5 9 15M15 9l2.5-2.5" /></svg>
 );
+export const IconCode = ({ size, ...p }: P) => (
+  <svg {...base(size)} {...p}><path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.5 4.5l-3 15" /></svg>
+);
 export const IconBot = ({ size, ...p }: P) => (
   <svg {...base(size)} {...p}><rect x="4" y="8" width="16" height="12" rx="3" /><path d="M12 4v4M9 13h.01M15 13h.01M9.5 17h5" /><path d="M2 13v2M22 13v2" /></svg>
 );

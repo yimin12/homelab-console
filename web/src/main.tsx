@@ -17,6 +17,7 @@ import Resources from "./pages/Resources";
 import Files from "./pages/Files";
 import Cards from "./pages/Cards";
 import Agents from "./pages/Agents";
+import Code from "./pages/Code";
 
 function App() {
   const page = usePage();
@@ -33,7 +34,7 @@ function App() {
         <div key={page.id} className="page-in">
           {/* A crash outside any card stays inside the page; the shell and navigation keep working. */}
           <Boundary key={page.id} label={page.label} className="card mt-2">
-            {page.admin && !admin.unlocked ? <AdminLocked /> : page.id === "home" ? <Home /> : page.id === "res" ? <Resources /> : page.id === "files" ? <Files /> : page.id === "cards" ? <Cards /> : page.id === "ai" ? <Ai /> : page.id === "agents" ? <Agents /> : <Infra />}
+            {page.admin && !admin.unlocked ? <AdminLocked /> : page.id === "home" ? <Home /> : page.id === "res" ? <Resources /> : page.id === "files" ? <Files /> : page.id === "cards" ? <Cards /> : page.id === "ai" ? <Ai /> : page.id === "agents" ? <Agents /> : page.id === "code" ? <Code /> : <Infra />}
           </Boundary>
         </div>
       </Shell>

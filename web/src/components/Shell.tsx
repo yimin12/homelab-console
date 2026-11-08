@@ -2,7 +2,7 @@
 // desktop (pages, search, connection state, user), a tmux-style status line along the bottom, and a
 // bottom tab bar on phones. The active-page pill slides between items.
 //
-// Keyboard: 1–4 open a page, [ and ] step through pages, / opens search (⌘K works too).
+// Keyboard: 1–8 open a page, [ and ] step through pages, / opens search (⌘K works too).
 //
 // Smoothness: the bars are opaque (a backdrop blur is recomputed every frame something moves behind
 // it), and collapsing the sidebar changes width at once instead of animating layout every frame.
@@ -14,9 +14,9 @@ import { cacheAge, lastEventAt, useStreamStatus } from "../lib/stream";
 import { useWhoami } from "../lib/whoami";
 import { showPalette } from "./CommandPalette";
 import { AdminButton } from "./AdminDialog";
-import { IconBot, IconCard, IconFolder, IconGauge, IconHome, IconSearch, IconServer, IconSidebar, IconSpark } from "./icons";
+import { IconBot, IconCard, IconCode, IconFolder, IconGauge, IconHome, IconSearch, IconServer, IconSidebar, IconSpark } from "./icons";
 
-const ICONS: Record<Page["id"], typeof IconHome> = { home: IconHome, res: IconGauge, files: IconFolder, cards: IconCard, infra: IconServer, ai: IconSpark, agents: IconBot };
+const ICONS: Record<Page["id"], typeof IconHome> = { home: IconHome, res: IconGauge, files: IconFolder, cards: IconCard, infra: IconServer, ai: IconSpark, agents: IconBot, code: IconCode };
 
 function useCollapsed(): [boolean, () => void] {
   const [c, setC] = useState(() => {
@@ -152,14 +152,14 @@ export function Shell({ children }: { children: ReactNode }) {
           const active = p.id === page.id;
           return (
             <button key={p.id} onClick={() => navigate(p.path)} aria-current={active ? "page" : undefined}
-              className={`relative flex flex-1 flex-col items-center gap-0.5 rounded-xl py-2 text-[11px] ${active ? "text-ink" : "text-faint"}`}>
+              className={`relative flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-xl py-2 text-[10px] tracking-tighter ${active ? "text-ink" : "text-faint"}`}>
               {active && <motion.span layoutId="tab-pill" transition={spring.snappy} className="absolute inset-0 rounded-xl bg-violet/20" />}
               <Icon size={19} className="relative" />
-              <span className="relative">{p.label}</span>
+              <span className="relative max-w-full truncate whitespace-nowrap">{p.label}</span>
             </button>
           );
         })}
-        <button onClick={showPalette} className="flex w-14 flex-col items-center justify-center gap-0.5 text-[11px] text-faint">
+        <button onClick={showPalette} className="flex w-10 shrink-0 flex-col items-center justify-center gap-0.5 text-[10px] text-faint">
           <IconSearch size={19} />搜索
         </button>
       </nav>
@@ -183,6 +183,7 @@ const COMMANDS: Record<Page["id"], string> = {
   infra: "kubectl get nodes,pvc --watch",
   ai: "claude usage --by machine --30d",
   agents: "agents --router haiku --workers k8s",
+  code: "git log --repos 5 | pipeline --watch",
 };
 
 function Prompt({ page, status }: { page: Page; status: string }) {

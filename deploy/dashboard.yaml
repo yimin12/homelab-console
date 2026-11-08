@@ -55,6 +55,9 @@ spec:
             - {secretRef: {name: agents-hub, optional: true}}
             - {secretRef: {name: admin-gate, optional: true}}
             - {configMapRef: {name: admin-gate, optional: true}}
+            # forgejo-reader Secret (optional): FORGEJO_TOKEN of the read-only bot dashboard-reader, for the
+            # 代码 page (homelab scripts/provision_forgejo_ci.py dashboard). Without it private repos show an error.
+            - {secretRef: {name: forgejo-reader, optional: true}}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           readinessProbe: {httpGet: {path: /healthz, port: 8080}, initialDelaySeconds: 3, periodSeconds: 10}
           livenessProbe: {httpGet: {path: /healthz, port: 8080}, initialDelaySeconds: 10, periodSeconds: 30}

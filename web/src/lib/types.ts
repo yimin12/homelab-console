@@ -178,3 +178,27 @@ export type CreditCard = { id: string; issuer: string; name: string; benefits: C
 export type CardsTopic = { ok: boolean; at: number; stale?: boolean; month: string; today: string;
   totals: { amount: number; used: number; remaining: number }; cards: CreditCard[];
   expiring: (CardBenefit & { card: string; issuer: string })[] };
+
+// Topic "code" (backend/repos.py): the deploying repositories and every recent commit's stages.
+export type CodeStageState = "done" | "skipped" | "running" | "waiting" | "failed" | "cancelled" | "unknown" | "na" | null;
+export type CodeStageName = "commit" | "check" | "image" | "scan" | "deploy" | "live";
+export type CodeCommit = {
+  sha: string; title: string; author: string; at: number | null; pushed: number | null; run: number | null;
+  legacy: boolean; recovered?: boolean; stuck: CodeStageName | null; current: CodeStageName | null;
+  stages: [CodeStageState, number | null, number | null][]; // [state, start, end] in STAGES order
+};
+export type CodeRun = { n: number; status: "done" | "failed" | "cancelled" | "running"; title: string; sha: string; at: number | null; end: number | null; url: string; event: string };
+export type CodeWorker = { kind: string; title: string; node?: string; state: string; id?: number; last?: number };
+export type CodeRepo = {
+  id: string; label: string; desc: string; manual: boolean; url: string; branch?: string; error?: string; argo_error?: string;
+  commits: CodeCommit[]; runs: CodeRun[]; ci_since?: number | null; fails_7d?: number;
+  prs: { open: number; oldest?: number | null; items: { n: number; title: string; at: number | null; author: string; url: string; draft: boolean }[] };
+  argo: { name: string; sync: string; health: string; phase: string; url: string } | null;
+  work: CodeWorker[]; chip?: string; tone?: "ok" | "busy" | "warn" | "error" | "muted";
+};
+export type CodeTopic = { ok: boolean; error?: string; at: number; stale?: boolean; now: number; repos: CodeRepo[]; argo_error?: string | null };
+export type CodeSumTopic = {
+  ok: boolean; error?: string; at: number; stale?: boolean; moving: number; stuck: number; failing?: number;
+  last: { at: number; repo: string; title: string; sha: string } | null;
+  repos: { id: string; label: string; chip: string; tone: CodeRepo["tone"] }[];
+};

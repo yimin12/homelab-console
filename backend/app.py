@@ -41,6 +41,7 @@ import urllib.request
 import cards
 import infra
 import integrations
+import repos
 import resources
 import sources
 import filehub  # blocked(): the credential-path rule, shared with the file service
@@ -301,6 +302,23 @@ def media_master_query(item):
         "BreakOnNonKeyFrames": "true"})
 
 
+# ---------------------------------------------------------------- 代码 page
+
+_CODE_LOCK = threading.Lock()  # one load at a time: code and codesum expire together
+
+
+def load_code():
+    with _CODE_LOCK:  # the second caller waits and then gets the fresh cache entry
+        return sources.CACHE.get("code", 45, lambda: repos.load_code(sources, load_agents))
+
+
+def load_codesum():
+    code = load_code()
+    if not code.get("ok"):
+        return {"ok": False, "error": code.get("error", "code unavailable")}
+    return {"ok": True, "at": code["at"], "stale": code.get("stale", False), **repos.summary(code)}
+
+
 # ---------------------------------------------------------------- topics and the push hub
 
 # name -> (seconds between loads while subscribed, loader). Loaders in sources.py cache upstream
@@ -329,6 +347,10 @@ TOPICS = {
     "health": (60, infra.load_health),
     # Agents page: tasks, their states and the Router's messages (homelab develop.md 24).
     "agents": (3, load_agents),
+    # 代码 page (repos.py): every deploying repository's commits through 提交 → … → 运行, read only.
+    # codesum is the home page's one-line summary of the same data (code is ~100 kB, codesum ~1 kB).
+    "code": (30, lambda: load_code()),
+    "codesum": (30, lambda: load_codesum()),
 }
 
 

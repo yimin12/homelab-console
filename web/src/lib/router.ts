@@ -3,7 +3,7 @@ import { useMemo, useSyncExternalStore } from "react";
 import { useAdmin } from "./admin";
 
 // admin: a financial page, shown only in admin mode (lib/admin.ts).
-export type Page = { id: "home" | "res" | "files" | "cards" | "infra" | "ai" | "agents"; path: string; label: string; short: string; admin?: boolean };
+export type Page = { id: "home" | "res" | "files" | "cards" | "infra" | "ai" | "agents" | "code"; path: string; label: string; short: string; admin?: boolean };
 export const PAGES: Page[] = [
   { id: "home", path: "/", label: "首页", short: "~" },
   { id: "res", path: "/resources", label: "资源", short: "res" },
@@ -12,6 +12,7 @@ export const PAGES: Page[] = [
   { id: "infra", path: "/infra", label: "基础设施", short: "infra" },
   { id: "ai", path: "/ai", label: "AI · 开发", short: "ai" },
   { id: "agents", path: "/agents", label: "Agents", short: "agents" },
+  { id: "code", path: "/code", label: "代码", short: "code" },
 ];
 
 const listeners = new Set<() => void>();

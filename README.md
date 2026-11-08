@@ -11,11 +11,12 @@ repo (`k3s/platform/84-dashboard.yaml`, develop.md section 23).
 | `backend/app.py` | HTTP: static files, `/api/topic/<name>`, `/api/stream` (server-sent events), auth via Authentik headers, app health checks |
 | `backend/sources.py` | Data loaders (weather, cluster, CI/CD, AI usage, …), carried over from the old ops panel |
 | `backend/integrations.py` | Key information from inside each app (topic `appinfo`): Proxmox, TrueNAS, PBS, AdGuard, Jellyfin, Immich, Sonarr/Radarr, Paperless, FreshRSS, … Credentials come from env (Secret `dashboard/integrations`) |
+| `backend/repos.py` | 代码 page topics `code`, `codesum`: the five deploying repositories, each recent commit through 提交 → 检查 → 镜像 → 扫描 → 部署 → 运行 (Forgejo commits, Actions tasks, PRs; Argo CD sync/history), who works on them (ailive sessions, agent tasks). Read only, cached 45 s |
 | `backend/infra.py` | Infra page topics `pve`, `nas`, `storage`, `health` (TrueNAS heatmaps, free space everywhere, PVCs, Scrutiny, Kuma) |
 | `backend/apps.json` | App catalogue: groups, links, health URLs, icons |
 | `web/src/lib` | Event-stream store, spring presets, router, types |
 | `web/src/components` | Shell (sidebar, tabs, status line, keys), Card (expandable), Num/Digits, Segmented, ⌘K palette |
-| `web/src/pages` | 首页 (`Home`), 基础设施 (`Infra`), AI · 开发 (`Ai`) |
+| `web/src/pages` | 首页 (`Home`), 基础设施 (`Infra`), AI · 开发 (`Ai`), 代码 (`Code`), … |
 | `web/src/widgets` | Portal tiles with hover cards, weather/globe, media row, infra and AI cards |
 
 ## How data flows
@@ -84,9 +85,31 @@ on transform only, a decelerating curve, native scroll.
 - **Testing:** browser and frame-timing tests run headless on the Mac mini (`ssh macmini`), not on
   the laptop. Compare old and new builds on the same machine.
 
+## 代码 page
+
+Read only; every button links out to Forgejo or Argo CD. `backend/repos.py` reads, per repository in
+`REPOS`, the default branch's commits (60 days), its Forgejo Actions tasks and open PRs with the token
+of the restricted bot `dashboard-reader` (`FORGEJO_TOKEN`, Secret `forgejo-reader`; scopes
+read:repository, read:issue, read:user; read collaborator on the five repos), and Argo CD's apps with
+the existing read-only `ops-panel` token. Rules (tested in `test_repos.py`):
+
+- A push of several commits runs once, for the newest; older commits in it ride with that run.
+- Job names map to stages: `image*` 镜像, `scan*` 扫描, `deploy*` 部署, anything else 检查.
+- 运行: the newest `Deploy sha-<commit>` at or below Argo CD's synced revision shows which commit runs;
+  that commit and every older one are live. Time from Argo CD's history (`deployedAt`).
+- A run that failed or was cancelled but whose code later went out with a newer commit counts as
+  "recovered" (not red in the funnel; still counted in the repository's failed runs).
+- Commits shipped by the old GitHub pipeline (a Deploy commit older than the first Forgejo run) have
+  "unknown" middle stages and are left out of every average.
+- A stage waiting or running past `STUCK` (10–20 min) is 卡住.
+- 谁在改: live Claude/Codex sessions by folder (`WORK[...].projects`) or title keywords, and agent
+  tasks whose issue/PR link points at the repo. Sessions in Orca workspaces all run under `mch-brain`,
+  so for that folder only title keywords count.
+- The summary sentence and the home card (`codesum`) are rules, not a model.
+
 ## Keyboard
 
-`1`–`4` open a page, `[` and `]` step through pages, `/` or `⌘K` opens search. Tab reaches every
+`1`–`8` open a page, `[` and `]` step through pages, `/` or `⌘K` opens search. Tab reaches every
 app tile (its pop-up card opens on focus) and the label chip of every expandable card (Enter opens
 the detail sheet, Esc closes it). The status line along the bottom (desktop) shows the windows, the stream state, the
 time since the last event, the clock and the user.
