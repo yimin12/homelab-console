@@ -27,7 +27,7 @@ const STORE = "dashboard.obsidian-panel";
 
 export const isObsidianNote = (s: string, p: string) => s === OBSIDIAN_STORAGE && /\.(md|canvas)$/i.test(p);
 
-type Result = { p: string; ok: boolean; error?: string };
+type Result = { p: string; n: number; ok: boolean; error?: string };
 type Health = { ok: boolean; web?: boolean; selkies?: boolean; display?: boolean; app?: boolean; error?: string };
 const RESULT = "obsidian-open-result";
 const OPEN = "obsidian-panel-open";
@@ -36,7 +36,8 @@ let seq = 0;
 // Call from the click handler. Shows the panel at once and asks the running Obsidian to switch to the
 // note; the panel shows whether that worked.
 export function openInObsidian(p: string) {
-  window.dispatchEvent(new CustomEvent(OPEN, { detail: { p, n: ++seq } }));
+  const n = ++seq;
+  window.dispatchEvent(new CustomEvent(OPEN, { detail: { p, n } }));
   const done = (r: Result) => window.dispatchEvent(new CustomEvent<Result>(RESULT, { detail: r }));
   fetch("/api/obsidian/open", {
     method: "POST",
@@ -45,9 +46,9 @@ export function openInObsidian(p: string) {
   })
     .then(async (r) => {
       const j = await r.json().catch(() => ({}));
-      done({ p, ok: r.ok && j.ok !== false, error: j.error });
+      done({ p, n, ok: r.ok && j.ok !== false, error: j.error });
     })
-    .catch(() => done({ p, ok: false, error: "连不上服务器" }));
+    .catch(() => done({ p, n, ok: false, error: "连不上服务器" }));
 }
 
 const localLink = (p: string) =>
@@ -166,6 +167,7 @@ export function ObsidianPanel() {
   const [busy, setBusy] = useState(false); // dragging or resizing: the frame must not eat the pointer
   const panelRef = useRef<HTMLDivElement>(null);
   const back = useRef<HTMLElement | null>(null);
+  const current = useRef(0);
   const open = note !== null;
 
   useEffect(() => {
@@ -173,11 +175,16 @@ export function ObsidianPanel() {
       const d = (e as CustomEvent<{ p: string; n: number }>).detail;
       if (!panelRef.current?.contains(document.activeElement))
         back.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      current.current = d.n;
       setNote(d);
       setResult(null);
       setMin(false);
     };
-    const onResult = (e: Event) => setResult((e as CustomEvent<Result>).detail);
+    // Only the answer for the note on show: a slower answer for an earlier click is dropped.
+    const onResult = (e: Event) => {
+      const r = (e as CustomEvent<Result>).detail;
+      if (r.n === current.current) setResult(r);
+    };
     window.addEventListener(OPEN, on);
     window.addEventListener(RESULT, onResult);
     return () => {
