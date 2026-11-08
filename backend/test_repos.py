@@ -110,6 +110,7 @@ class Stages(unittest.TestCase):
         tasks = [task(1, "a" * 40, "test", "cancelled", t, t + 50)] + full_run(2, "b" * 40, t + 100)
         out = repos.build_repo(CFG, "main", commits, tasks, app("d" * 40), T0)
         self.assertEqual(states(out["commits"][1]), ["done", "skipped", "skipped", "skipped", "skipped", "done"])
+        self.assertEqual(out["commits"][1]["stages"][5][2], t + 400)  # with b's Deploy commit, not a later one
 
     def test_failure_fixed_by_a_later_commit_is_recovered(self):
         t = T0 - 3600

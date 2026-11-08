@@ -233,8 +233,12 @@ def build_repo(cfg, branch, commits, tasks, app, now):
                 live_at = history.get(d["sha"]) if d else None
                 if live_at is None and d:
                     live_at = d["at"]
-                if live_at is None and live_deploy:
-                    live_at = history.get(live_deploy["sha"]) or live_deploy["at"]
+                if live_at is None:
+                    # No Deploy commit of its own (a cancelled or failed run): it went out with the
+                    # nearest newer Deploy commit.
+                    nxt = max((x for x in deploys if x["i"] < r["i"]), key=lambda x: x["i"], default=live_deploy)
+                    if nxt:
+                        live_at = history.get(nxt["sha"]) or nxt["at"]
                 health = (app or {}).get("health")
                 newest = r["i"] == live_src_i or (run and live_deploy and live_deploy["src"].startswith(run["sha"][:7]))
                 if newest and health == "Degraded":

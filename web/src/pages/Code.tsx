@@ -36,7 +36,9 @@ export function dur(s: number | null | undefined) {
 export function ago(t: number | null | undefined, now = Date.now() / 1000) {
   if (!t) return "—";
   const s = Math.max(0, now - t);
-  return s < 60 ? "刚刚" : `${dur(s).replace(/ \d+ 秒$/, "")}前`;
+  if (s < 60) return "刚刚";
+  if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;
+  return `${dur(s)}前`;
 }
 const median = (xs: number[]) => {
   if (!xs.length) return null;
