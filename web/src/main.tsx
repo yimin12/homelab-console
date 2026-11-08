@@ -4,6 +4,8 @@ import { MotionConfig } from "motion/react";
 import "./styles.css";
 import { Shell } from "./components/Shell";
 import { CommandPalette } from "./components/CommandPalette";
+import { AdminDialog, AdminLocked } from "./components/AdminDialog";
+import { useAdmin } from "./lib/admin";
 import { usePage } from "./lib/router";
 import { spring } from "./lib/motion";
 import { clearTopicCache } from "./lib/stream";
@@ -18,6 +20,7 @@ import Agents from "./pages/Agents";
 
 function App() {
   const page = usePage();
+  const admin = useAdmin();
   // The tab title names the page, for history, bookmarks and screen readers.
   useEffect(() => {
     document.title = page.id === "home" ? "Homelab" : `${page.label} · Homelab`;
@@ -30,11 +33,12 @@ function App() {
         <div key={page.id} className="page-in">
           {/* A crash outside any card stays inside the page; the shell and navigation keep working. */}
           <Boundary key={page.id} label={page.label} className="card mt-2">
-            {page.id === "home" ? <Home /> : page.id === "res" ? <Resources /> : page.id === "files" ? <Files /> : page.id === "cards" ? <Cards /> : page.id === "ai" ? <Ai /> : page.id === "agents" ? <Agents /> : <Infra />}
+            {page.admin && !admin.unlocked ? <AdminLocked /> : page.id === "home" ? <Home /> : page.id === "res" ? <Resources /> : page.id === "files" ? <Files /> : page.id === "cards" ? <Cards /> : page.id === "ai" ? <Ai /> : page.id === "agents" ? <Agents /> : <Infra />}
           </Boundary>
         </div>
       </Shell>
       <CommandPalette />
+      <AdminDialog />
     </MotionConfig>
   );
 }

@@ -97,6 +97,20 @@ function save(topic: string, raw: string) {
 }
 if (typeof window !== "undefined") window.addEventListener("pagehide", () => unsaved.size && flush());
 
+// Drop one topic's data from memory and from the cache (admin mode locked: financial topics).
+export function forgetTopic(topic: string) {
+  const had = data.delete(topic);
+  cachedAt.delete(topic);
+  live.delete(topic);
+  unsaved.delete(topic);
+  try {
+    for (const k of Object.keys(store() ?? {})) if (k.startsWith(ROOT) && k.endsWith(":" + topic)) store()?.removeItem(k);
+  } catch {
+    /* storage unavailable */
+  }
+  if (had) emit();
+}
+
 // Called with the signed-in user's username. If the cache belongs to someone else, or to nobody we
 // know of, drop it and blank every topic still showing cached data. Topics that already had a live
 // event are this user's own data: they are saved again.

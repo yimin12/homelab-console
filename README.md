@@ -32,6 +32,17 @@ the stream is down. Header badges such as "全部正常" or "共剩 X" only appe
 Every card renders inside an error boundary (`components/Boundary.tsx`), and so does every page, so
 one malformed snapshot breaks one card, not the app; the card retries on the next event.
 
+**Admin mode (financial pages).** 信用卡 and the home-page card summary (Financial Brain) are hidden
+until an admin (Authentik group `homelab-admins`) unlocks admin mode with the admin password, from
+the sidebar or the `/` palette. The server enforces it: `POST /api/admin/unlock` sets an HttpOnly,
+`SameSite=Strict`, `Path=/api` cookie (HMAC over user and expiry, 12 h), and the `cards` topic and
+`/api/cards/*` answer 404/403 without it; a stream carrying financial topics ends every 5 min so a
+lock in another tab takes effect. Locking clears the financial topics from the browser cache. Secret
+`admin-gate` holds `ADMIN_PASSWORD` and `ADMIN_SESSION_KEY` (homelab `scripts/save_dashboard_admin.py`);
+without it the financial pages stay locked. `scripts/admin-gate.sh off|on|status` turns the password
+step off or on (ConfigMap `admin-gate`, `ADMIN_GATE`); off means admins see them at once, as before.
+Wrong passwords: 5 per user per 5 min per replica.
+
 **Cache first.** Every topic snapshot is also kept in `localStorage` (`topic:<build>:<name>`,
 written at most every 2 s), so a reload paints the last known data at once and the stream replaces
 it as it arrives. While any topic on screen still shows cached data, the status line says

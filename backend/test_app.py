@@ -584,5 +584,129 @@ class MediaProxy(Base):
         self.assertIsNone(app.media_rel("hls1/main/../../x.ts", self.ITEM))
 
 
+class AdminMode(Base):
+    """Financial pages need admin mode: an admin (FILES_GROUP) unlocks it with ADMIN_PASSWORD."""
+
+    def setUp(self):
+        self.saved = (app.ADMIN_PASSWORD, app.ADMIN_GATE, app.ADMIN_SESSION_KEY)
+        app.ADMIN_PASSWORD, app.ADMIN_GATE, app.ADMIN_SESSION_KEY = "pw-for-tests", True, b"k" * 32
+        app._ADMIN_FAILS.clear()
+
+    def tearDown(self):
+        app.ADMIN_PASSWORD, app.ADMIN_GATE, app.ADMIN_SESSION_KEY = self.saved
+
+    def req(self, method, path, body=None, groups="homelab-admins", cookie=None, user="alice"):
+        h = {"X-Authentik-Username": user, "X-Authentik-Groups": groups}
+        if method == "POST":
+            h |= {"X-Requested-With": "dashboard", "Content-Type": "application/json"}
+        if cookie:
+            h["Cookie"] = cookie
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=body, headers=h, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, r.headers, json.loads(r.read() or b"null")
+        except urllib.error.HTTPError as err:
+            return err.code, err.headers, json.loads(err.read() or b"null")
+
+    def unlock(self, pw, **kw):
+        return self.req("POST", "/api/admin/unlock", json.dumps({"password": pw}).encode(), **kw)
+
+    def cookie_of(self, headers):
+        c = headers.get("Set-Cookie")
+        self.assertIn("HttpOnly", c)
+        self.assertIn("SameSite=Strict", c)
+        self.assertIn("Path=/api", c)
+        return c.split(";")[0]
+
+    def test_locked_by_default(self):
+        code, _, st = self.req("GET", "/api/admin")
+        self.assertEqual(code, 200)
+        self.assertEqual((st["gate"], st["eligible"], st["unlocked"]), (True, True, False))
+        self.assertEqual(self.req("GET", "/api/topic/cards")[0], 404)
+        self.assertEqual(self.req("GET", "/api/cards/month/2026-11")[0], 403)
+        self.assertEqual(self.req("POST", "/api/cards/usage", b"{}")[0], 403)
+
+    def test_wrong_password_then_right_one(self):
+        code, h, out = self.unlock("nope")
+        self.assertEqual(code, 401)
+        self.assertIsNone(h.get("Set-Cookie"))
+        code, h, out = self.unlock("pw-for-tests")
+        self.assertEqual(code, 200)
+        self.assertTrue(out["unlocked"])
+        cookie = self.cookie_of(h)
+        st = self.req("GET", "/api/admin", cookie=cookie)[2]
+        self.assertTrue(st["unlocked"])
+        self.assertGreater(st["until"], time.time() + 3600)
+        # Past the gate: the month endpoint now reaches its own checks.
+        self.assertEqual(self.req("GET", "/api/cards/month/bad", cookie=cookie)[0], 400)
+        # Lock clears the cookie.
+        code, h, _ = self.req("POST", "/api/admin/lock", b"{}", cookie=cookie)
+        self.assertEqual(code, 200)
+        self.assertIn("Max-Age=0", h.get("Set-Cookie"))
+
+    def test_cookie_is_bound_to_user_and_signature(self):
+        _, h, _ = self.unlock("pw-for-tests")
+        cookie = self.cookie_of(h)
+        self.assertFalse(self.req("GET", "/api/admin", cookie=cookie, user="bob")[2]["unlocked"])
+        exp, _, sig = cookie.partition("=")[2].partition(".")
+        forged = f"{app.ADMIN_COOKIE}={int(exp) + 1}.{sig}"
+        self.assertFalse(self.req("GET", "/api/admin", cookie=forged)[2]["unlocked"])
+        far = int(time.time()) + 10 * app.ADMIN_TTL
+        self.assertFalse(self.req("GET", "/api/admin", cookie=f"{app.ADMIN_COOKIE}={app.admin_token('alice', far)}")[2]["unlocked"])
+        old = int(time.time()) - 1
+        self.assertFalse(self.req("GET", "/api/admin", cookie=f"{app.ADMIN_COOKIE}={app.admin_token('alice', old)}")[2]["unlocked"])
+
+    def test_non_admins_cannot_unlock_or_see(self):
+        self.assertEqual(self.unlock("pw-for-tests", groups="users")[0], 403)
+        _, h, _ = self.unlock("pw-for-tests")
+        cookie = self.cookie_of(h)
+        # Leaving the admin group takes the financial pages away even with a valid cookie.
+        self.assertFalse(self.req("GET", "/api/admin", groups="users", cookie=cookie)[2]["unlocked"])
+        self.assertEqual(self.req("GET", "/api/topic/cards", groups="users", cookie=cookie)[0], 404)
+
+    def test_too_many_wrong_passwords(self):
+        for _ in range(app.ADMIN_TRIES):
+            self.assertEqual(self.unlock("nope")[0], 401)
+        self.assertEqual(self.unlock("pw-for-tests")[0], 429)
+        self.assertEqual(self.unlock("pw-for-tests", user="carol")[0], 200)
+
+    def test_bad_bodies_and_csrf(self):
+        self.assertEqual(self.req("POST", "/api/admin/unlock", b"[1]")[0], 400)
+        self.assertEqual(self.req("POST", "/api/admin/unlock", b'{"password": 5}')[0], 400)
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/admin/unlock", data=b'{"password":"pw-for-tests"}',
+                                     headers={"X-Authentik-Username": "alice", "X-Authentik-Groups": "homelab-admins",
+                                              "Content-Type": "text/plain"}, method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(e.exception.code, 403)
+
+    def test_not_configured(self):
+        app.ADMIN_PASSWORD = ""
+        self.assertEqual(self.unlock("")[0], 503)
+        self.assertFalse(self.req("GET", "/api/admin")[2]["configured"])
+
+    def test_missing_session_key_stays_locked(self):
+        _, h, _ = self.unlock("pw-for-tests")
+        cookie = self.cookie_of(h)
+        app.ADMIN_SESSION_KEY = b""
+        self.assertEqual(self.unlock("pw-for-tests")[0], 503)
+        st = self.req("GET", "/api/admin", cookie=cookie)[2]
+        self.assertEqual((st["unlocked"], st["configured"]), (False, False))
+
+    def test_gate_off_opens_the_financial_pages_to_admins(self):
+        app.ADMIN_GATE = False
+        st = self.req("GET", "/api/admin")[2]
+        self.assertEqual((st["gate"], st["unlocked"]), (False, True))
+        self.assertEqual(self.req("GET", "/api/cards/month/bad")[0], 400)
+        self.assertEqual(self.req("GET", "/api/admin", groups="users")[2]["unlocked"], False)
+        self.assertEqual(self.unlock("anything")[0], 200)
+
+    def test_stream_leaves_cards_out_while_locked(self):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=3) as c:
+            c.sendall(b"GET /api/stream?topics=cards HTTP/1.1\r\nHost: x\r\nX-Authentik-Username: alice\r\n"
+                      b"X-Authentik-Groups: homelab-admins\r\n\r\n")
+            self.assertIn(b"400", c.recv(200))
+
+
 if __name__ == "__main__":
     unittest.main()

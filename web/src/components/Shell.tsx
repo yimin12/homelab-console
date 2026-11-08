@@ -9,10 +9,11 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { motion } from "motion/react";
 import { spring } from "../lib/motion";
-import { navigate, PAGES, usePage, type Page } from "../lib/router";
+import { navigate, usePage, useVisiblePages, type Page } from "../lib/router";
 import { cacheAge, lastEventAt, useStreamStatus } from "../lib/stream";
 import { useWhoami } from "../lib/whoami";
 import { showPalette } from "./CommandPalette";
+import { AdminButton } from "./AdminDialog";
 import { IconBot, IconCard, IconFolder, IconGauge, IconHome, IconSearch, IconServer, IconSidebar, IconSpark } from "./icons";
 
 const ICONS: Record<Page["id"], typeof IconHome> = { home: IconHome, res: IconGauge, files: IconFolder, cards: IconCard, infra: IconServer, ai: IconSpark, agents: IconBot };
@@ -38,7 +39,7 @@ function useCollapsed(): [boolean, () => void] {
 }
 
 // Page shortcuts. Ignored while typing, with a modifier held, or when a dialog is open.
-function useKeys(page: Page) {
+function useKeys(page: Page, PAGES: Page[]) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || e.defaultPrevented) return;
@@ -62,16 +63,17 @@ function useKeys(page: Page) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [page]);
+  }, [page, PAGES]);
 }
 
 export function Shell({ children }: { children: ReactNode }) {
   const page = usePage();
   const status = useStreamStatus();
   const user = useWhoami();
+  const PAGES = useVisiblePages();
   const [collapsed, toggle] = useCollapsed();
   const width = collapsed ? 76 : 232;
-  useKeys(page);
+  useKeys(page, PAGES);
 
   return (
     <div className="relative min-h-screen">
@@ -132,6 +134,7 @@ export function Shell({ children }: { children: ReactNode }) {
               {!collapsed && <span className="truncate text-[13px] text-muted">{user}</span>}
             </div>
           )}
+          <AdminButton collapsed={collapsed} />
           <button onClick={toggle} title={collapsed ? "展开侧栏" : "收起侧栏"}
             className="flex h-9 items-center gap-3 rounded-md px-3 text-faint transition-colors hover:bg-white/5 hover:text-ink">
             <IconSidebar size={18} className="shrink-0" />
@@ -140,7 +143,7 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
       </aside>
 
-      <StatusLine page={page} status={status} user={user} left={width} />
+      <StatusLine page={page} pages={PAGES} status={status} user={user} left={width} />
 
       {/* Mobile bottom tabs */}
       <nav className="fixed right-3 bottom-[max(12px,env(safe-area-inset-bottom))] left-3 z-30 flex gap-1 rounded-2xl border border-line bg-[#0c0919] p-1.5 shadow-[0_-8px_24px_-8px_rgb(0_0_0/0.7)] md:hidden">
@@ -203,7 +206,7 @@ function Prompt({ page, status }: { page: Page; status: string }) {
 // tmux-style status line: session name, the pages as numbered windows (the current one starred),
 // then the stream state, seconds since the last event, the clock and the user. Only this small
 // component re-renders every second.
-function StatusLine({ page, status, user, left }: { page: Page; status: string; user: string; left: number }) {
+function StatusLine({ page, pages: PAGES, status, user, left }: { page: Page; pages: Page[]; status: string; user: string; left: number }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);

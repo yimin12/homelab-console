@@ -5,7 +5,8 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { Command } from "cmdk";
 import { AnimatePresence, motion } from "motion/react";
 import { spring } from "../lib/motion";
-import { navigate, PAGES } from "../lib/router";
+import { navigate, useVisiblePages } from "../lib/router";
+import { lockAdmin, showAdminUnlock, useAdmin } from "../lib/admin";
 import { useTopic } from "../lib/stream";
 import type { AppsTopic } from "../lib/types";
 import { IconArrow, IconSearch } from "./icons";
@@ -16,6 +17,8 @@ export const showPalette = () => openPalette();
 export function CommandPalette() {
   const [open, setOpen] = useState(false);
   const apps = useTopic<AppsTopic>("apps");
+  const PAGES = useVisiblePages();
+  const admin = useAdmin();
   openPalette = () => setOpen(true);
 
   useEffect(() => {
@@ -66,6 +69,14 @@ export function CommandPalette() {
                         <span className="num w-14 text-[12px] text-violet">agents</span>派任务给 Agents
                       </Command.Item>
                     </Command.Group>
+                    {admin.eligible && admin.gate && (
+                      <Command.Group heading="管理员" className="[&_[cmdk-group-heading]]:label [&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-2">
+                        <Command.Item value="admin 管理员模式 解锁 退出 lock unlock" className={item}
+                          onSelect={() => go(() => (admin.unlocked ? void lockAdmin().then((e) => e || navigate("/")) : showAdminUnlock()))}>
+                          <span className="num w-14 text-[12px] text-violet">admin</span>{admin.unlocked ? "退出管理员模式" : "进入管理员模式"}
+                        </Command.Item>
+                      </Command.Group>
+                    )}
                     <Command.Group heading="页面" className="[&_[cmdk-group-heading]]:label [&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-2">
                       {PAGES.map((p) => (
                         <Command.Item key={p.id} value={`page ${p.label} ${p.short}`} onSelect={() => go(() => navigate(p.path))} className={item}>

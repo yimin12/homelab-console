@@ -1,12 +1,14 @@
 // A handful of pages do not need a router library: the path lives in the History API.
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
+import { useAdmin } from "./admin";
 
-export type Page = { id: "home" | "res" | "files" | "cards" | "infra" | "ai" | "agents"; path: string; label: string; short: string };
+// admin: a financial page, shown only in admin mode (lib/admin.ts).
+export type Page = { id: "home" | "res" | "files" | "cards" | "infra" | "ai" | "agents"; path: string; label: string; short: string; admin?: boolean };
 export const PAGES: Page[] = [
   { id: "home", path: "/", label: "首页", short: "~" },
   { id: "res", path: "/resources", label: "资源", short: "res" },
   { id: "files", path: "/files", label: "文件", short: "files" },
-  { id: "cards", path: "/cards", label: "信用卡", short: "cards" },
+  { id: "cards", path: "/cards", label: "信用卡", short: "cards", admin: true },
   { id: "infra", path: "/infra", label: "基础设施", short: "infra" },
   { id: "ai", path: "/ai", label: "AI · 开发", short: "ai" },
   { id: "agents", path: "/agents", label: "Agents", short: "agents" },
@@ -31,4 +33,10 @@ export function usePage(): Page {
     () => location.pathname,
   );
   return PAGES.find((p) => p.path === path) ?? PAGES[0];
+}
+
+// The pages in the navigation: financial ones only in admin mode.
+export function useVisiblePages(): Page[] {
+  const { unlocked } = useAdmin();
+  return useMemo(() => (unlocked ? PAGES : PAGES.filter((p) => !p.admin)), [unlocked]);
 }

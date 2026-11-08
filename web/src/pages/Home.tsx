@@ -1,6 +1,7 @@
 // 首页 = the portal. One compact row about me (clock, weather, the globe with my cities), then every
 // app grouped, with key information from inside the apps that have an integration.
 import { useTopic } from "../lib/stream";
+import { useAdmin } from "../lib/admin";
 import { useWhoami } from "../lib/whoami";
 import type { AppsTopic, MeTopic } from "../lib/types";
 import { GreetingCard, WeatherCard } from "../widgets/weather";
@@ -28,6 +29,7 @@ export default function Home() {
   const me = useTopic<MeTopic>("me");
   const apps = useTopic<AppsTopic>("apps");
   const user = useWhoami();
+  const admin = useAdmin();
 
   return (
     <div className="rise grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-12">
@@ -46,7 +48,7 @@ export default function Home() {
           </div>
         ))}
       </div>
-      <CardsSummary />
+      {admin.unlocked && <CardsSummary />}
       {apps?.ok && Array.isArray(apps.groups) && Array.isArray(apps.apps)
         ? <Boundary label="apps" className="card mt-2 lg:col-span-12"><Portal data={apps} /></Boundary>
         : <Skeleton label="apps" className="lg:col-span-12" h={480} topic={apps} />}

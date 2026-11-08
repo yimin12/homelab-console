@@ -2,6 +2,8 @@
 
   GET /healthz                   liveness, no auth
   GET /api/whoami                the signed-in user (from Authentik's headers)
+  GET /api/admin                 admin mode: is the gate on, may this user unlock, is it unlocked
+  POST /api/admin/unlock         {"password": ...} -> admin cookie (finance pages); /api/admin/lock
   GET /api/topic/<name>          one snapshot, e.g. /api/topic/me
   GET /api/stream?topics=a,b     server-sent events: the current snapshot of each topic at once,
                                  then a new event whenever a topic's data changes
@@ -16,8 +18,10 @@ from inside the cluster. DEV_NO_AUTH=1 skips the check for local development.
 Topics are only loaded while someone is subscribed (or a snapshot is asked for), each on its own
 interval; a topic is pushed only when its JSON changed. Python standard library only.
 """
+import base64
 import concurrent.futures
 import hashlib
+import hmac
 import http.client
 import http.server
 import json
@@ -43,7 +47,50 @@ import filehub  # blocked(): the credential-path rule, shared with the file serv
 
 FILEHUB = os.environ.get("FILEHUB_URL", "http://filehub.dashboard.svc:8090")
 FILES_GROUP = os.environ.get("FILES_GROUP", "homelab-admins")
-ADMIN_TOPICS = {"cards"}  # personal data: streamed only to FILES_GROUP members
+ADMIN_TOPICS = {"cards"}  # financial data: streamed only in admin mode (finance_ok)
+
+# Admin mode. Financial pages (信用卡, Financial Brain/quant) are hidden until an admin (FILES_GROUP)
+# unlocks them with ADMIN_PASSWORD; no username, the Authentik login already says who it is. The
+# unlock is an HMAC-signed cookie (ADMIN_SESSION_KEY, shared by both replicas) that lasts ADMIN_TTL.
+# ADMIN_GATE=off turns the password step off: admins see the financial pages at once, as before.
+# Both values come from Secret dashboard/admin-gate (homelab scripts/dashboard_secrets.py); the gate
+# switch from ConfigMap dashboard/admin-gate (scripts/admin-gate.sh on|off).
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
+# No per-process fallback key: with two replicas it would unlock on one pod only. Missing key = locked.
+ADMIN_SESSION_KEY = os.environ.get("ADMIN_SESSION_KEY", "").encode()
+ADMIN_GATE = os.environ.get("ADMIN_GATE", "on").strip().lower() not in ("off", "0", "false", "no")
+_TTL = os.environ.get("ADMIN_TTL", "")
+ADMIN_TTL = int(_TTL) if _TTL.isascii() and _TTL.isdigit() and int(_TTL) >= 60 else 12 * 3600  # a bad value must not crash-loop
+ADMIN_RECHECK = 300  # a stream carrying financial topics ends this often, so a lock elsewhere takes effect
+ADMIN_COOKIE = "hl_admin"
+ADMIN_TRIES = 5  # wrong passwords allowed per user per ADMIN_TRY_WINDOW seconds
+ADMIN_TRY_WINDOW = 300
+_ADMIN_FAILS = {}  # username -> times of recent wrong passwords
+_ADMIN_LOCK = threading.Lock()
+
+
+def admin_token(username, exp):
+    msg = f"{username}|{exp}".encode()
+    sig = hmac.new(ADMIN_SESSION_KEY, msg, hashlib.sha256).digest()
+    return f"{exp}.{base64.urlsafe_b64encode(sig).decode().rstrip('=')}"
+
+
+def admin_until(username, cookie_header):
+    """Expiry (unix time) of a valid admin cookie for this user, or 0."""
+    if not ADMIN_SESSION_KEY:
+        return 0
+    for part in (cookie_header or "").split(";"):
+        name, _, value = part.strip().partition("=")
+        if name != ADMIN_COOKIE:
+            continue
+        exp = value.partition(".")[0]
+        if not (exp.isascii() and exp.isdigit()):
+            continue
+        exp = int(exp)
+        if time.time() < exp <= time.time() + ADMIN_TTL + 60 and \
+                hmac.compare_digest(value.encode(), admin_token(username, exp).encode()):
+            return exp
+    return 0
 OBSIDIAN_OPEN_URL = os.environ.get("OBSIDIAN_OPEN_URL", "http://obsidian.obsidian.svc:8765/open")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -384,8 +431,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "same-origin")
 
-    def send(self, code, body, ctype="application/json", cache="no-store", etag=None):
+    def send(self, code, body, ctype="application/json", cache="no-store", etag=None, cookies=()):
         self.send_response(code)
+        for c in cookies:
+            self.send_header("Set-Cookie", c)
         if self.close_connection:
             # Tell the proxy, so it does not put this connection back in its pool and send the
             # next request into a socket we are about to close.
@@ -432,9 +481,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(401, b'{"error":"unauthorized"}')
         if path == "/api/whoami":
             return self.send(200, json.dumps(user, ensure_ascii=False).encode())
+        if path == "/api/admin":
+            return self.send(200, json.dumps(self.admin_state()).encode())
         if path.startswith("/api/topic/"):
             topic = path[len("/api/topic/"):]
-            if topic not in TOPICS or (topic in ADMIN_TOPICS and not self.is_admin()):
+            if topic not in TOPICS or (topic in ADMIN_TOPICS and not self.finance_ok()):
                 return self.send(404, b'{"error":"unknown topic"}')
             return self.send(200, HUB.snapshot(topic) or b'{"ok":false}')
         if path == "/api/stream":
@@ -442,7 +493,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith("/api/files/"):
             return self.files_proxy(path[len("/api/files"):], query, user)
         if path.startswith("/api/cards/month/"):
-            if not self.files_admin():  # personal financial data: admins only
+            if not self.finance_admin():  # personal financial data: admin mode only
                 return
             m = path[len("/api/cards/month/"):]
             if not cards.MONTH_RE.fullmatch(m):
@@ -471,6 +522,67 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def is_admin(self):
         groups = [g.strip() for g in (self.headers.get("X-Authentik-Groups") or "").split("|")]
         return DEV_NO_AUTH or FILES_GROUP in groups
+
+    def finance_until(self):
+        """Admin mode: until when this request may see financial data (0 = not at all)."""
+        if not self.is_admin():
+            return 0
+        if not ADMIN_GATE or DEV_NO_AUTH:
+            return float("inf")
+        return admin_until((self.user() or {}).get("username", ""), self.headers.get("Cookie"))
+
+    def finance_ok(self):
+        return self.finance_until() > 0
+
+    def finance_admin(self):
+        """Like files_admin, for the financial pages: sends the 403 itself unless in admin mode."""
+        if self.finance_ok():
+            return True
+        self.send(403, '{"ok":false,"error":"需要先进入管理员模式","admin":true}'.encode())
+        return False
+
+    def admin_state(self):
+        until = self.finance_until()
+        return {"gate": ADMIN_GATE, "eligible": self.is_admin(), "unlocked": until > 0,
+                "until": None if until in (0, float("inf")) else int(until),
+                "configured": bool(ADMIN_PASSWORD and ADMIN_SESSION_KEY) or not ADMIN_GATE}
+
+    def admin_cookie(self, value, max_age):
+        return (f"{ADMIN_COOKIE}={value}; Path=/api; Max-Age={max_age}; HttpOnly; Secure; "
+                "SameSite=Strict")
+
+    def admin_unlock(self, user, body):
+        if not self.is_admin():
+            return self.send(403, '{"ok":false,"error":"只有管理员可以进入管理员模式"}'.encode())
+        if not ADMIN_GATE:
+            return self.send(200, json.dumps({"ok": True, **self.admin_state()}).encode())
+        if not (ADMIN_PASSWORD and ADMIN_SESSION_KEY):
+            return self.send(503, '{"ok":false,"error":"管理员密码还没配置"}'.encode())
+        name = user["username"]
+        now = time.time()
+        with _ADMIN_LOCK:
+            fails = [t for t in _ADMIN_FAILS.get(name, []) if now - t < ADMIN_TRY_WINDOW]
+            _ADMIN_FAILS[name] = fails
+            if len(fails) >= ADMIN_TRIES:
+                return self.send(429, '{"ok":false,"error":"密码错太多次，过几分钟再试"}'.encode())
+        try:
+            pw = json.loads(body or b"{}").get("password")
+        except (ValueError, AttributeError):
+            pw = None
+        if not isinstance(pw, str):
+            return self.send(400, b'{"ok":false,"error":"bad body"}')
+        # Compare digests, so the time taken says nothing about the password's length.
+        if not hmac.compare_digest(hashlib.sha256(pw.encode()).digest(),
+                                   hashlib.sha256(ADMIN_PASSWORD.encode()).digest()):
+            with _ADMIN_LOCK:
+                _ADMIN_FAILS.setdefault(name, []).append(now)
+            return self.send(401, '{"ok":false,"error":"密码不对"}'.encode())
+        with _ADMIN_LOCK:
+            _ADMIN_FAILS.pop(name, None)
+        exp = int(now) + ADMIN_TTL
+        out = {"ok": True, "gate": True, "eligible": True, "unlocked": True, "until": exp, "configured": True}
+        return self.send(200, json.dumps(out).encode(),
+                         cookies=[self.admin_cookie(admin_token(name, exp), ADMIN_TTL)])
 
     def files_admin(self):
         """Every machine's home directory is behind the 文件 page: admins only, not just any Authentik
@@ -703,8 +815,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not 0 <= n <= 64_000:
             return self.send(413 if n > 0 else 400, b'{"error":"bad length"}')
         body = self.rfile.read(n)
-        if path == "/api/cards/usage":  # 信用卡 page: record a benefit usage in Financial Brain (admins only)
-            if not self.files_admin():
+        if path == "/api/admin/unlock":
+            return self.admin_unlock(user, body)
+        if path == "/api/admin/lock":
+            return self.send(200, b'{"ok":true}', cookies=[self.admin_cookie("", 0)])
+        if path == "/api/cards/usage":  # 信用卡 page: record a benefit usage in Financial Brain (admin mode)
+            if not self.finance_admin():
                 return
             try:
                 payload = json.loads(body or b"{}")
@@ -736,8 +852,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self.send(code, out, ctype)
 
     def stream(self, raw):
-        # Personal data (card benefits) only for admins; other users simply do not get those topics.
-        topics = [t for t in raw.split(",") if t in TOPICS and (t not in ADMIN_TOPICS or self.is_admin())]
+        # Financial data (card benefits) only in admin mode; otherwise those topics are left out. A
+        # stream carrying them ends when the admin cookie expires, and the browser reconnects.
+        until = self.finance_until()
+        topics = [t for t in raw.split(",") if t in TOPICS and (t not in ADMIN_TOPICS or until > 0)]
+        if not any(t in ADMIN_TOPICS for t in topics):
+            until = float("inf")
+        else:  # re-present the cookie now and then: a lock (cookie cleared) in another tab then counts
+            until = min(until, time.time() + ADMIN_RECHECK)
         if not topics:
             return self.send(400, b'{"error":"no known topics"}')
         self.send_response(200)
@@ -753,7 +875,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if body:
                     self.event(t, body)
             self.wfile.flush()
-            while True:
+            while time.time() < until:
                 try:
                     t, body = q.get(timeout=HEARTBEAT)
                     self.event(t, body)
@@ -821,5 +943,7 @@ mimetypes.add_type("font/woff2", ".woff2")
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8080"))
+    if ADMIN_GATE and not (ADMIN_PASSWORD and ADMIN_SESSION_KEY):
+        print("admin mode: ADMIN_PASSWORD or ADMIN_SESSION_KEY missing, financial pages stay locked", flush=True)
     print(f"homelab-dashboard on :{port} (static {os.path.realpath(STATIC)})", flush=True)
     Server(("0.0.0.0", port), Handler).serve_forever()

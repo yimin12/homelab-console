@@ -99,3 +99,9 @@ export const WMO: Record<number, string> = {
   73: "中雪", 75: "大雪", 77: "雪粒", 80: "阵雨", 81: "阵雨", 82: "强阵雨", 85: "阵雪", 86: "阵雪",
   95: "雷雨", 96: "雷雨冰雹", 99: "雷雨冰雹",
 };
+export const IconLock = ({ size, ...p }: P) => (
+  <svg {...base(size)} {...p}><rect x="5" y="10.5" width="14" height="10" rx="2" /><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3M12 15v2" /></svg>
+);
+export const IconUnlock = ({ size, ...p }: P) => (
+  <svg {...base(size)} {...p}><rect x="5" y="10.5" width="14" height="10" rx="2" /><path d="M8 10.5V7.5a4 4 0 0 1 7.6-1.7M12 15v2" /></svg>
+);

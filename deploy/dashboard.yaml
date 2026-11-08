@@ -47,7 +47,14 @@ spec:
             - {name: PORT, value: "8080"}
           # Credentials for the app integrations (homelab scripts/dashboard_secrets.py).
           # integrations: app credentials; agents-hub (optional): AGENTS_TOKEN for the Agents page proxy.
-          envFrom: [{secretRef: {name: integrations}}, {secretRef: {name: agents-hub, optional: true}}]
+          # admin-gate Secret (optional): ADMIN_PASSWORD, ADMIN_SESSION_KEY for admin mode (financial pages).
+          # admin-gate ConfigMap (optional, not in git): ADMIN_GATE=on|off, set by scripts/admin-gate.sh.
+          # Without the Secret the financial pages stay locked; without the ConfigMap the gate is on.
+          envFrom:
+            - {secretRef: {name: integrations}}
+            - {secretRef: {name: agents-hub, optional: true}}
+            - {secretRef: {name: admin-gate, optional: true}}
+            - {configMapRef: {name: admin-gate, optional: true}}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           readinessProbe: {httpGet: {path: /healthz, port: 8080}, initialDelaySeconds: 3, periodSeconds: 10}
           livenessProbe: {httpGet: {path: /healthz, port: 8080}, initialDelaySeconds: 10, periodSeconds: 30}
