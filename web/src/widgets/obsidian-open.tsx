@@ -364,10 +364,13 @@ export function ObsidianPanel() {
 
       <div className={`flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-line px-3 py-1.5 text-[11px] ${min ? "hidden" : ""}`}>
         <span role="status" className={`min-w-0 flex-1 truncate max-md:basis-full ${result && !result.ok && phase === "frame" ? "text-amber" : "text-faint"}`}>
-          {phase === "frame" && loaded ? <>{status}<span className="max-md:hidden"> · 黑屏或要登录？</span></> : status}
+          {phase === "frame" && loaded ? <>{status}<span className="max-md:hidden"> · 黑屏就重新加载；要登录就在新窗口打开，登录后重新加载</span></> : status}
         </span>
         {phase === "frame"
-          ? <button type="button" className="btn shrink-0" onClick={toPreview}>只读预览</button>
+          ? <>
+              <button type="button" className="btn shrink-0" onClick={retry}>重新加载</button>
+              <button type="button" className="btn shrink-0" onClick={toPreview}>只读预览</button>
+            </>
           : phase === "preview" && <button type="button" className="btn shrink-0" onClick={toFrame}>{reason ? "重试" : "回到 Obsidian"}</button>}
         <a className="btn shrink-0" href={WEB} target="_blank" rel="noopener">在新窗口打开</a>
         {isMac && <a className="btn shrink-0" href={localLink(note.p)}>用本机 Obsidian 打开</a>}
