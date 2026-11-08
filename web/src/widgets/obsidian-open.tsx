@@ -242,8 +242,10 @@ export function ObsidianPanel() {
     return () => { alive = false; };
   }, [current, reloadKey]);
 
-  // A new note starts in 预览 with nothing pending.
+  // A new note starts in 预览 with nothing pending. A restore offer belongs to its own note only (it stays
+  // in sessionStorage and is offered again on the next visit).
   useEffect(() => {
+    if (current) setRestore((r) => (r && r.p === current ? r : null)); // (null: the mount, before the draft's note opens)
     setMode("view");
     setClash(null);
     setSide(null);
@@ -331,7 +333,7 @@ export function ObsidianPanel() {
   };
 
   const applyRestore = () => {
-    if (!restore || !doc) return;
+    if (!restore || !doc || restore.p !== doc.p) return;
     // The version the text was based on, not the one just read: a change made meanwhile still conflicts.
     setLoad((l) => (l && "doc" in l ? { ...l, doc: { ...l.doc, version: restore.version, base: restore.base, crlf: restore.crlf } } : l));
     setText(restore.text);
@@ -479,7 +481,7 @@ export function ObsidianPanel() {
             <button type="button" className="btn shrink-0" onClick={reLogin}>重新登录</button>
           </div>
         )}
-        {restore && doc && (
+        {restore && doc && restore.p === doc.p && (
           <div role="status" data-restore="" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-violet/10 px-3 py-2 text-[12px] text-ink">
             <span className="min-w-0 flex-1">重新登录前有未保存的修改（{new Date(restore.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}）</span>
             <button type="button" className="btn shrink-0" onClick={applyRestore}>恢复未保存的修改</button>

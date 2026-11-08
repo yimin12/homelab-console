@@ -63,6 +63,7 @@ const searches = new Map<string, { at: number; paths: Promise<string[]> }>();
 export function forgetLookups() {
   lists.clear();
   searches.clear();
+  resolved.clear();
 }
 
 // The file names in a folder of the vault ([] when it does not exist).
