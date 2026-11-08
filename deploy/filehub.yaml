@@ -8,7 +8,11 @@
 # since phase 3. NFS writes: media, reports and obsidian map every client to the dataset owner (mapall),
 # so uid 10001 writes as that owner; nas-a/b/c (root-owned Proxmox storage, maproot only) give uid 10001
 # an ACL (homelab scripts/setup_filehub.py --write). Writes to auto-start paths are refused in filehub.
-# "via": "tailscale" storages (the MacBook) stay hidden until FILEHUB_TS_SOCKS is set (develop.md 23.1).
+# "via": "tailscale" storages (the MacBook) are reached through the tailscale sidecar below: userspace
+# networking (no NET_ADMIN, no tun), a SOCKS5 proxy on 127.0.0.1:1055 that rclone's sftp uses
+# (FILEHUB_TS_SOCKS). Node "filehub", tag:filehub; the tailnet ACL lets it reach only mbp:22. Its state
+# is on the filehub-state PVC (/state/tailscale), so it joined once with the one-off auth key from
+# Secret filehub-tailscale (optional, deleted after the first join) and survives restarts without it.
 # Only the dashboard pods may reach it (homelab 84-dashboard.yaml: NetworkPolicy and AuthorizationPolicy).
 # Secret filehub-ssh (key, known_hosts) comes from homelab scripts/setup_filehub.py. PVC filehub-state
 # (jobs, audit log; local-path on k8s02) comes from homelab 84-dashboard.yaml.
@@ -237,6 +241,7 @@ spec:
             - {name: PORT, value: "8090"}
             - {name: FILEHUB_STORAGES, value: /config/storages.json}
             - {name: FILEHUB_STATE, value: /state/filehub.db}
+            - {name: FILEHUB_TS_SOCKS, value: "127.0.0.1:1055"}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           readinessProbe: {httpGet: {path: /healthz, port: 8090}, initialDelaySeconds: 3, periodSeconds: 10}
           livenessProbe: {httpGet: {path: /healthz, port: 8090}, initialDelaySeconds: 10, periodSeconds: 30}
@@ -257,7 +262,28 @@ spec:
             - {name: nas-skills, mountPath: /mnt/nas/nas-skills, readOnly: true}
             - {name: app-immich, mountPath: /mnt/nas/app-immich, readOnly: true}
             - {name: app-paperless, mountPath: /mnt/nas/app-paperless, readOnly: true}
+        - name: tailscale
+          image: tailscale/tailscale:v1.104.4@sha256:ed6480b33c6eb67c9cbd203ed42b9fb57e361986725b6856def71b7a3d9e276c
+          env:
+            - {name: TS_USERSPACE, value: "true"}
+            - {name: TS_SOCKS5_SERVER, value: "127.0.0.1:1055"}
+            - {name: TS_HOSTNAME, value: filehub}
+            - {name: TS_STATE_DIR, value: /state/tailscale}
+            - {name: TS_KUBE_SECRET, value: ""}  # state on the PVC, not in a Secret (no RBAC needed)
+            - {name: TS_SOCKET, value: /tmp/tailscaled.sock}
+            - {name: TS_AUTH_ONCE, value: "true"}  # log in only when the state has no node yet
+            - {name: TS_EXTRA_ARGS, value: "--advertise-tags=tag:filehub"}
+            - name: TS_AUTHKEY
+              valueFrom: {secretKeyRef: {name: filehub-tailscale, key: authkey, optional: true}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: state, mountPath: /state}
+            - {name: ts-tmp, mountPath: /tmp}
       volumes:
+        - {name: ts-tmp, emptyDir: {sizeLimit: 64Mi}}
         - {name: config, configMap: {name: filehub-config}}
         - {name: ssh, secret: {secretName: filehub-ssh, defaultMode: 0440}}
         - {name: tmp, emptyDir: {sizeLimit: 1Gi}}
