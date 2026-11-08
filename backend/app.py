@@ -93,6 +93,9 @@ def admin_until(username, cookie_header):
             return exp
     return 0
 OBSIDIAN_OPEN_URL = os.environ.get("OBSIDIAN_OPEN_URL", "http://obsidian.obsidian.svc:8765/open")
+# The same helper reports whether the web Obsidian (Selkies on :3000, the compositor, the app) is up;
+# the dashboard may reach nothing but :8765 in that pod (AuthorizationPolicy dashboard-only-open).
+OBSIDIAN_HEALTH_URL = os.environ.get("OBSIDIAN_HEALTH_URL", "http://obsidian.obsidian.svc:8765/healthz")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.environ.get("STATIC_DIR", os.path.join(HERE, "..", "web", "dist"))
@@ -104,7 +107,10 @@ AGENTS_URL = os.environ.get("AGENTS_URL", "http://hub.agents.svc:8080")
 AGENTS_TOKEN = os.environ.get("AGENTS_TOKEN", "")
 # media-src blob: is for the 文件 page's transcoded videos: hls.js feeds the <video> through Media
 # Source Extensions, whose object URL is a blob:. Nothing else on the page creates media blobs.
+# frame-src: the 文件 page shows Obsidian notes in a panel that frames the web Obsidian; 'self' keeps the
+# PDF preview (an iframe of /api/files/file), which default-src allowed until frame-src was set.
 CSP = ("default-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; "
+       "frame-src 'self' https://obsidian.dev.example.com; "
        "font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
@@ -514,6 +520,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.stream(urllib.parse.parse_qs(query).get("topics", [""])[0])
         if path.startswith("/api/files/"):
             return self.files_proxy(path[len("/api/files"):], query, user)
+        if path == "/api/obsidian/health":
+            if not self.files_admin():
+                return
+            return self.obsidian_health()
         if path.startswith("/api/cards/month/"):
             if not self.finance_admin():  # personal financial data: admin mode only
                 return
@@ -819,6 +829,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(e.code, e.read()[:2000])
         except Exception:
             return self.send(502, '{"ok":false,"error":"连不上 Obsidian"}'.encode())
+
+    def obsidian_health(self):
+        """The 文件 page's Obsidian panel asks this before it frames the web Obsidian, and falls back to a
+        read-only preview when the answer is not ok. The helper's own JSON: ok, web, selkies, display, app."""
+        try:
+            with urllib.request.urlopen(OBSIDIAN_HEALTH_URL, timeout=5) as r:
+                out = json.loads(r.read(4000))
+        except Exception:
+            return self.send(200, '{"ok":false,"error":"连不上 Obsidian"}'.encode())
+        if not isinstance(out, dict):
+            return self.send(200, b'{"ok":false,"error":"bad answer"}')
+        keep = {k: out[k] is True for k in ("ok", "web", "selkies", "display", "app") if k in out}
+        keep["ok"] = keep.get("ok", False) and all(keep.values())
+        return self.send(200, json.dumps(keep).encode())
 
     def do_POST(self):
         if not self.body_guard("POST"):

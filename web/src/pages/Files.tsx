@@ -13,7 +13,7 @@ import { spring } from "../lib/motion";
 import type { FileAudit, FileEntry, FileJob, FileRef, FileStorage } from "../lib/types";
 import { bytes } from "../widgets/infra/kit";
 import { FileSearch, SpacePanel } from "../widgets/files-find";
-import { isObsidianNote, ObsidianToast, openInObsidian } from "../widgets/obsidian-open";
+import { isObsidianNote, ObsidianPanel, openInObsidian } from "../widgets/obsidian-open";
 import { VideoPreview } from "../widgets/video-preview";
 
 const api = (path: string, q: Record<string, string>) => `/api/files${path}?${new URLSearchParams(q)}`;
@@ -639,7 +639,7 @@ export default function Files() {
         </div>
       </div>
       <Preview target={preview} back={previewBack} onClose={() => setPreview(null)} />
-      <ObsidianToast />
+      <ObsidianPanel />
       <AuditLog open={showLog} onClose={() => setShowLog(false)} label={label} />
       <SpaceSheet target={space} onClose={() => setSpace(null)} label={label} onGo={(p) => setSpace((x) => (x ? { ...x, p } : x))} />
       {askNode}

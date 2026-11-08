@@ -118,7 +118,11 @@ class AuthAndStatic(Base):
         code, headers, body = self.get("/infra")
         self.assertEqual(code, 200)
         self.assertIn(b"<!doctype html>", body)
-        self.assertIn("default-src 'self'", headers["Content-Security-Policy"])
+        csp = headers["Content-Security-Policy"]
+        self.assertIn("default-src 'self'", csp)
+        self.assertIn("frame-ancestors 'none'", csp)
+        # Only the web Obsidian (文件 page panel) and the page's own PDF preview may be framed.
+        self.assertEqual([d for d in csp.split("; ") if d.startswith("frame-src")], ["frame-src 'self' https://obsidian.dev.example.com"])
         self.assertEqual(self.get("/nope.js")[0], 404)
 
     def test_hashed_assets_are_immutable(self):
@@ -399,6 +403,46 @@ class FilesProxy(Base):
             self.assertEqual(call({"p": "AI/a.md"})[0], 502)                         # Obsidian unreachable
         finally:
             app.OBSIDIAN_OPEN_URL = saved
+
+    def test_obsidian_health(self):
+        answer = {}
+
+        class O(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                answer["path"] = self.path
+                out = answer["body"]
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), O)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        saved, app.OBSIDIAN_HEALTH_URL = app.OBSIDIAN_HEALTH_URL, f"http://127.0.0.1:{srv.server_address[1]}/healthz"
+        try:
+            get = lambda groups="homelab-admins": self.req("GET", "/api/obsidian/health", None, {}, groups)
+            answer["body"] = b'{"ok": true, "web": true, "selkies": true, "display": true, "app": true, "x": "<b>"}'
+            self.assertEqual(get(groups="users")[0], 403)                             # not an admin
+            self.assertNotIn("path", answer)
+            code, out = get()
+            self.assertEqual((code, json.loads(out)), (200, {"ok": True, "web": True, "selkies": True, "display": True, "app": True}))
+            self.assertEqual(answer["path"], "/healthz")
+            # Any part down -> not ok, even if the helper said ok; only booleans pass through.
+            answer["body"] = b'{"ok": true, "web": true, "selkies": true, "display": false, "app": "yes"}'
+            self.assertEqual(json.loads(get()[1]), {"ok": False, "web": True, "selkies": True, "display": False, "app": False})
+            answer["body"] = b'{"ok": true}'                                           # older helper: only ok
+            self.assertEqual(json.loads(get()[1]), {"ok": True})
+            answer["body"] = b'not json'
+            self.assertEqual(json.loads(get()[1])["ok"], False)
+            srv.shutdown()
+            srv.server_close()
+            code, out = get()                                                          # helper unreachable
+            self.assertEqual((code, json.loads(out)["ok"]), (200, False))
+        finally:
+            app.OBSIDIAN_HEALTH_URL = saved
 
     def test_upload(self):
         data = os.urandom(700_000)
