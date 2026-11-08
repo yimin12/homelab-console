@@ -9,6 +9,7 @@ import { GlobeCard } from "../widgets/globe";
 import { Portal } from "../widgets/portal";
 import { MediaRow } from "../widgets/media";
 import { CardsSummary } from "../widgets/cards-summary";
+import { StocksSummary } from "../widgets/stocks-summary";
 import { CodeSummary } from "../widgets/code-summary";
 import { Boundary } from "../components/Boundary";
 import { usePendingText } from "../components/Pending";
@@ -50,6 +51,7 @@ export default function Home() {
         ))}
       </div>
       {admin.unlocked && <CardsSummary />}
+      {admin.unlocked && <StocksSummary />}
       <CodeSummary />
       {apps?.ok && Array.isArray(apps.groups) && Array.isArray(apps.apps)
         ? <Boundary label="apps" className="card mt-2 lg:col-span-12"><Portal data={apps} /></Boundary>

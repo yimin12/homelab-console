@@ -179,6 +179,19 @@ export type CardsTopic = { ok: boolean; at: number; stale?: boolean; month: stri
   totals: { amount: number; used: number; remaining: number }; cards: CreditCard[];
   expiring: (CardBenefit & { card: string; issuer: string })[] };
 
+// Topic "stocks" (backend/stocks.py): the Financial Brain stock portfolio, read only. Money in cents;
+// null = not reported (shown as "—", never 0).
+export type StockOption = { underlying: string; expiry: string; type: "call" | "put"; strike: number };
+export type StockHolding = { symbol: string; description: string; class: "security" | "option"; option: StockOption | null;
+  quantity: number | null; price: number | null; value: number; cost_basis: number | null; unrealized: number | null;
+  day_change: number | null; weight: number; brokers: string[] };
+export type StockAccount = { broker: string; label: string; source: string; as_of: string | null; value: number; cash: number; positions: number; warnings: number };
+export type StockSync = { provider: string; status: string; message: string | null; checked_at: string | null; credential_expires_on: string | null };
+export type StocksTopic = { ok: boolean; at: number; stale?: boolean; error?: string;
+  totals: { value: number; cash: number; cost_basis: number | null; unrealized: number | null; day_change: number | null;
+    missing_cost: number; missing_day_change: number };
+  accounts: StockAccount[]; holdings: StockHolding[]; sync: StockSync[] };
+
 // Topic "code" (backend/repos.py): the deploying repositories and every recent commit's stages.
 export type CodeStageState = "done" | "skipped" | "running" | "waiting" | "failed" | "cancelled" | "unknown" | "na" | null;
 export type CodeStageName = "commit" | "check" | "image" | "scan" | "deploy" | "live";

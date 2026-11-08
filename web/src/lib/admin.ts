@@ -1,4 +1,4 @@
-// Admin mode: the financial pages (信用卡 and the Financial Brain summary on 首页) stay hidden until
+// Admin mode: the financial pages (信用卡, 股票 and the Financial Brain summary on 首页) stay hidden until
 // an admin unlocks them with the admin password (backend/app.py admin_unlock). The unlock is an
 // HttpOnly cookie the server checks on every financial request, so hiding here is only the view:
 // the data itself never reaches a locked browser. ADMIN_GATE=off on the server skips the password.
@@ -8,7 +8,7 @@ import { forgetTopic } from "./stream";
 // known: false until the server has answered once (pages wait instead of flashing the lock).
 export type AdminState = { gate: boolean; eligible: boolean; unlocked: boolean; until: number | null; configured: boolean; known?: boolean };
 
-const FINANCE_TOPICS = ["cards"];
+const FINANCE_TOPICS = ["cards", "stocks"];
 let state: AdminState = { gate: true, eligible: false, unlocked: false, until: null, configured: true };
 let loaded = false;
 let inflight: Promise<void> | null = null;

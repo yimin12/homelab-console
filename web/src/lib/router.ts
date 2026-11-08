@@ -3,12 +3,13 @@ import { useMemo, useSyncExternalStore } from "react";
 import { useAdmin } from "./admin";
 
 // admin: a financial page, shown only in admin mode (lib/admin.ts).
-export type Page = { id: "home" | "res" | "files" | "cards" | "infra" | "ai" | "agents" | "code"; path: string; label: string; short: string; admin?: boolean };
+export type Page = { id: "home" | "res" | "files" | "cards" | "stocks" | "infra" | "ai" | "agents" | "code"; path: string; label: string; short: string; admin?: boolean };
 export const PAGES: Page[] = [
   { id: "home", path: "/", label: "首页", short: "~" },
   { id: "res", path: "/resources", label: "资源", short: "res" },
   { id: "files", path: "/files", label: "文件", short: "files" },
   { id: "cards", path: "/cards", label: "信用卡", short: "cards", admin: true },
+  { id: "stocks", path: "/stocks", label: "股票", short: "stocks", admin: true },
   { id: "infra", path: "/infra", label: "基础设施", short: "infra" },
   { id: "ai", path: "/ai", label: "AI · 开发", short: "ai" },
   { id: "agents", path: "/agents", label: "Agents", short: "agents" },

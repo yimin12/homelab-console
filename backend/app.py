@@ -44,13 +44,14 @@ import integrations
 import repos
 import resources
 import sources
+import stocks
 import filehub  # blocked(): the credential-path rule, shared with the file service
 
 FILEHUB = os.environ.get("FILEHUB_URL", "http://filehub.dashboard.svc:8090")
 FILES_GROUP = os.environ.get("FILES_GROUP", "homelab-admins")
-ADMIN_TOPICS = {"cards"}  # financial data: streamed only in admin mode (finance_ok)
+ADMIN_TOPICS = {"cards", "stocks"}  # financial data: streamed only in admin mode (finance_ok)
 
-# Admin mode. Financial pages (信用卡, Financial Brain/quant) are hidden until an admin (FILES_GROUP)
+# Admin mode. Financial pages (信用卡, 股票, Financial Brain/quant) are hidden until an admin (FILES_GROUP)
 # unlocks them with ADMIN_PASSWORD; no username, the Authentik login already says who it is. The
 # unlock is an HMAC-signed cookie (ADMIN_SESSION_KEY, shared by both replicas) that lasts ADMIN_TTL.
 # ADMIN_GATE=off turns the password step off: admins see the financial pages at once, as before.
@@ -346,6 +347,8 @@ TOPICS = {
     # 资源 page (resources.py): every machine's CPU, memory, disk, network and GPU.
     # 信用卡 page (cards.py): this month's card benefits from Financial Brain.
     "cards": (60, lambda: sources.CACHE.get("cards", 60, cards.load_cards)),
+    # 股票 page (stocks.py): the Financial Brain stock portfolio, read only (one upstream GET).
+    "stocks": (60, lambda: sources.CACHE.get("stocks", 60, stocks.load_stocks)),
     "resources": (20, lambda: sources.CACHE.get("resources", 15, resources.load_resources)),
     # Key information from inside each app, for the launcher's info cards (integrations.py).
     "appinfo": (60, lambda: {"ok": True, "at": int(time.time()), **integrations.load_appinfo()}),

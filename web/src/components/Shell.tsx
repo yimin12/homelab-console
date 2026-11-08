@@ -14,9 +14,9 @@ import { cacheAge, lastEventAt, useStreamStatus } from "../lib/stream";
 import { useWhoami } from "../lib/whoami";
 import { showPalette } from "./CommandPalette";
 import { AdminButton } from "./AdminDialog";
-import { IconBot, IconCard, IconCode, IconFolder, IconGauge, IconHome, IconSearch, IconServer, IconSidebar, IconSpark } from "./icons";
+import { IconBot, IconCard, IconChart, IconCode, IconFolder, IconGauge, IconHome, IconSearch, IconServer, IconSidebar, IconSpark } from "./icons";
 
-const ICONS: Record<Page["id"], typeof IconHome> = { home: IconHome, res: IconGauge, files: IconFolder, cards: IconCard, infra: IconServer, ai: IconSpark, agents: IconBot, code: IconCode };
+const ICONS: Record<Page["id"], typeof IconHome> = { home: IconHome, res: IconGauge, files: IconFolder, cards: IconCard, stocks: IconChart, infra: IconServer, ai: IconSpark, agents: IconBot, code: IconCode };
 
 function useCollapsed(): [boolean, () => void] {
   const [c, setC] = useState(() => {
@@ -180,6 +180,7 @@ const COMMANDS: Record<Page["id"], string> = {
   res: "htop --every-host --tree",
   files: "rclone lsf --all-remotes",
   cards: "benefits --month now --left",
+  stocks: "portfolio --all-brokers --read-only",
   infra: "kubectl get nodes,pvc --watch",
   ai: "claude usage --by machine --30d",
   agents: "agents --router haiku --workers k8s",

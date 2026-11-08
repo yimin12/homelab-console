@@ -701,6 +701,7 @@ class AdminMode(Base):
         self.assertEqual(self.req("GET", "/api/topic/cards")[0], 404)
         self.assertEqual(self.req("GET", "/api/cards/month/2026-11")[0], 403)
         self.assertEqual(self.req("POST", "/api/cards/usage", b"{}")[0], 403)
+        self.assertEqual(self.req("GET", "/api/topic/stocks")[0], 404)  # 股票: same gate as 信用卡
 
     def test_wrong_password_then_right_one(self):
         code, h, out = self.unlock("nope")
@@ -739,6 +740,7 @@ class AdminMode(Base):
         # Leaving the admin group takes the financial pages away even with a valid cookie.
         self.assertFalse(self.req("GET", "/api/admin", groups="users", cookie=cookie)[2]["unlocked"])
         self.assertEqual(self.req("GET", "/api/topic/cards", groups="users", cookie=cookie)[0], 404)
+        self.assertEqual(self.req("GET", "/api/topic/stocks", groups="users", cookie=cookie)[0], 404)
 
     def test_too_many_wrong_passwords(self):
         for _ in range(app.ADMIN_TRIES):
@@ -787,6 +789,29 @@ class AdminMode(Base):
     def test_stream_leaves_cards_out_while_locked(self):
         with socket.create_connection(("127.0.0.1", self.port), timeout=3) as c:
             c.sendall(b"GET /api/stream?topics=cards HTTP/1.1\r\nHost: x\r\nX-Authentik-Username: alice\r\n"
+                      b"X-Authentik-Groups: homelab-admins\r\n\r\n")
+            self.assertIn(b"400", c.recv(200))
+
+    def test_stocks_admin_get_only(self):
+        """股票 is one read-only topic: admins in admin mode get it, nothing can write through it."""
+        import stocks
+        saved, stocks.QUANT_API = stocks.QUANT_API, "http://127.0.0.1:9"  # upstream down: a clean ok:false
+        try:
+            _, h, _ = self.unlock("pw-for-tests")
+            cookie = self.cookie_of(h)
+            code, _, body = self.req("GET", "/api/topic/stocks", cookie=cookie)
+            self.assertEqual(code, 200)
+            self.assertFalse(body["ok"])
+            for path in ("/api/topic/stocks", "/api/stocks", "/api/stocks/sync", "/api/stock/portfolio"):
+                self.assertEqual(self.req("POST", path, b"{}", cookie=cookie)[0], 404, path)
+            self.assertEqual(self.req("GET", "/api/stocks", cookie=cookie)[0], 404)
+        finally:
+            stocks.QUANT_API = saved
+            app.sources.CACHE.data.pop("stocks", None)
+
+    def test_stream_leaves_stocks_out_while_locked(self):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=3) as c:
+            c.sendall(b"GET /api/stream?topics=stocks HTTP/1.1\r\nHost: x\r\nX-Authentik-Username: alice\r\n"
                       b"X-Authentik-Groups: homelab-admins\r\n\r\n")
             self.assertIn(b"400", c.recv(200))
 

@@ -16,6 +16,9 @@ export const IconServer = ({ size, ...p }: P) => (
 export const IconCard = ({ size, ...p }: P) => (
   <svg {...base(size)} {...p}><rect x="3" y="5.5" width="18" height="13" rx="2.5" /><path d="M3 10h18M7 15h3" /></svg>
 );
+export const IconChart = ({ size, ...p }: P) => (
+  <svg {...base(size)} {...p}><path d="M3 20h18" /><path d="m4 15 5-5 4 3 7-7" /><path d="M15 6h5v5" /></svg>
+);
 export const IconFolder = ({ size, ...p }: P) => (
   <svg {...base(size)} {...p}><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2h8.5A1.5 1.5 0 0 1 21 9.5v8A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z" /></svg>
 );
