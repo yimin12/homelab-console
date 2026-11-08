@@ -121,8 +121,8 @@ class AuthAndStatic(Base):
         csp = headers["Content-Security-Policy"]
         self.assertIn("default-src 'self'", csp)
         self.assertIn("frame-ancestors 'none'", csp)
-        # Only the web Obsidian (文件 page panel) and the page's own PDF preview may be framed.
-        self.assertEqual([d for d in csp.split("; ") if d.startswith("frame-src")], ["frame-src 'self' https://obsidian.dev.example.com"])
+        # Only the page's own PDF preview may be framed (the Obsidian panel no longer frames the web Obsidian).
+        self.assertEqual([d for d in csp.split("; ") if d.startswith("frame-src")], ["frame-src 'self'"])
         self.assertEqual(self.get("/nope.js")[0], 404)
 
     def test_hashed_assets_are_immutable(self):
@@ -326,6 +326,13 @@ class FilesProxy(Base):
                 self.reply(200, b'{"ok":true}')
 
             def do_GET(self):  # /events: one event, a pause, then a second one
+                if self.path.startswith("/file?"):  # a note, with its version for the editor's if_match
+                    self.send_response(200)
+                    self.send_header("ETag", '"123-2"')
+                    self.send_header("Content-Type", "text/markdown")
+                    self.send_header("Content-Length", "2")
+                    self.end_headers()
+                    return self.wfile.write(b"v1")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Connection", "close")
@@ -452,6 +459,16 @@ class FilesProxy(Base):
         code, _ = self.req("PUT", "/api/files/upload?s=a&p=&name=x.bin", data, {"X-Requested-With": "dashboard"})
         self.assertEqual(code, 200)
         self.assertEqual((self.seen["method"], self.seen["path"], self.seen["body"]), ("PUT", "/upload?s=a&p=&name=x.bin", data))
+
+    def test_note_version_round_trip(self):
+        """The Obsidian notes editor: /file's ETag reaches the page, and its if_match reaches filehub."""
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/files/file?s=nas-obsidian&p=a.md",
+                                     headers={"X-Authentik-Username": "alice", "X-Authentik-Groups": "homelab-admins"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            self.assertEqual((r.read(), r.headers["ETag"]), (b"v1", '"123-2"'))
+        q = "/api/files/upload?s=nas-obsidian&p=&name=a.md&overwrite=1&if_match=123-2"
+        self.assertEqual(self.req("PUT", q, b"v2", {"X-Requested-With": "dashboard"})[0], 200)
+        self.assertEqual(self.seen["path"], q[len("/api/files"):])
 
     def test_early_answer_is_relayed(self):
         code, out = self.req("PUT", "/api/files/upload?refuse=1", os.urandom(5 << 20), {"X-Requested-With": "dashboard"})

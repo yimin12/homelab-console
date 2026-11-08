@@ -107,10 +107,11 @@ AGENTS_URL = os.environ.get("AGENTS_URL", "http://hub.agents.svc:8080")
 AGENTS_TOKEN = os.environ.get("AGENTS_TOKEN", "")
 # media-src blob: is for the 文件 page's transcoded videos: hls.js feeds the <video> through Media
 # Source Extensions, whose object URL is a blob:. Nothing else on the page creates media blobs.
-# frame-src: the 文件 page shows Obsidian notes in a panel that frames the web Obsidian; 'self' keeps the
-# PDF preview (an iframe of /api/files/file), which default-src allowed until frame-src was set.
+# frame-src 'self': the 文件 page's PDF preview (an iframe of /api/files/file). Nothing else is framed: the
+# Obsidian notes panel renders notes itself (it framed the web Obsidian until 2026-11-07, which Authentik's
+# login page, X-Frame-Options DENY, refused).
 CSP = ("default-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; "
-       "frame-src 'self' https://obsidian.dev.example.com; "
+       "frame-src 'self'; "
        "font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
@@ -646,7 +647,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with up:
             self.send_response(up.status if hasattr(up, "status") else up.code)
             for h in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Content-Disposition",
-                      "Content-Security-Policy", "X-Content-Type-Options", "Cache-Control"):
+                      "Content-Security-Policy", "X-Content-Type-Options", "Cache-Control", "ETag"):  # ETag: the note editor's if_match
                 if up.headers.get(h):
                     self.send_header(h, up.headers[h])
             if not up.headers.get("Content-Length"):  # HTTP/1.1 keep-alive needs a length; else end with the body
@@ -831,8 +832,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(502, '{"ok":false,"error":"连不上 Obsidian"}'.encode())
 
     def obsidian_health(self):
-        """The 文件 page's Obsidian panel asks this before it frames the web Obsidian, and falls back to a
-        read-only preview when the answer is not ok. The helper's own JSON: ok, web, selkies, display, app."""
+        """Whether the web Obsidian is up (the helper's own JSON: ok, web, selkies, display, app). The notes
+        panel used it when it framed the web Obsidian; it renders notes itself since 2026-11-07, and this
+        stays as a cheap diagnostic (curl /api/obsidian/health)."""
         try:
             with urllib.request.urlopen(OBSIDIAN_HEALTH_URL, timeout=5) as r:
                 out = json.loads(r.read(4000))

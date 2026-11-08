@@ -1,9 +1,21 @@
-// A small, safe Markdown renderer for the read-only preview of Obsidian notes (文件 page panel, used
-// when the web Obsidian cannot be shown). It builds React elements only: no innerHTML, raw HTML in a
-// note shows as text, and links open only for http(s). It covers what notes in the vault use:
-// front matter, headings, lists and tasks, quotes and Obsidian callouts, code, tables, rules,
-// emphasis, ==highlights==, [[wikilinks]], #tags. A .canvas file shows its cards in reading order.
+// A small, safe Markdown renderer for Obsidian notes (the 文件 page's notes panel, obsidian-open.tsx).
+// It builds React elements only: no innerHTML, raw HTML in a note shows as text, and external links
+// open only for http(s). It covers what notes in the vault use: front matter, headings, lists and tasks,
+// quotes and Obsidian callouts, code, tables, rules, emphasis, ==highlights==, [[wikilinks]], embeds,
+// images, #tags. A .canvas file shows its cards in reading order.
+//
+// Links into the vault are the caller's: with an MdCtx, [[target|alias]], [text](relative/path.md),
+// ![[file]] and ![alt](relative/path.png) are handed to it (it resolves them and renders a button or an
+// image); without one they show as plain text. External images are not loaded (the page's CSP allows
+// only its own origin), they show as a link.
 import type { ReactNode } from "react";
+
+export type MdCtx = {
+  /** [[target|alias]] (wiki: true) or [label](target) with a vault path (wiki: false, target URL-decoded). */
+  link: (target: string, label: ReactNode, wiki: boolean, key: number) => ReactNode;
+  /** ![[target|size]] (wiki: true) or ![alt](target) with a vault path (wiki: false, target URL-decoded). */
+  embed: (target: string, alt: string, width: number | null, wiki: boolean, key: number) => ReactNode;
+};
 
 type Block =
   | { t: "front"; text: string }
@@ -22,7 +34,7 @@ const QUOTE = /^\s{0,3}>/;
 const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
 const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 const indent = (s: string) => s.match(/^\s*/)![0].replace(/\t/g, "    ").length;
-const cells = (s: string) => s.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+const cells = (s: string) => s.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim()); // \| inside a cell ([[a\|b]]) is not a column
 const startsBlock = (l: string, next?: string) =>
   FENCE.test(l) || HEADING.test(l) || HR.test(l) || QUOTE.test(l) || ITEM.test(l) || (l.includes("|") && next !== undefined && TABLE_RULE.test(next));
 
@@ -117,11 +129,17 @@ const INLINE = new RegExp([
 ].join("|"), "gu");
 
 const safeHref = (u: string) => (/^https?:\/\//i.test(u) ? u : null);
+// A link target that is a path in the vault: not a URL of any scheme, not a bare #fragment.
+const vaultPath = (u: string) => {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(u) || u.startsWith("#") || u.startsWith("//")) return null;
+  try { return decodeURIComponent(u); } catch { return u; }
+};
+const size = (s: string | undefined) => (s && /^\d{1,4}(x\d{1,4})?$/.test(s) ? parseInt(s, 10) : null);
 const ext = (href: string, label: ReactNode, key: number) => (
   <a key={key} href={href} target="_blank" rel="noopener noreferrer" className="text-blue underline decoration-blue/40 underline-offset-2 hover:decoration-blue">{label}</a>
 );
 
-function inline(text: string, depth = 0): ReactNode[] {
+function inline(text: string, ctx?: MdCtx, depth = 0): ReactNode[] {
   const out: ReactNode[] = [];
   let last = 0;
   let k = 0;
@@ -129,16 +147,27 @@ function inline(text: string, depth = 0): ReactNode[] {
   for (let m = re.exec(text); m; m = re.exec(text)) {
     if (m.index > last) out.push(text.slice(last, m.index));
     last = m.index + m[0].length;
-    const nest = (s: string) => (depth < 6 ? inline(s, depth + 1) : s);
+    const nest = (s: string) => (depth < 6 ? inline(s, ctx, depth + 1) : s);
     if (m[2] !== undefined) out.push(<code key={k++} className="rounded bg-white/5 px-1 py-px text-[0.92em] text-pink">{m[2]}</code>);
-    else if (m[3] !== undefined) out.push(<span key={k++} className="text-faint">〔嵌入 {m[3].split("|")[0]}〕</span>);
-    else if (m[4] !== undefined) {
-      const [target, alias] = m[4].split("|");
-      out.push(<span key={k++} className="text-violet" title={target}>{alias || target}</span>);
-    } else if (m[6] !== undefined) out.push(<span key={k++} className="text-faint">〔图片 {m[5] || m[6]}〕</span>);
-    else if (m[8] !== undefined) {
+    else if (m[3] !== undefined) {
+      const [target, opt] = m[3].replace(/\\\|/g, "|").split("|");
+      const w = size(opt?.trim());
+      out.push(ctx ? ctx.embed(target.trim(), w || opt === undefined ? target.trim() : opt.trim(), w, true, k++) : <span key={k++} className="text-faint">〔嵌入 {target}〕</span>);
+    } else if (m[4] !== undefined) {
+      const [target, alias] = m[4].replace(/\\\|/g, "|").split("|");
+      const label = alias?.trim() || target.trim();
+      out.push(ctx ? ctx.link(target.trim(), label, true, k++) : <span key={k++} className="text-violet" title={target}>{label}</span>);
+    } else if (m[6] !== undefined) {
+      const [alt, opt] = m[5].split("|");
+      const href = safeHref(m[6]);
+      const path = href ? null : vaultPath(m[6]);
+      out.push(href ? ext(href, `〔图片 ${alt || m[6]}〕`, k++)
+        : ctx && path ? ctx.embed(path, alt, size(opt?.trim()), false, k++)
+        : <span key={k++} className="text-faint">〔图片 {alt || m[6]}〕</span>);
+    } else if (m[8] !== undefined) {
       const href = safeHref(m[8]);
-      out.push(href ? ext(href, nest(m[7]), k++) : <span key={k++}>{nest(m[7])}</span>);
+      const path = href ? null : vaultPath(m[8]);
+      out.push(href ? ext(href, nest(m[7]), k++) : ctx && path ? ctx.link(path, nest(m[7]), false, k++) : <span key={k++}>{nest(m[7])}</span>);
     } else if (m[9] !== undefined || m[10] !== undefined) out.push(<strong key={k++} className="font-semibold text-ink">{nest(m[9] ?? m[10])}</strong>);
     else if (m[11] !== undefined) out.push(<del key={k++} className="text-faint">{nest(m[11])}</del>);
     else if (m[12] !== undefined) out.push(<mark key={k++} className="rounded bg-amber/25 px-0.5 text-ink">{nest(m[12])}</mark>);
@@ -155,26 +184,26 @@ const CALLOUT: Record<string, string> = { warning: "border-amber", caution: "bor
   tip: "border-cyan", hint: "border-cyan", important: "border-cyan", question: "border-amber", help: "border-amber", faq: "border-amber" };
 const HSIZE = ["", "text-[19px]", "text-[17px]", "text-[15px]", "text-[14px]", "text-[13px]", "text-[13px]"];
 
-function render(bs: Block[]): ReactNode[] {
+function render(bs: Block[], ctx?: MdCtx): ReactNode[] {
   return bs.map((b, i) => {
     switch (b.t) {
       case "front": return <pre key={i} className="num mb-3 overflow-x-auto rounded-md border border-line bg-white/[0.03] px-3 py-2 text-[11px] text-faint">{b.text}</pre>;
       case "h": {
         const H = `h${b.level}` as "h1";
-        return <H key={i} className={`mt-4 mb-2 font-semibold text-ink first:mt-0 ${HSIZE[b.level]}`}>{inline(b.text)}</H>;
+        return <H key={i} className={`mt-4 mb-2 font-semibold text-ink first:mt-0 ${HSIZE[b.level]}`}>{inline(b.text, ctx)}</H>;
       }
       case "code": return <pre key={i} className="num my-2 overflow-x-auto rounded-md bg-[#0b0817] px-3 py-2 text-[12px] leading-relaxed text-muted">{b.text}</pre>;
       case "hr": return <hr key={i} className="my-4 border-line" />;
       case "quote": return b.callout
         ? <div key={i} className={`my-2 rounded-md border-l-2 bg-white/[0.03] px-3 py-2 ${CALLOUT[b.callout] ?? "border-violet"}`}>
-            <p className="mb-1 font-semibold text-ink">{inline(b.title)}</p>{render(b.body)}
+            <p className="mb-1 font-semibold text-ink">{inline(b.title, ctx)}</p>{render(b.body, ctx)}
           </div>
-        : <blockquote key={i} className="my-2 border-l-2 border-line pl-3 text-muted">{render(b.body)}</blockquote>;
+        : <blockquote key={i} className="my-2 border-l-2 border-line pl-3 text-muted">{render(b.body, ctx)}</blockquote>;
       case "table": return (
         <div key={i} className="my-2 overflow-x-auto">
           <table className="border-collapse text-[12px]">
-            <thead><tr>{b.head.map((c, j) => <th key={j} className="border border-line px-2 py-1 text-left font-semibold text-ink">{inline(c)}</th>)}</tr></thead>
-            <tbody>{b.rows.map((r, j) => <tr key={j}>{r.map((c, n) => <td key={n} className="border border-line px-2 py-1 align-top">{inline(c)}</td>)}</tr>)}</tbody>
+            <thead><tr>{b.head.map((c, j) => <th key={j} className="border border-line px-2 py-1 text-left font-semibold text-ink">{inline(c, ctx)}</th>)}</tr></thead>
+            <tbody>{b.rows.map((r, j) => <tr key={j}>{r.map((c, n) => <td key={n} className="border border-line px-2 py-1 align-top">{inline(c, ctx)}</td>)}</tr>)}</tbody>
           </table>
         </div>
       );
@@ -185,13 +214,13 @@ function render(bs: Block[]): ReactNode[] {
             {b.items.map((it, j) => (
               <li key={j} className={`my-0.5 ${it.task !== null ? "list-none -ml-5" : ""}`}>
                 {it.task !== null && <input type="checkbox" checked={it.task} readOnly disabled className="mr-2 align-[-2px] accent-violet" aria-label={it.task ? "已完成" : "未完成"} />}
-                {it.body[0]?.t === "p" ? <><span className={it.task ? "text-faint line-through" : ""}>{inline(it.body[0].text)}</span>{render(it.body.slice(1))}</> : render(it.body)}
+                {it.body[0]?.t === "p" ? <><span className={it.task ? "text-faint line-through" : ""}>{inline(it.body[0].text, ctx)}</span>{render(it.body.slice(1), ctx)}</> : render(it.body, ctx)}
               </li>
             ))}
           </L>
         );
       }
-      default: return <p key={i} className="my-2 whitespace-pre-line">{inline(b.text)}</p>;
+      default: return <p key={i} className="my-2 whitespace-pre-line">{inline(b.text, ctx)}</p>;
     }
   });
 }
@@ -205,14 +234,14 @@ export function parseMarkdown(text: string): Block[] {
   return blocks(lines);
 }
 
-export function Markdown({ text }: { text: string }) {
-  return <div className="text-[13px] leading-relaxed break-words text-muted">{render(parseMarkdown(text))}</div>;
+export function Markdown({ text, ctx }: { text: string; ctx?: MdCtx }) {
+  return <div className="text-[13px] leading-relaxed break-words text-muted">{render(parseMarkdown(text), ctx)}</div>;
 }
 
 type CanvasNode = { type?: string; text?: string; file?: string; url?: string; label?: string; x?: number; y?: number };
 
 // A canvas is JSON (nodes with positions); the preview lists its cards top to bottom, left to right.
-export function CanvasPreview({ text }: { text: string }) {
+export function CanvasPreview({ text, ctx }: { text: string; ctx?: MdCtx }) {
   let nodes: CanvasNode[] | null = null;
   try {
     const j = JSON.parse(text);
@@ -225,8 +254,8 @@ export function CanvasPreview({ text }: { text: string }) {
       {sorted.length === 0 && <p className="text-[12px] text-faint">这个白板是空的。</p>}
       {sorted.map((n, i) => (
         <div key={i} className="inner rounded-md px-3 py-2">
-          {n.type === "text" && typeof n.text === "string" ? <Markdown text={n.text} />
-            : n.type === "file" && typeof n.file === "string" ? <p className="text-[12px] text-violet">📄 {n.file}</p>
+          {n.type === "text" && typeof n.text === "string" ? <Markdown text={n.text} ctx={ctx} />
+            : n.type === "file" && typeof n.file === "string" ? <p className="text-[12px] text-violet">📄 {ctx ? ctx.link("/" + n.file, n.file, true, 0) : n.file}</p>
             : n.type === "link" && typeof n.url === "string" ? <p className="text-[12px]">{safeHref(n.url) ? ext(n.url, n.url, 0) : n.url}</p>
             : n.type === "group" ? <p className="label">分组 · {typeof n.label === "string" ? n.label : ""}</p>
             : <p className="text-[12px] text-faint">（{String(n.type ?? "未知")} 卡片）</p>}

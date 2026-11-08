@@ -40,7 +40,12 @@ Writes:
   POST /mkdir    {s, p, name}            POST /rename {s, p, name}
   POST /trash    {items: [{s, p}]}       POST /transfer {op: copy|move, items: [{s, p}], dst: {s, p}, overwrite}
   POST /cancel   {id}
-  PUT  /upload?s=<id>&p=<dir>&name=<name>[&overwrite=1]   raw body, Content-Length required
+  PUT  /upload?s=<id>&p=<dir>&name=<name>[&overwrite=1][&if_match=<version>]   raw body, Content-Length required
+
+/file sends the file's version as its ETag (file_version: mtime and size). An upload with if_match is
+refused with 409 {stale: true} and nothing written when the file it would replace is no longer at that
+version (changed, deleted or replaced since it was read): the 文件 page's note editor uses this so a save
+never clobbers an edit made meanwhile in Obsidian, by Syncthing or by an agent.
 """
 import concurrent.futures
 import datetime
@@ -463,6 +468,13 @@ class Conflict(Exception):
     def __init__(self, names):
         super().__init__("conflict")
         self.names = names
+
+
+class Stale(Exception):
+    """An upload's if_match precondition failed: the file is not at the version the writer read."""
+    def __init__(self, current):
+        super().__init__("stale")
+        self.current = current  # the file's version now, None when it is gone
 
 
 def check_name(name):
@@ -1171,11 +1183,42 @@ def upload_check(s, rel, overwrite):
     return twin
 
 
-def upload(s, rel, size, stream, overwrite, user):
+def file_version(s, rel):
+    """The file's version, an opaque token: mtime and size (locally the mtime in nanoseconds; over SFTP
+    whatever precision the server gives, usually seconds). FileNotFoundError when rel is not a file."""
+    if s["type"] == "local":
+        st = os.lstat(os.path.join(s["root"], rel))
+        if not stat.S_ISREG(st.st_mode):
+            raise FileNotFoundError(rel)
+        return f"{st.st_mtime_ns}-{st.st_size}"
+    item = rc("operations/stat", {"fs": fs_of(s, posixpath.dirname(rel)), "remote": posixpath.basename(rel)}).get("item")
+    if not item or item.get("IsDir"):
+        raise FileNotFoundError(rel)
+    return f"{item.get('ModTime', '')}-{item.get('Size')}"
+
+
+def check_unchanged(s, rel, twin, if_match):
+    """The upload's precondition: the file it replaces (twin, the existing entry's own spelling) must still
+    be at version if_match. Raises Stale otherwise, a missing file included. No precondition: None."""
+    if if_match is None:
+        return
+    cur = None
+    if twin:
+        try:
+            cur = file_version(s, (posixpath.dirname(rel) + "/" + twin).lstrip("/"))
+        except FileNotFoundError:
+            pass
+    if cur != if_match:
+        raise Stale(cur)
+
+
+def upload(s, rel, size, stream, overwrite, user, if_match=None):
     """Write `size` bytes from `stream` to rel. The bytes go to a hidden temporary file next to it first;
     only once all of them arrived is an existing file (overwrite) moved to the trash and the new one
-    renamed into place, so a broken upload never costs the old file."""
-    upload_check(s, rel, overwrite)
+    renamed into place, so a broken upload never costs the old file. With if_match the existing file must
+    be at that version, checked before any byte is taken and again just before it is replaced. Returns the
+    new file's version (None if it cannot be read back)."""
+    check_unchanged(s, rel, upload_check(s, rel, overwrite), if_match)
     parent = posixpath.dirname(rel)
     part = (parent + "/" + f".fh-upload-{secrets.token_hex(4)}.part").lstrip("/")
 
@@ -1211,12 +1254,17 @@ def upload(s, rel, size, stream, overwrite, user):
             if (got.get("item") or {}).get("Size") != size:
                 raise IOError("上传后大小不一致")
         twin = upload_check(s, rel, overwrite)  # again: something may have appeared meanwhile
+        check_unchanged(s, rel, twin, if_match)  # and may have been edited while the bytes arrived
         if twin:
             old = (parent + "/" + twin).lstrip("/")  # the existing file, in its own spelling
             moved = move_to_trash(s, old, trash_batch())
             audit(user, "trash", s["id"], old, "ok", s["id"], moved, "overwritten by upload")
         same_storage_rename(s, part, rel, False)
         part = None
+        try:
+            return file_version(s, rel)
+        except (OSError, IOError):
+            return None
     finally:
         if part:
             try:
@@ -1310,6 +1358,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """Map a policy or I/O error to a response, and log refusals."""
         if isinstance(e, Conflict):
             return self.send_json(409, {"ok": False, "error": "目标已存在", "conflicts": e.names})
+        if isinstance(e, Stale):
+            self.audit(action, sid, rel, "refused", *rest, detail="changed since read" if e.current else "gone since read")
+            return self.send_json(409, {"ok": False, "stale": True, "version": e.current,
+                                        "error": "文件在打开之后被改过" if e.current else "文件在打开之后被删除或移走了"})
         if isinstance(e, Blocked):
             self.audit(action, sid, rel, "blocked", *rest)
             return self.send_json(403, {"ok": False, "error": "这个路径受保护（凭据文件）"})
@@ -1452,10 +1504,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             name = check_name(q.get("name"))
             s, rel = resolve_write(s["id"], (parent + "/" + name).lstrip("/"))
             check_no_links(s, parent, want_dir=True)
-            upload(s, rel, size, body, q.get("overwrite") == "1", self.user())
+            version = upload(s, rel, size, body, q.get("overwrite") == "1", self.user(), q.get("if_match"))
             index_refresh(s, rel)
             self.audit("upload", s["id"], rel, "ok", detail=f"{size} bytes")
-            return self.send_json(200, {"ok": True, "path": rel})
+            return self.send_json(200, {"ok": True, "path": rel, "version": version})
         except Exception as e:  # noqa: BLE001
             drain(body, size - body.n)  # so the answer reaches the sender instead of a reset connection
             return self.refuse(e, "upload", sid, rel)
@@ -1536,6 +1588,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if s["type"] == "local":
             path = os.path.join(s["root"], rel)
             st = os.lstat(path)
+            etag = f'"{st.st_mtime_ns}-{st.st_size}"'  # = file_version(), the token an upload's if_match takes
             size, start, end = st.st_size, 0, st.st_size - 1
             m = re.match(r"bytes=(\d*)-(\d*)$", rng or "")
             if m and size:
@@ -1547,9 +1600,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self.send_response(416)
                     self.send_header("Content-Range", f"bytes */{size}")
                     self.send_header("Content-Length", "0")
+                    self.send_header("ETag", etag)
                     self.end_headers()
                     return
             self.send_response(206 if m and size else 200)
+            self.send_header("ETag", etag)
             self.send_header("Content-Type", ctype)
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Length", str(max(0, end - start + 1)))
@@ -1570,9 +1625,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # SFTP: rclone's own HTTP serving of [remote:path] handles Range.
         fs, path = remote(s, rel)
         m = re.match(r"bytes=(\d+)-", rng or "")
+        etag = None
+        if m or not rng:  # the version for the ETag (a whole read, or the first range), and QA #8 below
+            item = rc("operations/stat", {"fs": fs_of(s, posixpath.dirname(rel)), "remote": posixpath.basename(rel)}).get("item") or {}
+            size = item.get("Size")
+            if item and not item.get("IsDir"):
+                etag = f'"{item.get("ModTime", "")}-{size}"'  # = file_version()
         if m:  # QA #8: rclone answers a start past the end with the whole file; answer 416 like local does
-            size = (rc("operations/stat", {"fs": fs_of(s, posixpath.dirname(rel)), "remote": posixpath.basename(rel)})
-                    .get("item") or {}).get("Size")
             if size is not None and int(m.group(1)) >= size > 0:
                 self.send_response(416)
                 self.send_header("Content-Range", f"bytes */{size}")
@@ -1589,6 +1648,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raise IOError(f"rclone {e.code}") from None
         with up:
             self.send_response(up.status)
+            if etag:
+                self.send_header("ETag", etag)
             self.send_header("Content-Type", ctype)
             self.send_header("Accept-Ranges", "bytes")
             for h in ("Content-Length", "Content-Range"):
