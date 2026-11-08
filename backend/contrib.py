@@ -42,7 +42,7 @@ def count(commits_by_repo, now, zone):
     hours: 24 totals of the last HOURS_DAYS days, by local hour."""
     today = datetime.datetime.fromtimestamp(now, zone).date()
     start = grid_start(today)
-    days, hours = {}, [0] * 24
+    days, hours, hours_public = {}, [0] * 24, [0] * 24
     for rid, rows in commits_by_repo.items():
         for at, title in rows:
             if not at or repos.DEPLOY_RE.match(title or ""):
@@ -56,8 +56,11 @@ def count(commits_by_repo, now, zone):
             row["r"][rid] = row["r"].get(rid, 0) + 1
             if at >= now - HOURS_DAYS * 86400:
                 hours[local.hour] += 1
+                if rid not in repos.FINANCE_REPOS:
+                    hours_public[local.hour] += 1
     return {"tz": TZ_NAME, "start": start.isoformat(), "today": today.isoformat(),
-            "days": sorted(days.values(), key=lambda x: x["d"]), "hours": hours}
+            "days": sorted(days.values(), key=lambda x: x["d"]), "hours": hours,
+            "hours_public": hours_public}
 
 
 def fetch_commits(cfg, since):
@@ -98,3 +101,18 @@ def load_contrib():
     body = count(got, now, zone)
     return {"ok": True, "at": now, **body, "errors": errors,
             "repos": [{"id": r["id"], "label": r["label"]} for r in repos.REPOS]}
+
+
+def without_finance(body):
+    """The contrib topic without the finance repositories: their counts leave every day, empty days go."""
+    if not body.get("ok"):
+        return body
+    drop = repos.FINANCE_REPOS
+    days = []
+    for d in body.get("days") or []:
+        r = {k: v for k, v in d["r"].items() if k not in drop}
+        if r:
+            days.append({"d": d["d"], "n": sum(r.values()), "r": r})
+    errors = [e for e in body.get("errors") or [] if e.split(":", 1)[0] not in drop]
+    return {**body, "days": days, "hours": body.get("hours_public", body.get("hours")), "errors": errors,
+            "repos": [x for x in body.get("repos") or [] if x["id"] not in drop]}

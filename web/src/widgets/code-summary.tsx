@@ -2,7 +2,7 @@
 // are on their way, how many repositories are stuck or failing, and when something last went live.
 import { Card } from "../components/Card";
 import { navigate } from "../lib/router";
-import { useTopic } from "../lib/stream";
+import { useFinanceTopic } from "../lib/admin";
 import type { CodeSumTopic, ContribTopic } from "../lib/types";
 import { ContribGraph, contribStats } from "./contrib";
 import { REPO_COLOR, ago } from "../pages/Code";
@@ -10,8 +10,8 @@ import { REPO_COLOR, ago } from "../pages/Code";
 const TONE: Record<string, string> = { ok: "text-green", busy: "text-blue", warn: "text-amber", error: "text-red", muted: "text-faint" };
 
 export function CodeSummary() {
-  const d = useTopic<CodeSumTopic>("codesum");
-  const c = useTopic<ContribTopic>("contrib");
+  const d = useFinanceTopic<CodeSumTopic>("codesum");
+  const c = useFinanceTopic<ContribTopic>("contrib");
   if (!d?.ok || !Array.isArray(d.repos)) return null;
   return (
     <div className="lg:col-span-12">

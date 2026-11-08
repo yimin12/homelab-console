@@ -3,12 +3,12 @@
 // HttpOnly cookie the server checks on every financial request, so hiding here is only the view:
 // the data itself never reaches a locked browser. ADMIN_GATE=off on the server skips the password.
 import { useSyncExternalStore } from "react";
-import { forgetTopic } from "./stream";
+import { forgetTopic, useTopic } from "./stream";
 
 // known: false until the server has answered once (pages wait instead of flashing the lock).
 export type AdminState = { gate: boolean; eligible: boolean; unlocked: boolean; until: number | null; configured: boolean; known?: boolean };
 
-const FINANCE_TOPICS = ["cards", "stocks"];
+const FINANCE_TOPICS = ["cards", "stocks", "code_admin", "codesum_admin", "contrib_admin"];
 let state: AdminState = { gate: true, eligible: false, unlocked: false, until: null, configured: true };
 let loaded = false;
 let inflight: Promise<void> | null = null;
@@ -103,3 +103,10 @@ export function useAdmin(): AdminState {
 // Tells the admin dialog to open (the lock button in the sidebar, the locked page, the palette).
 export const ADMIN_EVENT = "admin-unlock";
 export const showAdminUnlock = () => window.dispatchEvent(new Event(ADMIN_EVENT));
+
+// A topic with a public form and an admin twin (backend app.py: code, codesum, contrib). The public form
+// leaves the finance repositories out; admin mode reads "<name>_admin", which has them.
+export function useFinanceTopic<T>(name: string): T | undefined {
+  const unlocked = useAdmin().unlocked;
+  return useTopic<T>(unlocked ? `${name}_admin` : name);
+}

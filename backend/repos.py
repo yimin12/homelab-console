@@ -48,8 +48,10 @@ REPOS = [
      "desc": "这个看板：React 前端 + Python API"},
     {"id": "homelab-agents", "label": "homelab-agents", "argo": "agents",
      "desc": "Super-agent：Router、Worker Job、Watchdog"},
-    {"id": "mch-brain", "label": "Financial Brain", "argo": "quant",
-     "desc": "mch-brain，部署在命名空间 quant"},  # neutral: the page is not behind admin mode
+    # finance: its commits, pipeline and work describe the user's money, so only admin mode sees it
+    # (app.py serves code/codesum/contrib without it and code_admin/codesum_admin/contrib_admin with it).
+    {"id": "mch-brain", "label": "Financial Brain", "argo": "quant", "finance": True,
+     "desc": "mch-brain，部署在命名空间 quant"},
     {"id": "homelab-k3s", "label": "homelab-k3s", "argo": None,
      "desc": "集群清单、Terraform 和脚本，手动 apply"},
 ]
@@ -449,3 +451,13 @@ def summary(code, now=None):
     stuck = sum(1 for r in repos if r["tone"] == "warn")
     failing = sum(1 for r in repos if r["tone"] == "error")
     return {"moving": moving, "stuck": stuck, "failing": failing, "last": last, "repos": repos}
+
+
+FINANCE_REPOS = {r["id"] for r in REPOS if r.get("finance")}
+
+
+def without_finance(code):
+    """The code topic as everyone sees it: the finance repositories left out (admin mode shows them)."""
+    if not code.get("repos"):
+        return code
+    return {**code, "repos": [r for r in code["repos"] if r.get("id") not in FINANCE_REPOS]}

@@ -7,7 +7,7 @@ import { Card } from "../components/Card";
 import { Pending } from "../components/Pending";
 import { Segmented } from "../components/Segmented";
 import { IconCode } from "../components/icons";
-import { useTopic } from "../lib/stream";
+import { useFinanceTopic } from "../lib/admin";
 import type { CodeCommit, CodeRepo, CodeStageName, CodeStageState, CodeTopic, ContribTopic } from "../lib/types";
 import { ContribGraph, ContribHours, contribStats } from "../widgets/contrib";
 
@@ -336,7 +336,7 @@ function RepoRow({ r, now }: { r: CodeRepo; now: number }) {
 
 // Ambient contribution graph over the last year (topic "contrib"), above the pipeline.
 function Contributions() {
-  const d = useTopic<ContribTopic>("contrib");
+  const d = useFinanceTopic<ContribTopic>("contrib");
   if (!d?.ok || !Array.isArray(d.days)) return null;
   const s = contribStats(d);
   const tiles = [
@@ -389,7 +389,7 @@ function Contributions() {
 }
 
 export default function Code() {
-  const d = useTopic<CodeTopic>("code");
+  const d = useFinanceTopic<CodeTopic>("code");
   const [days, setDays] = useState<Days>("14");
   const [mode, setMode] = useState<Mode>("repo");
   const now = Date.now() / 1000;

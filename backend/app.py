@@ -51,7 +51,7 @@ import filehub  # blocked(): the credential-path rule, shared with the file serv
 
 FILEHUB = os.environ.get("FILEHUB_URL", "http://filehub.dashboard.svc:8090")
 FILES_GROUP = os.environ.get("FILES_GROUP", "homelab-admins")
-ADMIN_TOPICS = {"cards", "stocks"}  # financial data: streamed only in admin mode (finance_ok)
+ADMIN_TOPICS = {"cards", "stocks", "code_admin", "codesum_admin", "contrib_admin"}  # financial data: streamed only in admin mode (finance_ok)
 # Served without login (Authentik's skip_path_regex lists the same paths): they hold no data. The browser
 # fetches both without the session cookie (manifest) or mid-login (service-worker update check); behind the
 # outpost each such request gets a new session cookie, which broke logins in progress (sw.js explains).
@@ -329,11 +329,18 @@ def load_code():
         return sources.CACHE.get("code", 45, lambda: repos.load_code(sources, load_agents))
 
 
-def load_codesum():
-    code = load_code()
+def load_codesum(admin=False):
+    code = load_code() if admin else repos.without_finance(load_code())
     if not code.get("ok"):
         return {"ok": False, "error": code.get("error", "code unavailable")}
     return {"ok": True, "at": code["at"], "stale": code.get("stale", False), **repos.summary(code)}
+
+
+def load_contrib(admin=False):
+    body = sources.CACHE.get("contrib", 600, contrib.load_contrib)
+    if admin:
+        return {k: v for k, v in body.items() if k != "hours_public"}
+    return {k: v for k, v in contrib.without_finance(body).items() if k != "hours_public"}
 
 
 # ---------------------------------------------------------------- topics and the push hub
@@ -368,10 +375,14 @@ TOPICS = {
     "agents": (3, load_agents),
     # 代码 page (repos.py): every deploying repository's commits through 提交 → … → 运行, read only.
     # codesum is the home page's one-line summary of the same data (code is ~100 kB, codesum ~1 kB).
-    "code": (30, lambda: load_code()),
+    # Without the finance repositories (repos.FINANCE_REPOS); the *_admin twins include them, admin mode only.
+    "code": (30, lambda: repos.without_finance(load_code())),
     "codesum": (30, lambda: load_codesum()),
+    "code_admin": (30, lambda: load_code()),
+    "codesum_admin": (30, lambda: load_codesum(admin=True)),
     # Ambient contribution graph (contrib.py): commits per day over the last year, all deploying repositories.
-    "contrib": (120, lambda: sources.CACHE.get("contrib", 600, contrib.load_contrib)),
+    "contrib": (120, lambda: load_contrib()),
+    "contrib_admin": (120, lambda: load_contrib(admin=True)),
     # AI 漫剧 page (manju.py): the production status orca02's collector writes every 15 s, data only.
     "manju": (10, lambda: sources.CACHE.get("manju", 8, manju.load_manju)),
 }

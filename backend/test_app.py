@@ -715,6 +715,8 @@ class AdminMode(Base):
         self.assertEqual(self.req("GET", "/api/cards/month/2026-11")[0], 403)
         self.assertEqual(self.req("POST", "/api/cards/usage", b"{}")[0], 403)
         self.assertEqual(self.req("GET", "/api/topic/stocks")[0], 404)  # 股票: same gate as 信用卡
+        for t in ("code_admin", "codesum_admin", "contrib_admin"):  # Financial Brain's repository
+            self.assertEqual(self.req("GET", f"/api/topic/{t}")[0], 404, t)
 
     def test_wrong_password_then_right_one(self):
         code, h, out = self.unlock("nope")
@@ -839,3 +841,36 @@ class AdminMode(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FinanceRepos(unittest.TestCase):
+    """The code, codesum and contrib topics leave Financial Brain (repos.FINANCE_REPOS) out; the admin twins keep it."""
+
+    CODE = {"ok": True, "at": 1, "now": 1, "repos": [
+        {"id": "homelab-dashboard", "label": "d", "commits": [], "chip": "ok", "tone": "ok", "manual": False},
+        {"id": "mch-brain", "label": "Financial Brain", "commits": [], "chip": "ok", "tone": "ok", "manual": False}]}
+
+    def test_code_and_codesum(self):
+        with mock.patch.object(app, "load_code", lambda: self.CODE):
+            pub = app.TOPICS["code"][1]()
+            self.assertEqual([r["id"] for r in pub["repos"]], ["homelab-dashboard"])
+            self.assertEqual(len(app.TOPICS["code_admin"][1]()["repos"]), 2)
+            self.assertEqual([r["id"] for r in app.TOPICS["codesum"][1]()["repos"]], ["homelab-dashboard"])
+            self.assertEqual(len(app.TOPICS["codesum_admin"][1]()["repos"]), 2)
+            self.assertNotIn("Financial", json.dumps(app.TOPICS["codesum"][1]()))
+
+    def test_contrib(self):
+        body = {"ok": True, "at": 1, "tz": "UTC", "start": "2025-11-09", "today": "2026-11-08",
+                "days": [{"d": "2026-11-07", "n": 3, "r": {"mch-brain": 2, "homelab-dashboard": 1}},
+                         {"d": "2026-11-08", "n": 4, "r": {"mch-brain": 4}}],
+                "hours": [1] * 24, "hours_public": [0] * 24, "errors": ["mch-brain: HTTPError"],
+                "repos": [{"id": "homelab-dashboard", "label": "d"}, {"id": "mch-brain", "label": "Financial Brain"}]}
+        with mock.patch.object(app.sources.CACHE, "get", lambda *a: body):
+            pub = app.TOPICS["contrib"][1]()
+            self.assertEqual(pub["days"], [{"d": "2026-11-07", "n": 1, "r": {"homelab-dashboard": 1}}])
+            self.assertEqual(pub["hours"], [0] * 24)
+            self.assertNotIn("mch-brain", json.dumps(pub))
+            self.assertNotIn("hours_public", pub)
+            full = app.TOPICS["contrib_admin"][1]()
+            self.assertEqual(len(full["days"]), 2)
+            self.assertEqual(full["hours"], [1] * 24)
