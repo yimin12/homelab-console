@@ -1,42 +1,60 @@
-// Notes of the Obsidian vault (storage nas-obsidian: .md and .canvas) open in a small window on the 文件
-// page instead of the plain preview (user, 2026-11-07: "不要重开一个页面，dashboard里面一个小窗口就行").
-// The window can be dragged, resized, minimised and maximised and remembers where it was; on phones it is
-// a bottom sheet above the bottom navigation.
+// The reader panel of the 文件 page: every file the page can show opens in this one small window, whatever
+// its type (user, 2026-11-07: "不要重开一个页面，dashboard里面一个小窗口就行", and later "我想要阅读器都是这个
+// 效果，无论pdf还是主流文本"). The window can be dragged, resized, minimised and maximised and remembers where
+// it was; on phones it is a bottom sheet above the bottom navigation. Opening a file never opens a tab.
 //
-// The window renders the note itself (md-lite.tsx) and edits it in a plain textarea. It framed the web
-// Obsidian (obsidian.dev) until 2026-11-07, but that frame is redirected to Authentik's login, which
-// refuses to be framed (X-Frame-Options DENY), and the user chose a native view over loosening that. So
-// everything here, reads, saves, images and link lookups, goes same-origin through /api/files with the
-// dashboard's own session (obsidian-vault.ts); an expired session shows 「登录已过期 · 重新登录」 and keeps
-// unsaved text across the login in sessionStorage.
+// One shell, one body per kind (kinds.ts):
+//   note      Obsidian notes (.md, .canvas on nas-obsidian): rendered by md-lite.tsx with wikilinks and
+//             images resolved in the vault; footer links to the web and local Obsidian app
+//   markdown  .md elsewhere: rendered by md-lite.tsx, relative images from the same storage
+//   text      plain text and source code, lightly highlighted (highlight.ts, loaded on demand); HTML and
+//             XML are shown as source, never rendered
+//   csv       CSV/TSV as a table, with the raw text a toggle away
+//   pdf       pdf.js (pdf-body.tsx, loaded on demand), or the browser's viewer in a same-origin iframe
+//   image, video (../video-preview.tsx, with its Jellyfin fallback), audio
 //
-// Saving never clobbers an edit made meanwhile in the Obsidian app, by Syncthing or by an agent: the note's
+// The four text kinds can be edited (预览/编辑, ⌘S/Ctrl+S) when the storage is writable, the file is UTF-8
+// and under 2 MB (larger files open read-only, their first 2 MB). The window framed the web Obsidian
+// (obsidian.dev) until 2026-11-07, but that frame is redirected to Authentik's login, which refuses to be
+// framed (X-Frame-Options DENY), and the user chose a native view over loosening that. So everything here,
+// reads, saves, images and link lookups, goes same-origin through /api/files with the dashboard's own session
+// (obsidian-vault.ts); an expired session shows 「登录已过期 · 重新登录」 and keeps unsaved text across the
+// login in sessionStorage.
+//
+// Saving never clobbers an edit made meanwhile in the Obsidian app, by Syncthing or by an agent: the file's
 // version (filehub's ETag on /file) goes with the upload as if_match, and filehub refuses with 409 when the
 // file changed (homelab develop.md 23.1). The window then offers the server version (your text stays in a
 // side box to copy) or 仍要覆盖. What an overwrite replaces goes to the storage's .trash as usual.
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { IconClose } from "../components/icons";
-import { CanvasPreview, Markdown, type MdCtx } from "./md-lite";
+import { IconClose } from "../../components/icons";
+import { CanvasPreview, Markdown, type MdCtx } from "../md-lite";
 import {
-  baseOf, dirOf, dropDraft, Expired, fileUrl, forgetLookups, isImage, isNote, onExpired, relogin, resolveLink, saveDraft,
+  baseOf, dirOf, dropDraft, Expired, fileUrlOf, forgetLookups, isImage, normalize, onExpired, relogin, resolveLink, saveDraft,
   takeDraft, VAULT, vfetch, type Draft,
-} from "./obsidian-vault";
+} from "../obsidian-vault";
+import { VideoPreview } from "../video-preview";
+import { CsvBody, ImageBody, TextBody } from "./bodies";
+import { readDoc, storageReadonly, type Doc } from "./doc";
+import { canRead, editableKind, extOf, langOf, readerKind, type ReaderKind } from "./kinds";
 
+const PdfBody = lazy(() => import("./pdf-body"));
+
+export { canRead };
 export const OBSIDIAN_STORAGE = VAULT;
 const WEB = "https://obsidian.dev.example.com/";
 const LOCAL_VAULT = "Demo Vault";
 const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent);
-const MAX_BYTES = 2 << 20; // larger notes open read-only (their first 2 MB)
-const STORE = "dashboard.obsidian-panel";
-const OPEN = "obsidian-panel-open";
+const STORE = "dashboard.obsidian-panel"; // the window's place (kept from the notes-only panel)
+const OPEN = "reader-panel-open";
 
-export const isObsidianNote = (s: string, p: string) => s === OBSIDIAN_STORAGE && /\.(md|canvas)$/i.test(p);
+export const isObsidianNote = (s: string, p: string) => readerKind(s, p) === "note";
 
-// Call from the click handler: shows the note in the panel.
-export function openInObsidian(p: string) {
-  window.dispatchEvent(new CustomEvent(OPEN, { detail: { p } }));
+// Call from the click handler: shows the file in the panel.
+export function openReader(s: string, p: string) {
+  window.dispatchEvent(new CustomEvent(OPEN, { detail: { s, p } }));
 }
+export const openInObsidian = (p: string) => openReader(VAULT, p);
 
 // 在 Obsidian 里打开: the web Obsidian in a new tab; the running app is asked to switch to the note first.
 function askAppToShow(p: string) {
@@ -50,6 +68,18 @@ function askAppToShow(p: string) {
 
 const localLink = (p: string) =>
   `obsidian://open?vault=${encodeURIComponent(LOCAL_VAULT)}&file=${encodeURIComponent(p.replace(/^\/+/, "").replace(/\.md$/i, ""))}`;
+
+// A file that is not readable here, linked from a note: download it (never a new tab).
+function download(s: string, p: string) {
+  const a = document.createElement("a");
+  a.href = fileUrlOf(s, p, true);
+  a.download = baseOf(p);
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+const LABEL: Record<ReaderKind, string> = { note: "obsidian", markdown: "markdown", text: "text", csv: "table", pdf: "pdf", image: "image", video: "video", audio: "audio" };
 
 // ---------------------------------------------------------------- geometry
 
@@ -105,8 +135,8 @@ function usePhone() {
 
 // ---------------------------------------------------------------- links and images inside a note
 
-// Pending or not found: plain text. Found: a button that opens it (notes in this window, other files in a
-// new tab).
+// Pending or not found: plain text. Found: a button that opens it in this window (or downloads a file the
+// window cannot show).
 function VaultLink({ target, label, wiki, dir, onOpen }: { target: string; label: ReactNode; wiki: boolean; dir: string; onOpen: (p: string) => void }) {
   const [hit, setHit] = useState<string | null | undefined>(undefined);
   useEffect(() => {
@@ -135,48 +165,49 @@ function VaultEmbed({ target, alt, width, wiki, dir, onOpen }: { target: string;
     return () => { alive = false; };
   }, [target, dir, wiki]);
   if (hit && isImage(hit) && !broken)
-    return <img src={fileUrl(hit)} alt={alt || baseOf(hit)} title={hit} loading="lazy" onError={() => setBroken(true)}
+    return <img src={fileUrlOf(VAULT, hit)} alt={alt || baseOf(hit)} title={hit} loading="lazy" onError={() => setBroken(true)}
       style={width ? { width } : undefined} className="my-1 inline-block max-w-full rounded-md bg-white/[0.03] align-top" />;
   if (hit && !broken) return <span className="text-faint">〔嵌入 <VaultLink target={target} label={baseOf(hit)} wiki={wiki} dir={dir} onOpen={onOpen} />〕</span>;
   return <span className="text-faint" data-link={hit === undefined ? "pending" : "missing"}>〔{isImage(target) ? "图片" : "嵌入"} {alt || target}〕</span>;
 }
 
-// ---------------------------------------------------------------- the note
-
-type Doc = { p: string; base: string; version: string | null; crlf: boolean; cut: boolean };
-type Load = { p: string; doc: Doc; text: string } | { p: string; error: string; expired?: boolean };
-
-async function readNote(p: string): Promise<{ doc: Doc; text: string }> {
-  const r = await vfetch(fileUrl(p), { headers: { Range: `bytes=0-${MAX_BYTES - 1}` } });
-  const version = (r.headers.get("ETag") || "").replace(/^W\//, "").replace(/"/g, "") || null;
-  let raw = "";
-  let cut = false;
-  if (r.status !== 416) { // 416: an empty file
-    if (!r.ok) {
-      const j = await r.json().catch(() => ({}));
-      throw new Error(r.status === 404 ? "这篇笔记不存在（可能已被移走或删除）" : j.error || `读取失败（${r.status}）`);
-    }
-    const total = Number((r.headers.get("Content-Range") || "").split("/")[1]);
-    raw = await r.text();
-    cut = r.status === 206 && total > MAX_BYTES;
-  }
-  const crlf = raw.includes("\r\n");
-  const text = crlf ? raw.replace(/\r\n/g, "\n") : raw;
-  return { doc: { p, base: text, version, crlf, cut }, text };
+// A Markdown file outside the vault: relative links and images within the same storage, no lookups.
+function plainCtx(s: string, dir: string, onOpen: (s: string, p: string) => void): MdCtx {
+  const at = (t: string) => normalize(t.startsWith("/") ? t : `${dir}/${t.split("#")[0]}`);
+  return {
+    link: (target, label, _wiki, key) => {
+      const p = at(target);
+      return p ? <button key={key} type="button" data-link="ok" title={p} onClick={() => onOpen(s, p)}
+        className="cursor-pointer text-violet underline decoration-violet/40 underline-offset-2 hover:decoration-violet">{label}</button>
+        : <span key={key}>{label}</span>;
+    },
+    embed: (target, alt, width, _wiki, key) => {
+      const p = at(target);
+      return p && isImage(p) ? <img key={key} src={fileUrlOf(s, p)} alt={alt || baseOf(p)} title={p} loading="lazy" style={width ? { width } : undefined}
+        className="my-1 inline-block max-w-full rounded-md bg-white/[0.03] align-top" />
+        : <span key={key} className="text-faint">〔嵌入 {alt || target}〕</span>;
+    },
+  };
 }
 
+// ---------------------------------------------------------------- the panel
+
+type Ref = { s: string; p: string };
+type Load = { key: string; doc: Doc; text: string } | { key: string; error: string; expired?: boolean };
 type Ask = { why: string; go: () => void };
 type Clash = { gone: boolean; current: string | null; unknown?: boolean };
 type Edge = "e" | "s" | "w" | "se" | "sw";
+const keyOf = (r: Ref | null) => (r ? `${r.s}\u0000${r.p}` : "");
 
 // Mounted once on the 文件 page.
-export function ObsidianPanel() {
+export function ReaderPanel() {
   const phone = usePhone();
-  const [stack, setStack] = useState<string[]>([]); // notes opened through links; the last one is shown
+  const [stack, setStack] = useState<Ref[]>([]); // files opened through links; the last one is shown
   const [load, setLoad] = useState<Load | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [text, setText] = useState("");
   const [mode, setMode] = useState<"view" | "edit">("view");
+  const [writable, setWritable] = useState<{ s: string; ok: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
   const [note, setNote] = useState<{ kind: "ok" | "err"; msg: string } | null>(null); // footer message
   const [clash, setClash] = useState<Clash | null>(null);
@@ -191,8 +222,11 @@ export function ObsidianPanel() {
   const back = useRef<HTMLElement | null>(null);
   const leaving = useRef(false); // going to the login page: the unsaved text is in sessionStorage already
   const current = stack[stack.length - 1] ?? null;
+  const curKey = keyOf(current);
+  const kind = current ? readerKind(current.s, current.p) : null;
+  const isText = !!kind && editableKind(kind);
   const open = current !== null;
-  const doc = load && "doc" in load && load.p === current ? load.doc : null;
+  const doc = load && "doc" in load && load.key === curKey ? load.doc : null;
   const dirty = !!doc && text !== doc.base;
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
@@ -205,11 +239,11 @@ export function ObsidianPanel() {
 
   useEffect(() => {
     const on = (e: Event) => {
-      const p = (e as CustomEvent<{ p: string }>).detail.p;
+      const { s, p } = (e as CustomEvent<Ref>).detail;
       if (!panelRef.current?.contains(document.activeElement))
         back.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setMin(false);
-      guard("打开另一篇笔记", () => { forgetLookups(); setStack([p]); setReloadKey((k) => k + 1); });
+      guard("打开另一个文件", () => { forgetLookups(); setStack([{ s, p }]); setReloadKey((k) => k + 1); });
     };
     window.addEventListener(OPEN, on);
     return () => window.removeEventListener(OPEN, on);
@@ -217,41 +251,51 @@ export function ObsidianPanel() {
 
   useEffect(() => onExpired(() => setExpired(true)), []);
 
-  // Back from the login page: the text that was not saved, for the note it belongs to.
+  // Back from the login page: the text that was not saved, for the file it belongs to.
   useEffect(() => {
     const d = takeDraft();
-    if (d) {
+    if (d && canRead(d.s, d.p)) {
       setRestore(d);
-      setStack([d.p]);
+      setStack([{ s: d.s, p: d.p }]);
     }
   }, []);
 
-  // Each note shown: read it (and again on 载入服务器版本).
+  // Each text file shown: read it (and again on 载入服务器版本).
   useEffect(() => {
-    if (!current) return;
+    if (!current || !isText) return;
     let alive = true;
-    setLoad((l) => (l && l.p === current ? l : null));
-    readNote(current)
+    const key = keyOf(current);
+    setLoad((l) => (l && l.key === key ? l : null));
+    readDoc(current.s, current.p)
       .then(({ doc, text }) => {
         if (!alive) return;
-        setLoad({ p: current, doc, text });
+        setLoad({ key, doc, text });
         setText(text);
         setExpired(false);
       })
-      .catch((e: Error) => alive && setLoad({ p: current, error: e.message || "读取失败", expired: e instanceof Expired }));
+      .catch((e: Error) => alive && setLoad({ key, error: e.message || "读取失败", expired: e instanceof Expired }));
     return () => { alive = false; };
-  }, [current, reloadKey]);
+  }, [curKey, isText, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps -- curKey stands for current
 
-  // A new note starts in 预览 with nothing pending. A restore offer belongs to its own note only (it stays
+  // Whether the file's storage takes writes (read-only storages get no 编辑).
+  useEffect(() => {
+    if (!current || !isText) return;
+    let alive = true;
+    const s = current.s;
+    storageReadonly(s).then((ro) => alive && setWritable({ s, ok: !ro }));
+    return () => { alive = false; };
+  }, [current?.s, isText]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A new file starts in 预览 with nothing pending. A restore offer belongs to its own file only (it stays
   // in sessionStorage and is offered again on the next visit).
   useEffect(() => {
-    if (current) setRestore((r) => (r && r.p === current ? r : null)); // (null: the mount, before the draft's note opens)
+    if (current) setRestore((r) => (r && r.s === current.s && r.p === current.p ? r : null)); // (null: the mount, before the draft's file opens)
     setMode("view");
     setClash(null);
     setSide(null);
     setNote(null);
     setAsk(null);
-  }, [current]);
+  }, [curKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Leaving the page with unsaved text: the browser asks too.
   useEffect(() => {
@@ -276,8 +320,15 @@ export function ObsidianPanel() {
     if (back.current?.isConnected) back.current.focus();
   }, []);
 
+  const roWhy = !doc ? null
+    : doc.cut ? "只读：文件超过 2 MB，只显示前 2 MB"
+    : doc.enc !== "utf-8" ? `只读：${doc.enc.toUpperCase()} 编码（保存会改成 UTF-8）`
+    : !writable || writable.s !== doc.s ? "…"
+    : !writable.ok ? "只读存储" : null;
+  const editable = isText && !!doc && roWhy === null;
+
   const save = useCallback(async (force = false): Promise<boolean> => {
-    if (!doc || saving) return false;
+    if (!doc || saving || !editable) return false;
     const mine = text;
     if (/\.canvas$/i.test(doc.p)) {
       try { JSON.parse(mine); } catch {
@@ -292,15 +343,17 @@ export function ObsidianPanel() {
     setSaving(true);
     setNote(null);
     try {
-      const q = new URLSearchParams({ s: VAULT, p: dirOf(doc.p), name: baseOf(doc.p), overwrite: "1" });
+      const q = new URLSearchParams({ s: doc.s, p: dirOf(doc.p), name: baseOf(doc.p), overwrite: "1" });
       if (!force && doc.version) q.set("if_match", doc.version);
-      const body = new Blob([doc.crlf ? mine.replace(/\n/g, "\r\n") : mine], { type: "application/octet-stream" });
+      const out = (doc.bom ? "﻿" : "") + (doc.crlf ? mine.replace(/\n/g, "\r\n") : mine);
+      const body = new Blob([out], { type: "application/octet-stream" });
       const r = await vfetch(`/api/files/upload?${q}`, { method: "PUT", headers: { "X-Requested-With": "dashboard" }, body });
       const j = await r.json().catch(() => ({}));
       if (r.ok && j.ok !== false) {
         let version: string | null = typeof j.version === "string" ? j.version : null;
-        if (!version) version = await readNote(doc.p).then((x) => x.doc.version, () => null);
-        setLoad((l) => (l && "doc" in l && l.p === doc.p ? { ...l, doc: { ...l.doc, base: mine, version } } : l));
+        if (!version) version = await readDoc(doc.s, doc.p).then((x) => x.doc.version, () => null);
+        const key = keyOf(doc);
+        setLoad((l) => (l && "doc" in l && l.key === key ? { ...l, doc: { ...l.doc, base: mine, version } } : l));
         setClash(null);
         setNote({ kind: "ok", msg: `已保存 ${new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}` });
         return true;
@@ -317,7 +370,7 @@ export function ObsidianPanel() {
     } finally {
       setSaving(false);
     }
-  }, [doc, saving, text]);
+  }, [doc, saving, text, editable]);
 
   // 载入服务器版本: your text goes to the side box, the editor gets what is on disk now.
   const takeServer = () => {
@@ -327,15 +380,15 @@ export function ObsidianPanel() {
   };
 
   const reLogin = () => {
-    if (doc && dirty) saveDraft({ p: doc.p, text, version: doc.version, base: doc.base, crlf: doc.crlf, at: Date.now() });
+    if (doc && dirty) saveDraft({ s: doc.s, p: doc.p, text, version: doc.version, base: doc.base, crlf: doc.crlf, bom: doc.bom, at: Date.now() });
     leaving.current = true;
     relogin();
   };
 
   const applyRestore = () => {
-    if (!restore || !doc || restore.p !== doc.p) return;
+    if (!restore || !doc || restore.s !== doc.s || restore.p !== doc.p) return;
     // The version the text was based on, not the one just read: a change made meanwhile still conflicts.
-    setLoad((l) => (l && "doc" in l ? { ...l, doc: { ...l.doc, version: restore.version, base: restore.base, crlf: restore.crlf } } : l));
+    setLoad((l) => (l && "doc" in l ? { ...l, doc: { ...l.doc, version: restore.version, base: restore.base, crlf: restore.crlf, bom: restore.bom } } : l));
     setText(restore.text);
     setMode("edit");
     setRestore(null);
@@ -346,21 +399,23 @@ export function ObsidianPanel() {
     dropDraft();
   };
 
-  const openLink = useCallback((p: string) => {
-    if (isNote(p)) guard("打开链接的笔记", () => setStack((s) => [...s, p]));
-    else window.open(fileUrl(p), "_blank", "noopener");
+  const openAt = useCallback((s: string, p: string) => {
+    if (canRead(s, p)) guard("打开链接的文件", () => setStack((st) => [...st, { s, p }]));
+    else download(s, p);
   }, [guard]);
-  const goBack = () => guard("返回上一篇", () => setStack((s) => s.slice(0, -1)));
+  const openVault = useCallback((p: string) => openAt(VAULT, p), [openAt]);
+  const goBack = () => guard("返回上一个", () => setStack((s) => s.slice(0, -1)));
   const tryClose = () => guard("关闭", close);
 
   const ctx: MdCtx | undefined = useMemo(() => {
     if (!current) return undefined;
-    const dir = dirOf(current);
+    const dir = dirOf(current.p);
+    if (kind === "markdown") return plainCtx(current.s, dir, openAt);
     return {
-      link: (target, label, wiki, key) => <VaultLink key={key} target={target} label={label} wiki={wiki} dir={dir} onOpen={openLink} />,
-      embed: (target, alt, width, wiki, key) => <VaultEmbed key={key} target={target} alt={alt} width={width} wiki={wiki} dir={dir} onOpen={openLink} />,
+      link: (target, label, wiki, key) => <VaultLink key={key} target={target} label={label} wiki={wiki} dir={dir} onOpen={openVault} />,
+      embed: (target, alt, width, wiki, key) => <VaultEmbed key={key} target={target} alt={alt} width={width} wiki={wiki} dir={dir} onOpen={openVault} />,
     };
-  }, [current, openLink]);
+  }, [curKey, kind, openAt, openVault]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Esc: closes the unsaved-changes question first, else closes (asking when there is unsaved text).
   // Ctrl/Cmd+S saves.
@@ -426,47 +481,68 @@ export function ObsidianPanel() {
   };
   const toggleMax = () => setGeo((g) => { const n = { ...g, max: !g.max }; saveState(n.rect, n.max); return n; });
 
-  if (!current) return null;
-  const name = baseOf(current);
-  const canvas = /\.canvas$/i.test(current);
+  if (!current || !kind) return null;
+  const name = baseOf(current.p);
+  const src = fileUrlOf(current.s, current.p);
   const max = geo.max && !min;
   const box = phone
     ? `inset-x-2 ${max ? "top-2" : ""} bottom-[calc(max(12px,env(safe-area-inset-bottom))+72px)] ${max || min ? "" : "h-[min(70dvh,600px)]"}`
     : max ? "inset-x-2 top-2 bottom-9" : "";
   const style = phone || max ? undefined : { left: geo.rect.x, top: geo.rect.y, width: geo.rect.w, height: min ? undefined : geo.rect.h };
   const resizable = !phone && !max && !min;
-  const failed = load && "error" in load && load.p === current ? load : null;
-  const readOnly = !doc || doc.cut;
+  const failed = isText && load && "error" in load && load.key === curKey ? load : null;
   const iconBtn = "rounded-md px-2 py-1 text-[13px] leading-none text-muted hover:bg-white/5 hover:text-ink focus-visible:outline-2 focus-visible:outline-violet";
-  const status = saving ? "保存中…"
+  const status = !isText ? (current.s === VAULT ? current.p : `${current.s}:/${current.p}`)
+    : saving ? "保存中…"
     : note ? note.msg
     : !doc ? (failed ? failed.error : "读取中…")
-    : doc.cut ? "只读：笔记超过 2 MB，只显示前 2 MB"
+    : roWhy && roWhy !== "…" ? roWhy
     : dirty ? "有未保存的修改" : mode === "edit" ? "没有修改" : "预览";
+  const editing = mode === "edit" && editable;
+
+  let body: ReactNode;
+  if (kind === "pdf") body = <Suspense fallback={<p className="p-4 text-[12px] text-faint">读取中…</p>}><PdfBody key={curKey} s={current.s} p={current.p} /></Suspense>;
+  else if (kind === "image") body = <ImageBody key={curKey} src={src} name={name} />;
+  else if (kind === "video") body = <VideoPreview key={curKey} s={current.s} p={current.p} src={src} fit />;
+  else if (kind === "audio") body = <div className="flex h-full items-center p-4"><audio key={curKey} src={src} controls className="w-full" /></div>;
+  else if (!doc) body = <div className="p-4 text-[12px]">{failed ? <p className="text-amber" data-error="">{failed.error}</p> : <p className="text-faint">读取中…</p>}</div>;
+  else if (editing) body = (
+    <textarea ref={areaRef} value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} aria-label={`编辑 ${name}`}
+      className="num absolute inset-0 size-full resize-none bg-[#0b0817] px-4 py-3 text-[12.5px] leading-relaxed text-ink outline-none" />
+  );
+  else if (kind === "csv") body = <CsvBody text={text} tsv={extOf(current.p) === "tsv"} cut={doc.cut} />;
+  else if (kind === "text") body = <TextBody text={text} lang={langOf(current.p)} />;
+  else body = (
+    <div className="scroll-thin absolute inset-0 overflow-auto px-4 py-3" role="region" tabIndex={0} aria-label="预览" data-preview="">
+      {/\.canvas$/i.test(current.p) ? <CanvasPreview text={text} ctx={ctx} /> : <Markdown text={text} ctx={ctx} />}
+    </div>
+  );
 
   // In a portal: the page's entrance animation (.rise > *) and main's stacking context stay out of it.
   return createPortal(
-    <div ref={panelRef} role="dialog" aria-modal="false" aria-label={`Obsidian · ${name}`} tabIndex={-1} data-obsidian-panel=""
+    <div ref={panelRef} role="dialog" aria-modal="false" aria-label={`${kind === "note" ? "Obsidian" : LABEL[kind]} · ${name}`} tabIndex={-1}
+      data-reader-panel="" data-kind={kind} data-obsidian-panel={kind === "note" ? "" : undefined}
       style={style}
       className={`card fixed z-40 flex flex-col overflow-hidden bg-[#140f2a] shadow-[0_18px_60px_rgb(0_0_0/0.55)] outline-none ${box}`}>
       <div onPointerDown={start("move")} onPointerMove={move} onPointerUp={end} onPointerCancel={end}
-        onDoubleClick={(e) => { if (!phone && !(e.target as HTMLElement).closest("button, a")) toggleMax(); }}
+        onDoubleClick={(e) => { if (!phone && !(e.target as HTMLElement).closest("button, a, input")) toggleMax(); }}
         className={`flex shrink-0 items-center gap-1.5 border-b border-line py-1.5 pr-1.5 pl-3 select-none ${phone || max ? "" : "cursor-move"}`}>
         {stack.length > 1 && (
-          <button type="button" className={iconBtn} aria-label="返回上一篇" title={`返回 ${baseOf(stack[stack.length - 2])}`} onClick={goBack}>←</button>
+          <button type="button" className={iconBtn} aria-label="返回上一个" title={`返回 ${baseOf(stack[stack.length - 2].p)}`} onClick={goBack}>←</button>
         )}
-        <span aria-hidden className={`size-2 shrink-0 rounded-full ${dirty ? "bg-amber" : doc ? "bg-green" : "bg-faint"}`} />
-        <span className="label shrink-0 text-violet">obsidian</span>
-        <span className="min-w-0 flex-1 truncate text-[12px] text-ink" title={current}>{name}{dirty ? " ·" : ""}</span>
-        <div role="group" aria-label="显示方式" className="flex shrink-0 rounded-md border border-line p-0.5 text-[11px]">
-          {(["view", "edit"] as const).map((m) => (
-            <button key={m} type="button" aria-pressed={mode === m} disabled={m === "edit" && readOnly}
-              onClick={() => setMode(m)}
-              className={`rounded px-2 py-0.5 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-violet ${mode === m ? "bg-white/10 text-ink" : "text-muted hover:text-ink"}`}>
-              {m === "view" ? "预览" : "编辑"}
-            </button>
-          ))}
-        </div>
+        <span aria-hidden className={`size-2 shrink-0 rounded-full ${dirty ? "bg-amber" : doc || !isText ? "bg-green" : "bg-faint"}`} />
+        <span className="label shrink-0 text-violet">{LABEL[kind]}</span>
+        <span className="min-w-0 flex-1 truncate text-[12px] text-ink" title={current.p}>{name}{dirty ? " ·" : ""}</span>
+        {editable && (
+          <div role="group" aria-label="显示方式" className="flex shrink-0 rounded-md border border-line p-0.5 text-[11px]">
+            {(["view", "edit"] as const).map((m) => (
+              <button key={m} type="button" aria-pressed={mode === m} onClick={() => setMode(m)}
+                className={`rounded px-2 py-0.5 focus-visible:outline-2 focus-visible:outline-violet ${mode === m ? "bg-white/10 text-ink" : "text-muted hover:text-ink"}`}>
+                {m === "view" ? "预览" : "编辑"}
+              </button>
+            ))}
+          </div>
+        )}
         <button type="button" className={iconBtn} aria-label={min ? "还原" : "最小化"} title={min ? "还原" : "最小化"} onClick={() => setMin((m) => !m)}>{min ? "▢" : "—"}</button>
         <button type="button" className={iconBtn} aria-label={geo.max ? "还原大小" : "最大化"} title={geo.max ? "还原大小" : "最大化"}
           onClick={() => { setMin(false); toggleMax(); }}>{geo.max ? "❐" : "□"}</button>
@@ -481,7 +557,7 @@ export function ObsidianPanel() {
             <button type="button" className="btn shrink-0" onClick={reLogin}>重新登录</button>
           </div>
         )}
-        {restore && doc && restore.p === doc.p && (
+        {restore && doc && restore.s === doc.s && restore.p === doc.p && (
           <div role="status" data-restore="" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-violet/10 px-3 py-2 text-[12px] text-ink">
             <span className="min-w-0 flex-1">重新登录前有未保存的修改（{new Date(restore.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}）</span>
             <button type="button" className="btn shrink-0" onClick={applyRestore}>恢复未保存的修改</button>
@@ -499,9 +575,9 @@ export function ObsidianPanel() {
         {clash && (
           <div role="alert" data-clash="" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-red/40 bg-red/10 px-3 py-2 text-[12px] text-ink">
             <span className="min-w-0 flex-1">
-              {clash.unknown ? "读不到这篇笔记的版本，没法确认别处是否改过它。"
-                : clash.gone ? "这篇笔记在你打开之后被删除或移走了，没有保存。"
-                : "这篇笔记在你打开之后被别处改过（Obsidian、同步或 agent），没有保存。"}
+              {clash.unknown ? "读不到这个文件的版本，没法确认别处是否改过它。"
+                : clash.gone ? "这个文件在你打开之后被删除或移走了，没有保存。"
+                : "这个文件在你打开之后被别处改过（Obsidian、同步或 agent），没有保存。"}
             </span>
             {!clash.gone && !clash.unknown && <button type="button" className="btn shrink-0" onClick={takeServer}>载入服务器版本</button>}
             <button type="button" className="btn shrink-0" disabled={saving} onClick={() => void save(true)}>{clash.gone ? "仍要保存" : "仍要覆盖"}</button>
@@ -519,28 +595,23 @@ export function ObsidianPanel() {
               className="num w-full resize-y rounded-md border border-line bg-[#0b0817] px-2 py-1 text-[12px] text-muted outline-none" />
           </div>
         )}
+        {doc?.cut && (
+          <div role="note" data-cut="" className="shrink-0 border-b border-line bg-white/[0.03] px-3 py-1 text-[11px] text-faint">
+            文件有 {(doc.size / 1048576).toFixed(1)} MB，只显示前 2 MB，只读。完整内容请下载。
+          </div>
+        )}
 
         <div className="relative min-h-0 flex-1">
-          {!doc ? (
-            <div className="p-4 text-[12px]">
-              {failed ? <p className="text-amber">{failed.error}</p> : <p className="text-faint">读取中…</p>}
-            </div>
-          ) : mode === "edit" ? (
-            <textarea ref={areaRef} value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} aria-label={`编辑 ${name}`}
-              className="num absolute inset-0 size-full resize-none bg-[#0b0817] px-4 py-3 text-[12.5px] leading-relaxed text-ink outline-none" />
-          ) : (
-            <div className="scroll-thin absolute inset-0 overflow-auto px-4 py-3" role="region" tabIndex={0} aria-label="预览" data-preview="">
-              {canvas ? <CanvasPreview text={text} ctx={ctx} /> : <Markdown text={text} ctx={ctx} />}
-            </div>
-          )}
+          {kind === "note" || kind === "markdown" || editing || !doc && isText ? body : <div className="absolute inset-0">{body}</div>}
         </div>
       </div>
 
       <div className={`flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-line px-3 py-1.5 text-[11px] ${min ? "hidden" : ""}`}>
-        <span role="status" data-status="" className={`min-w-0 flex-1 truncate max-md:basis-full ${note?.kind === "err" || (failed && !doc) ? "text-amber" : dirty ? "text-ink" : "text-faint"}`}>{status}</span>
-        <button type="button" className="btn shrink-0" disabled={!dirty || saving || readOnly} onClick={() => void save()} title="保存（⌘S / Ctrl+S）">保存</button>
-        <a className="btn shrink-0" href={WEB} target="_blank" rel="noopener" onClick={() => askAppToShow(current)}>在 Obsidian 里打开</a>
-        {isMac && <a className="btn shrink-0" href={localLink(current)}>本机 Obsidian</a>}
+        <span role="status" data-status="" title={status} className={`min-w-0 flex-1 truncate max-md:basis-full ${note?.kind === "err" || failed ? "text-amber" : dirty ? "text-ink" : "text-faint"}`}>{status}</span>
+        {editable && <button type="button" className="btn shrink-0" disabled={!dirty || saving} onClick={() => void save()} title="保存（⌘S / Ctrl+S）">保存</button>}
+        <a className="btn shrink-0" href={fileUrlOf(current.s, current.p, true)} download={name}>下载</a>
+        {kind === "note" && <a className="btn shrink-0" href={WEB} target="_blank" rel="noopener" onClick={() => askAppToShow(current.p)}>在 Obsidian 里打开</a>}
+        {kind === "note" && isMac && <a className="btn shrink-0" href={localLink(current.p)}>本机 Obsidian</a>}
       </div>
 
       {resizable && (["e", "s", "w", "se", "sw"] as Edge[]).map((edge) => (

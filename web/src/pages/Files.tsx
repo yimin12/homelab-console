@@ -13,8 +13,7 @@ import { spring } from "../lib/motion";
 import type { FileAudit, FileEntry, FileJob, FileRef, FileStorage } from "../lib/types";
 import { bytes } from "../widgets/infra/kit";
 import { FileSearch, SpacePanel } from "../widgets/files-find";
-import { isObsidianNote, ObsidianPanel, openInObsidian } from "../widgets/obsidian-open";
-import { VideoPreview } from "../widgets/video-preview";
+import { canRead, openReader, ReaderPanel } from "../widgets/reader/panel";
 
 const api = (path: string, q: Record<string, string>) => `/api/files${path}?${new URLSearchParams(q)}`;
 const fileUrl = (s: string, p: string, dl = false) => api("/file", { s, p, ...(dl ? { dl: "1" } : {}) });
@@ -22,16 +21,6 @@ const join = (a: string, b: string) => (a ? `${a}/${b}` : b);
 const parent = (p: string) => p.split("/").slice(0, -1).join("/");
 const base = (p: string) => p.split("/").pop() ?? p;
 const date = (t: number) => (t ? new Date(t * 1000).toLocaleString("zh-CN", { year: "2-digit", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "");
-const ext = (n: string) => n.toLowerCase().split(".").pop() ?? "";
-const KIND = (n: string): "image" | "video" | "audio" | "pdf" | "text" | null => {
-  const e = ext(n);
-  if (["jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "svg", "heic"].includes(e)) return "image";
-  if (["mp4", "webm", "mov", "m4v", "mkv"].includes(e)) return "video";
-  if (["mp3", "m4a", "flac", "wav", "ogg", "aac"].includes(e)) return "audio";
-  if (e === "pdf") return "pdf";
-  if (["txt", "md", "json", "yaml", "yml", "toml", "csv", "log", "py", "ts", "tsx", "js", "sh", "go", "rs", "html", "css", "xml", "ini", "conf", "srt", "tex", "bib"].includes(e)) return "text";
-  return null;
-};
 const DRAG = "application/x-filehub";
 // Drags carry this page's random token: a drag started on another site cannot pose as one of ours.
 const DRAG_TOKEN = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join(""); // works without https too
@@ -265,19 +254,9 @@ function Pane({ pane, index, side, storages, active, other, desktop, onFocus, on
   );
 }
 
+// Files the reader panel cannot show (widgets/reader/kinds.ts): name and download only.
 function Preview({ target, back, onClose }: { target: { s: string; p: string } | null; back: React.RefObject<HTMLElement | null>; onClose: () => void }) {
-  const [text, setText] = useState<string | null>(null);
   const name = target?.p.split("/").pop() ?? "";
-  const kind = target ? KIND(name) : null;
-  useEffect(() => {
-    setText(null);
-    if (!target || kind !== "text") return;
-    let alive = true;
-    // Only the first 256 KB of a text file.
-    fetch(fileUrl(target.s, target.p), { headers: { Range: "bytes=0-262143" } }).then((r) => (r.ok ? r.text() : "读取失败"))
-      .then((t) => alive && setText(t)).catch(() => alive && setText("读取失败"));
-    return () => { alive = false; };
-  }, [target, kind]);
   return (
     <Dialog.Root open={Boolean(target)} onOpenChange={(o) => !o && onClose()}>
       <AnimatePresence>
@@ -298,12 +277,7 @@ function Preview({ target, back, onClose }: { target: { s: string; p: string } |
                     <Dialog.Close aria-label="关闭" className="rounded-md p-2 text-muted hover:bg-white/5 hover:text-ink focus-visible:outline-2 focus-visible:outline-violet"><IconClose size={18} /></Dialog.Close>
                   </div>
                   <div className="scroll-thin flex min-h-[240px] items-center justify-center overflow-auto px-5 pb-5">
-                    {kind === "image" ? <img src={fileUrl(target.s, target.p)} alt={name} className="max-h-[78vh] max-w-full rounded-lg object-contain" />
-                      : kind === "video" ? <VideoPreview key={`${target.s}:${target.p}`} s={target.s} p={target.p} src={fileUrl(target.s, target.p)} />
-                      : kind === "audio" ? <audio src={fileUrl(target.s, target.p)} controls className="w-full" />
-                      : kind === "pdf" ? <iframe title={name} src={fileUrl(target.s, target.p)} className="h-[78vh] w-full rounded-lg bg-white" />
-                      : kind === "text" ? <pre className="num w-full self-start text-[12px] leading-relaxed whitespace-pre-wrap text-muted">{text ?? "读取中…"}</pre>
-                      : <p className="text-[12px] text-faint">这种文件不能预览，可以下载。</p>}
+                    <p className="text-[12px] text-faint">这种文件不能预览，可以下载。</p>
                   </div>
                 </motion.div>
               </Dialog.Content>
@@ -596,7 +570,7 @@ export default function Files() {
               <Pane pane={p} index={i} side={i === 0 ? "左栏" : "右栏"} storages={storages ?? []} active={wide && active === i} desktop={desktop}
                 other={wide ? storages?.find((s) => s.id === panes[1 - i].st.storage) ?? null : null}
                 onFocus={() => setActive(i)} onPreview={(s, path) => {
-                  if (isObsidianNote(s, path)) return openInObsidian(path);
+                  if (canRead(s, path)) return openReader(s, path); // every viewer is the reader panel
                   previewBack.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
                   setPreview({ s, p: path });
                 }} act={act} />
@@ -639,7 +613,7 @@ export default function Files() {
         </div>
       </div>
       <Preview target={preview} back={previewBack} onClose={() => setPreview(null)} />
-      <ObsidianPanel />
+      <ReaderPanel />
       <AuditLog open={showLog} onClose={() => setShowLog(false)} label={label} />
       <SpaceSheet target={space} onClose={() => setSpace(null)} label={label} onGo={(p) => setSpace((x) => (x ? { ...x, p } : x))} />
       {askNode}

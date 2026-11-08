@@ -107,9 +107,11 @@ AGENTS_URL = os.environ.get("AGENTS_URL", "http://hub.agents.svc:8080")
 AGENTS_TOKEN = os.environ.get("AGENTS_TOKEN", "")
 # media-src blob: is for the 文件 page's transcoded videos: hls.js feeds the <video> through Media
 # Source Extensions, whose object URL is a blob:. Nothing else on the page creates media blobs.
-# frame-src 'self': the 文件 page's PDF preview (an iframe of /api/files/file). Nothing else is framed: the
-# Obsidian notes panel renders notes itself (it framed the web Obsidian until 2026-11-07, which Authentik's
-# login page, X-Frame-Options DENY, refused).
+# frame-src 'self': the 文件 page's fallback PDF viewer (an iframe of /api/files/file, when pdf.js cannot open a
+# file). Nothing else is framed: the reader panel renders notes, text and PDFs itself (it framed the web
+# Obsidian until 2026-11-07, which Authentik's login page, X-Frame-Options DENY, refused). pdf.js runs its
+# worker from a same-origin build asset (/assets/pdf.worker.min-*.mjs) and fetches its CMaps and fonts from
+# /pdfjs/<version>/, so script-src and connect-src stay 'self' (no blob: worker).
 CSP = ("default-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; "
        "frame-src 'self'; "
        "font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
@@ -988,6 +990,9 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 
 mimetypes.add_type("application/manifest+json", ".webmanifest")
+# pdf.js's worker is a .mjs asset; a module worker is refused unless it is served as JavaScript, and the
+# image's Python has no /etc/mime.types to fall back on.
+mimetypes.add_type("text/javascript", ".mjs")
 mimetypes.add_type("font/woff2", ".woff2")
 
 if __name__ == "__main__":

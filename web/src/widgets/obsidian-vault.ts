@@ -4,7 +4,11 @@
 //
 // A request whose answer is a redirect (Authentik's outpost sends one when the session ran out: with
 // redirect "manual" fetch gives an opaque redirect), a 401, or an HTML page instead of JSON or file data
-// throws Expired; the panel then offers 「登录已过期 · 重新登录」.
+// throws Expired; the panel then offers 「登录已过期 · 重新登录」. A file that is itself HTML (the reader shows
+// .html as source) comes from filehub with a Content-Disposition header, which a login page never has.
+//
+// The reader panel (reader/panel.tsx) uses vfetch, the drafts and relogin for every storage, not only the
+// vault.
 
 export const VAULT = "nas-obsidian";
 
@@ -27,7 +31,7 @@ export async function vfetch(url: string, init: RequestInit = {}): Promise<Respo
   } catch {
     throw new Error("连不上看板后端");
   }
-  const html = /text\/html/i.test(r.headers.get("Content-Type") || "");
+  const html = /text\/html/i.test(r.headers.get("Content-Type") || "") && !r.headers.get("Content-Disposition");
   if (r.type === "opaqueredirect" || r.status === 401 || (r.status >= 300 && r.status < 400) || html) {
     expiredListeners.forEach((f) => f());
     throw new Expired();
@@ -35,7 +39,8 @@ export async function vfetch(url: string, init: RequestInit = {}): Promise<Respo
   return r;
 }
 
-export const fileUrl = (p: string) => `/api/files/file?${new URLSearchParams({ s: VAULT, p })}`;
+export const fileUrlOf = (s: string, p: string, dl = false) => `/api/files/file?${new URLSearchParams({ s, p, ...(dl ? { dl: "1" } : {}) })}`;
+export const fileUrl = (p: string) => fileUrlOf(VAULT, p);
 export const dirOf = (p: string) => p.split("/").slice(0, -1).join("/");
 export const baseOf = (p: string) => p.split("/").pop() ?? p;
 export const isNote = (p: string) => /\.(md|canvas)$/i.test(p);
@@ -146,7 +151,7 @@ async function doResolve(raw: string, noteDir: string, wiki: boolean): Promise<s
 // ---------------------------------------------------------------- unsaved text across a re-login
 
 const DRAFT = "dashboard.obsidian-draft";
-export type Draft = { p: string; text: string; version: string | null; base: string; crlf: boolean; at: number };
+export type Draft = { s: string; p: string; text: string; version: string | null; base: string; crlf: boolean; bom: boolean; at: number };
 
 export function saveDraft(d: Draft) {
   try {
@@ -161,8 +166,8 @@ export function takeDraft(): Draft | null {
   try {
     const j = JSON.parse(sessionStorage.getItem(DRAFT) || "null");
     if (j && typeof j.p === "string" && typeof j.text === "string" && Date.now() - (Number(j.at) || 0) < 86_400_000)
-      return { p: j.p, text: j.text, version: typeof j.version === "string" ? j.version : null,
-               base: typeof j.base === "string" ? j.base : "", crlf: j.crlf === true, at: Number(j.at) };
+      return { s: typeof j.s === "string" && j.s ? j.s : VAULT, p: j.p, text: j.text, version: typeof j.version === "string" ? j.version : null,
+               base: typeof j.base === "string" ? j.base : "", crlf: j.crlf === true, bom: j.bom === true, at: Number(j.at) };
   } catch { /* blocked storage or bad JSON: nothing to restore */ }
   return null;
 }

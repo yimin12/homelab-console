@@ -31,6 +31,8 @@ class Base(unittest.TestCase):
             f.write("1")
         with open(os.path.join(app.STATIC, "favicon.svg"), "w") as f:
             f.write("<svg/>")
+        with open(os.path.join(app.STATIC, "assets", "pdf.worker.min-x.mjs"), "w") as f:
+            f.write("export {}")
         app.TOPICS["fake"] = (1, lambda: {"ok": True, "n": Base.counter})
         cls.port = free_port()
         cls.srv = app.Server(("127.0.0.1", cls.port), app.Handler)
@@ -153,6 +155,19 @@ class AuthAndStatic(Base):
                                      headers={"X-Authentik-Username": "alice", "If-None-Match": '"old"'})
         with urllib.request.urlopen(req, timeout=5) as r:
             self.assertEqual((r.status, r.read()), (200, b"<svg/>"))
+
+    def test_module_worker_is_javascript(self):
+        # pdf.js's worker (the 文件 page's PDF reader) only starts when served as JavaScript.
+        code, headers, _ = self.get("/assets/pdf.worker.min-x.mjs")
+        self.assertEqual(code, 200)
+        self.assertEqual(headers["Content-Type"], "text/javascript; charset=utf-8")
+
+    def test_csp_frames_and_scripts_stay_self(self):
+        code, headers, _ = self.get("/")
+        csp = headers["Content-Security-Policy"]
+        self.assertIn("script-src 'self';", csp)
+        self.assertIn("frame-src 'self';", csp)
+        self.assertNotIn("blob:", csp.replace("media-src 'self' blob:;", ""))  # only transcoded video uses blob:
 
     def test_static_needs_auth(self):
         self.assertEqual(self.get("/favicon.svg", user=None)[0], 401)

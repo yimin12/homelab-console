@@ -15,7 +15,8 @@ const FIRST_FRAME_MS = 12000;
 
 type Phase = "native" | "lookup" | "hls" | "unsupported" | "error";
 
-export function VideoPreview({ s, p, src }: { s: string; p: string; src: string }) {
+// fit: inside the reader panel the video fills the panel's body instead of 78% of the window.
+export function VideoPreview({ s, p, src, fit = false }: { s: string; p: string; src: string; fit?: boolean }) {
   const ref = useRef<HTMLVideoElement>(null);
   // mode drives the effects (each owns its part of the <video> for as long as its mode lasts); phase is
   // only what the user is told.
@@ -114,9 +115,9 @@ export function VideoPreview({ s, p, src }: { s: string; p: string; src: string 
       : phase === "native" && waiting ? "读取中…" : "";
   const showVideo = phase === "native" || phase === "hls";
   return (
-    <div className="flex w-full flex-col items-center gap-2">
+    <div className={`flex w-full flex-col items-center gap-2 ${fit ? "h-full justify-center p-2" : ""}`}>
       <video ref={ref} controls playsInline aria-label={p.split("/").pop()}
-        className={`max-h-[78vh] max-w-full rounded-lg ${showVideo ? "" : "hidden"}`} />
+        className={`${fit ? "min-h-0 flex-1" : "max-h-[78vh]"} max-w-full rounded-lg ${showVideo ? "" : "hidden"}`} />
       {status && <p role="status" className={`text-[12px] ${phase === "error" || phase === "unsupported" ? "text-amber" : "text-faint"}`}>{status}</p>}
     </div>
   );

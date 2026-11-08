@@ -1,4 +1,4 @@
-// A small, safe Markdown renderer for Obsidian notes (the 文件 page's notes panel, obsidian-open.tsx).
+// A small, safe Markdown renderer for Obsidian notes (the 文件 page's reader panel, reader/panel.tsx: Obsidian notes and other .md files).
 // It builds React elements only: no innerHTML, raw HTML in a note shows as text, and external links
 // open only for http(s). It covers what notes in the vault use: front matter, headings, lists and tasks,
 // quotes and Obsidian callouts, code, tables, rules, emphasis, ==highlights==, [[wikilinks]], embeds,
