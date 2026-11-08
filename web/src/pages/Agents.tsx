@@ -10,7 +10,7 @@ import { Segmented } from "../components/Segmented";
 import { IconSend } from "../components/icons";
 import { spring } from "../lib/motion";
 import { useTopic } from "../lib/stream";
-import type { AgentExecJob, AgentExecutor, AgentMessage, AgentState, AgentTask, AgentTaskDetail, AgentsTopic } from "../lib/types";
+import type { AgentExecJob, AgentExecutor, AgentMessage, AgentState, AgentTask, AgentTaskDetail, AgentsTopic, AiLiveNode, AiLiveTopic } from "../lib/types";
 
 // Links written by speculative workers come from untrusted issue text: only links into our own Forgejo
 // (git.dev.example.com, where D6 issues and draft PRs live since 2026-11-07) become links.
@@ -306,6 +306,88 @@ function Tasks({ tasks }: { tasks: AgentTask[] }) {
   );
 }
 
+// Orca machines and the Claude / Codex agents open on each (topic "ailive": pve01 polls every machine
+// each minute). running = mid-turn, background = a command it started still runs, idle = waits for a person.
+const MACHINE: Record<string, string> = { mbp: "MacBook", macmini: "Mac mini", "win-station": "Windows" };
+const MACHINE_ORDER = ["mbp", "macmini", "orca01", "orca02", "ubuntu-5090", "win-station"];
+const machineRank = (n: string) => (MACHINE_ORDER.includes(n) ? MACHINE_ORDER.indexOf(n) : MACHINE_ORDER.length);
+const NODE_COLOR: Record<string, string> = {
+  running: "var(--color-green)", background: "var(--color-cyan)", idle: "var(--color-muted)",
+  unknown: "var(--color-amber)", offline: "var(--color-faint)",
+};
+const NODE_LABEL: Record<string, string> = { running: "运行中", background: "后台", idle: "空闲", unknown: "未知", offline: "离线" };
+
+function tally(n: AiLiveNode) {
+  const c = { claude: 0, codex: 0, active: 0 };
+  for (const x of n.sessions ?? []) {
+    if (x.tool === "claude") c.claude++;
+    else if (x.tool === "codex") c.codex++;
+    if (x.state !== "idle") c.active++;
+  }
+  return c;
+}
+
+function OrcaAgents() {
+  const live = useTopic<AiLiveTopic>("ailive");
+  const nodes = [...(live?.nodes ?? [])]
+    .map((n) => (live?.stale && n.state !== "offline" ? { ...n, state: "unknown" as const } : n))
+    .sort((a, b) => machineRank(a.node) - machineRank(b.node) || a.node.localeCompare(b.node));
+  const on = nodes.filter((n) => n.state !== "offline");
+  const sum = on.reduce((t, n) => { const c = tally(n); return { claude: t.claude + c.claude, codex: t.codex + c.codex, active: t.active + c.active }; },
+    { claude: 0, codex: 0, active: 0 });
+  const tiles = [
+    { label: "Orca 机器", value: on.length, sub: `/ ${nodes.length}`, color: "var(--color-violet)" },
+    { label: "工作中", value: sum.active, sub: "", color: "var(--color-green)" },
+    { label: "Claude", value: sum.claude, sub: "", color: "var(--color-blue)" },
+    { label: "Codex", value: sum.codex, sub: "", color: "var(--color-amber)" },
+  ];
+  return (
+    <Card id="agents-counts" label="orca // agents" className="lg:col-span-4">
+      {live && !live.ok && <div className="text-[13px] text-amber">$ {live.error ?? "读不到 Orca 机器状态"}</div>}
+      <div className="grid grid-cols-2 gap-2">
+        {tiles.map((t) => (
+          <div key={t.label} className="inner px-3 py-2.5">
+            <div className="flex items-center gap-2 text-[12px] text-muted">
+              <span className="h-2 w-2 rounded-full" style={{ background: t.color }} />{t.label}
+            </div>
+            <div className="mt-1 flex items-baseline gap-1">
+              <Num value={t.value} className="text-[24px] font-semibold text-ink" />
+              {t.sub && <span className="num text-[13px] text-faint">{t.sub}</span>}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="mt-3 flex flex-col">
+        {nodes.map((n) => {
+          const c = tally(n);
+          const off = n.state === "offline";
+          return (
+            <div key={n.node} className="grid grid-cols-[10px_minmax(0,1fr)_auto] items-center gap-2 border-t border-dashed border-line py-1.5 text-[12.5px] first:border-t-0">
+              <span className={`h-2 w-2 rounded-full ${n.state === "running" ? "animate-pulse" : ""}`} style={{ background: NODE_COLOR[n.state] }} />
+              <span className={`min-w-0 truncate ${off ? "text-faint" : "text-ink"}`}>
+                {MACHINE[n.node] ?? n.node}
+                {(off || n.state === "unknown") && <span className="text-faint"> · {NODE_LABEL[n.state]}</span>}
+              </span>
+              <span className="num text-right text-[12px] text-muted">
+                {off ? <span className="text-faint">—</span> : (<>
+                  <span className="text-blue">claude {c.claude}</span>
+                  <span className="text-faint"> · </span>
+                  <span className="text-amber">codex {c.codex}</span>
+                  {c.active > 0 && <span className="text-green"> · 工作中 {c.active}</span>}
+                </>)}
+              </span>
+            </div>
+          );
+        })}
+        {live?.ok && !nodes.length && <div className="py-3 text-center text-[12px] text-faint">没有 Orca 机器的数据</div>}
+      </div>
+      <p className="mt-2 text-[11.5px] leading-relaxed text-faint">
+        每台 Orca 机器上开着的 Claude / Codex 会话，pve01 每分钟轮询一次。「工作中」= 正在跑一轮或有后台命令；其余在等人。
+      </p>
+    </Card>
+  );
+}
+
 export default function Agents() {
   const data = useTopic<AgentsTopic>("agents");
   const tasks = Array.isArray(data?.tasks) ? data.tasks : [];
@@ -318,21 +400,7 @@ export default function Agents() {
         <Composer placeholder="说你要做什么，比如：调研一下 … 并写成报告" onSend={(t) => post("/api/agents/messages", t)} autoFocusEvent="agents-compose" />
         <Feed messages={data?.outbox ?? []} tasks={tasks} />
       </Card>
-      <Card id="agents-counts" label="agents // states" className="lg:col-span-4">
-        <div className="grid grid-cols-2 gap-2">
-          {(Object.keys(STATE) as AgentState[]).map((s) => (
-            <div key={s} className="inner px-3 py-2.5">
-              <div className="flex items-center gap-2 text-[12px] text-muted">
-                <span className="h-2 w-2 rounded-full" style={{ background: STATE[s].color }} />{STATE[s].label}
-              </div>
-              <Num value={data?.counts?.[s] ?? 0} className="mt-1 block text-[24px] font-semibold text-ink" />
-            </div>
-          ))}
-        </div>
-        <p className="text-[11.5px] leading-relaxed text-faint">
-          Router（haiku）只负责沟通和派活；每个任务在集群里单独起一个 worker（sonnet/opus），只在需要你决定、可以验收或失败时才通知你。
-        </p>
-      </Card>
+      <Boundary label="orca // agents" className="card lg:col-span-4"><OrcaAgents /></Boundary>
       <Boundary label="agents // tasks" className="card mt-2 lg:col-span-12"><Tasks tasks={tasks} /></Boundary>
       {data?.executors && <Boundary label="agents // mac" className="card mt-2 lg:col-span-6"><Executor executors={data.executors} jobs={data.exec_jobs ?? []} /></Boundary>}
       {data?.speculative && <Boundary label="agents // speculative" className="card mt-2 lg:col-span-6"><Speculative spec={data.speculative} tasks={tasks} /></Boundary>}

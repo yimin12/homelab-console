@@ -132,7 +132,7 @@ export type AgentTaskDetail = AgentTask & {
 export type AiLiveState = "running" | "background" | "idle" | "unknown" | "offline";
 export type AiLiveSession = { tool: string; id: string; project: string; title: string; state: "running" | "background" | "idle"; last: number };
 export type AiLiveNode = { node: string; up: boolean; polled: number; state: AiLiveState; running: number; background: number; idle: number; last: number; sessions: AiLiveSession[] };
-export type AiLiveTopic = { ok: boolean; at: number; stale?: boolean; nodes: AiLiveNode[]; running: number; background: number; busy_nodes: number };
+export type AiLiveTopic = { ok: boolean; at: number; stale?: boolean; error?: string; nodes: AiLiveNode[]; running: number; background: number; busy_nodes: number };
 
 // Topic "resources" (backend/resources.py): every machine, physical hosts with their VMs/LXCs.
 export type ResGpu = { model: string; util: number; mem_used?: number | null; mem_total?: number | null; temp?: number | null; power?: number | null };
