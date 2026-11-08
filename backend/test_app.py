@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -171,6 +172,13 @@ class AuthAndStatic(Base):
 
     def test_static_needs_auth(self):
         self.assertEqual(self.get("/favicon.svg", user=None)[0], 401)
+
+    def test_public_files_need_no_auth(self):
+        for name in app.PUBLIC_FILES:
+            with open(os.path.join(app.STATIC, name.lstrip("/")), "w") as f:
+                f.write("x")
+            self.assertEqual(self.get(name, user=None)[0], 200)
+        self.assertEqual(self.get("/sw.js/../favicon.svg", user=None)[0], 401)
 
     def test_nul_in_path_is_400_not_a_dropped_connection(self):
         self.assertEqual(self.get("/%00")[0], 400)
@@ -693,6 +701,11 @@ class AdminMode(Base):
         self.assertIn("SameSite=Strict", c)
         self.assertIn("Path=/api", c)
         return c.split(";")[0]
+
+    def test_manju_needs_the_group_not_the_password(self):
+        with mock.patch.dict(app.TOPICS, {"manju": (10, lambda: {"ok": True})}):
+            self.assertEqual(self.req("GET", "/api/topic/manju")[0], 200)  # admin mode still locked
+            self.assertEqual(self.req("GET", "/api/topic/manju", groups="users")[0], 404)
 
     def test_locked_by_default(self):
         code, _, st = self.req("GET", "/api/admin")

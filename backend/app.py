@@ -51,6 +51,10 @@ import filehub  # blocked(): the credential-path rule, shared with the file serv
 FILEHUB = os.environ.get("FILEHUB_URL", "http://filehub.dashboard.svc:8090")
 FILES_GROUP = os.environ.get("FILES_GROUP", "homelab-admins")
 ADMIN_TOPICS = {"cards", "stocks"}  # financial data: streamed only in admin mode (finance_ok)
+# Served without login (Authentik's skip_path_regex lists the same paths): they hold no data. The browser
+# fetches both without the session cookie (manifest) or mid-login (service-worker update check); behind the
+# outpost each such request gets a new session cookie, which broke logins in progress (sw.js explains).
+PUBLIC_FILES = {"/sw.js", "/manifest.webmanifest"}
 GROUP_TOPICS = {"manju"}  # personal, not financial: FILES_GROUP members only, no admin password
 
 # Admin mode. Financial pages (信用卡, 股票, Financial Brain/quant) are hidden until an admin (FILES_GROUP)
@@ -514,6 +518,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         if path == "/healthz":
             return self.send(200, b"ok", "text/plain")
+        if path in PUBLIC_FILES:
+            return self.static(path)
         user = self.user()
         if user is None:
             return self.send(401, b'{"error":"unauthorized"}')
@@ -970,7 +976,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         rel_full = os.path.relpath(full, root)
         if rel_full.startswith("assets" + os.sep):
             cache = "private, max-age=31536000, immutable"
-        elif rel_full == "index.html":
+        elif rel_full in ("index.html", "sw.js"):  # sw.js: the service-worker kill switch must arrive at once
             cache = "no-cache"
         else:
             cache = "private, max-age=86400, stale-while-revalidate=604800"
