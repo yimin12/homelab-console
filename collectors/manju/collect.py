@@ -299,7 +299,7 @@ def detail(rid, procs_, eps):
         sid = s["id"]
         b = [x for x in boards if x.startswith(f"{sid}_") or x.startswith(f"{sid}.")]
         brec = [x for x in recs if x["kind"] == "board" and x["shot"] == sid]
-        v = sorted(((k, sz, t) for k, (sz, t) in vids.items() if re.search(rf"(^|/){sid}([_.\-]|$)", k)), key=lambda x: -x[2])
+        v = sorted(((k, sz, t) for k, (sz, t) in vids.items() if re.search(rf"(^|/){re.escape(str(sid))}([_.\-]|$)", k)), key=lambda x: -x[2])
         line_ids = [a[0] for a in (s.get("audio") or []) if isinstance(a, (list, tuple)) and a]
         t = tl_shots.get(sid) or {}
         rows.append({
