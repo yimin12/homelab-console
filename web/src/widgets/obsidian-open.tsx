@@ -226,6 +226,7 @@ export function ObsidianPanel() {
   }, [phase, loaded, frameKey, fallback]);
 
   const close = useCallback(() => {
+    current.current = 0;
     setNote(null);
     setPhase("checking");
     setLoaded(false);
@@ -257,10 +258,12 @@ export function ObsidianPanel() {
     return () => window.removeEventListener("resize", on);
   }, []);
 
+  // 重试 asks the app to switch to the note again too: the first ask may have failed with Obsidian down.
   const retry = () => {
     setLoaded(false);
     setFrameKey((k) => k + 1);
     setAttempt((a) => a + 1);
+    if (note) openInObsidian(note.p);
   };
   const toPreview = () => fallback(null);
   const toFrame = () => {
