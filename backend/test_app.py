@@ -809,6 +809,14 @@ class AdminMode(Base):
             stocks.QUANT_API = saved
             app.sources.CACHE.data.pop("stocks", None)
 
+    def test_cards_postings_have_no_write_path(self):
+        """信用卡: the pending credits are read inside the topic; the dashboard offers no way to assign them."""
+        _, h, _ = self.unlock("pw-for-tests")
+        cookie = self.cookie_of(h)
+        for path in ("/api/cards/postings", "/api/cards/postings/x/assign", "/api/cards/statement-imports"):
+            self.assertEqual(self.req("POST", path, b"{}", cookie=cookie)[0], 404, path)
+            self.assertEqual(self.req("GET", path, cookie=cookie)[0], 404, path)
+
     def test_stream_leaves_stocks_out_while_locked(self):
         with socket.create_connection(("127.0.0.1", self.port), timeout=3) as c:
             c.sendall(b"GET /api/stream?topics=stocks HTTP/1.1\r\nHost: x\r\nX-Authentik-Username: alice\r\n"

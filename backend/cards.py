@@ -2,7 +2,10 @@
 
 Topic "cards" (load_cards): this month's benefits per card with amount, used, remaining and the
 period end, plus the ones that run out within EXPIRING_DAYS with money left (the home page's summary
-card). GET /api/cards/month/<YYYY-MM> for other months; POST /api/cards/usage records a usage (the
+card), and how many statement credits wait for review in Financial Brain (GET
+/postings?status=unmatched, read only). Each benefit splits what was used into recorded by hand and
+matched from statements, with the matched credits; each card carries its annual fee and when the fee
+last posted (null stays null: the page shows "—"). GET /api/cards/month/<YYYY-MM> for other months; POST /api/cards/usage records a usage (the
 dashboard backend passes it on to Financial Brain's API, admins only). Financial Brain has no login
 of its own (dev auth: one owner), so it is reached only inside the cluster.
 """
@@ -30,6 +33,16 @@ def call(method, path, body=None, timeout=10):
         return r.status, (json.loads(raw) if raw else None)
 
 
+def _int_or_none(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def shape_posting(p):
+    return {"id": p.get("id"), "kind": p.get("kind") or "", "description": p.get("description") or "",
+            "amount": p.get("amount_cents") or 0, "transaction_date": p.get("transaction_date"),
+            "posted_date": p.get("posted_date"), "match_status": p.get("match_status") or ""}
+
+
 def shape_month(d, today):
     """Financial Brain's month view, trimmed to what the page shows, with days left and expiring flags."""
     cards, expiring = [], []
@@ -47,6 +60,10 @@ def shape_month(d, today):
                 left = None
             row = {"id": b["id"], "name": b.get("name", ""), "cycle": b.get("cycle", ""), "note": b.get("note") or "",
                    "amount": b.get("amount_cents") or 0, "used": b.get("used_cents") or 0, "remaining": b.get("remaining_cents") or 0,
+                   # Hand-recorded vs statement credits; null when an older Financial Brain does not send them.
+                   "used_manual": _int_or_none(b.get("used_manual_cents")), "used_auto": _int_or_none(b.get("used_auto_cents")),
+                   "over_amount": b.get("over_amount") is True,
+                   "postings": [shape_posting(p) for p in (b.get("postings") or [])],
                    "period_start": b.get("period_start"), "period_end": end, "days_left": left,
                    "usages": [{"id": u.get("id"), "used_on": u.get("used_on"), "amount": u.get("amount_cents", 0), "note": u.get("note") or ""}
                               for u in (b.get("usages") or [])]}
@@ -54,6 +71,7 @@ def shape_month(d, today):
             if row["remaining"] > 0 and left is not None and 0 <= left <= EXPIRING_DAYS:
                 expiring.append({**row, "card": c.get("name", ""), "issuer": c.get("issuer", "")})
         cards.append({"id": c["id"], "issuer": c.get("issuer", ""), "name": c.get("name", ""), "benefits": rows,
+                      "annual_fee": _int_or_none(c.get("annual_fee_cents")), "last_fee_posted_on": c.get("last_fee_posted_on"),
                       "remaining": sum(r["remaining"] for r in rows), "amount": sum(r["amount"] for r in rows)})
     t = d.get("totals") or {}
     expiring.sort(key=lambda r: (r["days_left"], -r["remaining"]))
@@ -69,9 +87,21 @@ def load_month(month):
     return shape_month(d, sources.ny_today())
 
 
+def load_pending():
+    """How many statement credits wait for review (GET only). None when it cannot be read, so the
+    page hides the count instead of showing a wrong 0."""
+    try:
+        _, d = call("GET", "/postings?status=unmatched")
+        postings = d.get("postings") if isinstance(d, dict) else None
+        return len(postings) if isinstance(postings, list) else None
+    except (OSError, ValueError) as err:  # URLError/HTTPError/timeout, bad JSON
+        print("cards pending error:", type(err).__name__, str(err)[:200], flush=True)
+        return None
+
+
 def load_cards():
     today = sources.ny_today()
-    return load_month(today.strftime("%Y-%m"))
+    return {**load_month(today.strftime("%Y-%m")), "pending": load_pending()}
 
 
 def record_usage(body):

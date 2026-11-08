@@ -172,10 +172,17 @@ export type FileAudit = { id: number; at: number; user: string; action: string; 
 
 // Topic "cards" (backend/cards.py): this month's credit-card benefits from Financial Brain.
 export type CardUsage = { id: string; used_on: string; amount: number; note: string };
+// A statement credit (or reversal) Financial Brain matched to a benefit; amount > 0 is money back.
+export type CardPosting = { id: string; kind: string; description: string; amount: number; transaction_date: string | null;
+  posted_date: string | null; match_status: string };
+// used_manual / used_auto: recorded by hand / matched from statements (null from an older Financial Brain).
 export type CardBenefit = { id: string; name: string; cycle: string; note: string; amount: number; used: number; remaining: number;
+  used_manual: number | null; used_auto: number | null; over_amount: boolean; postings: CardPosting[];
   period_start: string | null; period_end: string | null; days_left: number | null; usages: CardUsage[] };
-export type CreditCard = { id: string; issuer: string; name: string; benefits: CardBenefit[]; remaining: number; amount: number };
-export type CardsTopic = { ok: boolean; at: number; stale?: boolean; month: string; today: string;
+export type CreditCard = { id: string; issuer: string; name: string; benefits: CardBenefit[]; remaining: number; amount: number;
+  annual_fee: number | null; last_fee_posted_on: string | null };
+// pending: statement credits waiting for review in Financial Brain (this month's topic only; null = unknown).
+export type CardsTopic = { ok: boolean; at: number; stale?: boolean; month: string; today: string; pending?: number | null;
   totals: { amount: number; used: number; remaining: number }; cards: CreditCard[];
   expiring: (CardBenefit & { card: string; issuer: string })[] };
 

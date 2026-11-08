@@ -1,6 +1,8 @@
 """信用卡 page model (cards.py). No network."""
 import datetime
+import json
 import unittest
+import unittest.mock
 
 import cards
 
@@ -32,6 +34,79 @@ class Cards(unittest.TestCase):
         cards.QUANT_API = "http://127.0.0.1:9"  # nothing listens: a clean 502, not an exception
         self.assertEqual(cards.record_usage({"benefit_id": "b1", "amount": 5, "used_on": "2026-11-01"})[0], 502)
         self.assertIsNone(cards.MONTH_RE.fullmatch("2026-11\n"))
+
+    def test_new_fields_pass_through(self):
+        posting = {"id": "p1", "kind": "credit", "description": "AMEX DINING CREDIT", "amount_cents": 1000,
+                   "transaction_date": "2026-11-05", "posted_date": "2026-11-06", "match_status": "auto", "match_reason": "rule"}
+        d = {"month": "2026-11", "totals": {},
+             "cards": [{"id": "c1", "issuer": "Amex", "name": "Gold", "archived": False, "annual_fee_cents": 32500,
+                        "last_fee_posted_on": "2026-03-02", "benefits": [
+                 {"id": "b1", "name": "Dining", "cycle": "monthly", "amount_cents": 1000, "used_cents": 1500, "remaining_cents": 0,
+                  "used_manual_cents": 500, "used_auto_cents": 1000, "over_amount": True, "period_end": "2026-11-30",
+                  "usages": [], "postings": [posting]}]},
+                       {"id": "c2", "name": "New", "annual_fee_cents": None, "last_fee_posted_on": None, "benefits": [
+                 {"id": "b2", "name": "Old shape", "amount_cents": 100}]}]}
+        out = cards.shape_month(d, datetime.date(2026, 11, 10))
+        gold, new = out["cards"]
+        self.assertEqual((gold["annual_fee"], gold["last_fee_posted_on"]), (32500, "2026-03-02"))
+        self.assertEqual((new["annual_fee"], new["last_fee_posted_on"]), (None, None))  # null stays null ("—")
+        b = gold["benefits"][0]
+        self.assertEqual((b["used"], b["used_manual"], b["used_auto"], b["over_amount"]), (1500, 500, 1000, True))
+        self.assertEqual(b["postings"], [{"id": "p1", "kind": "credit", "description": "AMEX DINING CREDIT", "amount": 1000,
+                                          "transaction_date": "2026-11-05", "posted_date": "2026-11-06", "match_status": "auto"}])
+        old = new["benefits"][0]  # an older Financial Brain without the split
+        self.assertEqual((old["used_manual"], old["used_auto"], old["over_amount"], old["postings"]), (None, None, False, []))
+
+
+class Pending(unittest.TestCase):
+    """The 待确认 count: one GET of /postings?status=unmatched, never a write."""
+
+    def setUp(self):
+        self.saved = cards.QUANT_API
+
+    def tearDown(self):
+        cards.QUANT_API = self.saved
+
+    def fake(self, body, seen):
+        class Resp:
+            status = 200
+            def read(self):
+                return json.dumps(body).encode()
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        def urlopen(req, timeout=None):
+            seen.append((req.get_method(), req.full_url, req.data))
+            return Resp()
+        return urlopen
+
+    def test_count_is_one_get(self):
+        seen = []
+        with unittest.mock.patch("urllib.request.urlopen", self.fake({"postings": [{"id": "a"}, {"id": "b"}]}, seen)):
+            self.assertEqual(cards.load_pending(), 2)
+        self.assertEqual(seen, [("GET", cards.QUANT_API + "/api/v1/card-benefits/postings?status=unmatched", None)])
+
+    def test_bad_answers_hide_the_count(self):
+        for body in ({"error": "x"}, [], {"postings": None}):
+            with unittest.mock.patch("urllib.request.urlopen", self.fake(body, [])):
+                self.assertIsNone(cards.load_pending(), body)
+        cards.QUANT_API = "http://127.0.0.1:9"  # nothing listens
+        self.assertIsNone(cards.load_pending())
+
+    def test_topic_carries_pending(self):
+        month = {"month": "2026-11", "totals": {}, "cards": []}
+        seen = []
+
+        def urlopen(req, timeout=None):
+            seen.append(req.get_method())
+            body = {"postings": [{"id": "a"}]} if "postings" in req.full_url else month
+            return self.fake(body, [])(req, timeout)
+        with unittest.mock.patch("urllib.request.urlopen", urlopen):
+            out = cards.load_cards()
+        self.assertEqual(out["pending"], 1)
+        self.assertEqual(seen, ["GET", "GET"])
 
 
 if __name__ == "__main__":

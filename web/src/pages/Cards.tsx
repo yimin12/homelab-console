@@ -1,6 +1,8 @@
 // 信用卡: credit-card benefits from Financial Brain (mch-brain; homelab develop.md 29). This month's
-// amount, used and left per benefit, what runs out within a week, earlier months, and recording a
-// usage (passed on to Financial Brain's API). Topic "cards" (backend/cards.py).
+// amount, used and left per benefit (split into recorded by hand and matched statement credits),
+// each card's annual fee, how many statement credits wait for review, what runs out within a week,
+// earlier months, and recording a usage (passed on to Financial Brain's API). Topic "cards"
+// (backend/cards.py).
 import { useEffect, useState } from "react";
 import { motion } from "motion/react";
 import { Card } from "../components/Card";
@@ -9,7 +11,9 @@ import { spring } from "../lib/motion";
 import { useTopic } from "../lib/stream";
 import type { CardBenefit, CardsTopic, CreditCard } from "../lib/types";
 
-export const money = (cents: number) => `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: cents % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
+export const money = (cents: number) => `${cents < 0 ? "-" : ""}$${(Math.abs(cents) / 100).toLocaleString("en-US", { minimumFractionDigits: cents % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
+const maybe = (cents: number | null | undefined) => (cents == null ? "—" : money(cents));
+const FB_BENEFITS = "https://quant.dev.example.com/benefits";
 const CYCLE: Record<string, string> = { monthly: "每月", quarterly: "每季", semiannual: "每半年", annual: "每年", yearly: "每年", calendar_year: "每年" };
 const ym = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 const shift = (m: string, by: number) => { const [y, mo] = m.split("-").map(Number); return ym(new Date(y, mo - 1 + by, 1)); };
@@ -61,6 +65,7 @@ function CardBlock({ c, editable, onChanged }: { c: CreditCard; editable: boolea
   return (
     <Card id={`cc-${c.id}`} label={`${c.issuer ? c.issuer + " · " : ""}${c.name}`} className="lg:col-span-6"
       aside={<span className="num text-[11px] text-faint">剩 <span className={c.remaining ? "text-ink" : ""}>{money(c.remaining)}</span> / {money(c.amount)}</span>}>
+      <div className="num -mt-1 text-[11px] text-faint" data-fee>年费 <span className="text-muted">{maybe(c.annual_fee)}</span> · 上次入账 <span className="text-muted">{c.last_fee_posted_on ?? "—"}</span></div>
       {c.benefits.length === 0 ? <p className="text-[12px] text-faint">这张卡还没有登记权益</p> : (
         <div className="flex flex-col gap-3">
           {c.benefits.map((b) => (
@@ -68,9 +73,13 @@ function CardBlock({ c, editable, onChanged }: { c: CreditCard; editable: boolea
               <div className="flex items-baseline gap-2 text-[12.5px]">
                 <span className="truncate text-ink">{b.name}</span>
                 <span className="text-[10.5px] text-faint">{CYCLE[b.cycle] ?? b.cycle}</span>
-                <span className="num ml-auto shrink-0 text-[11px] text-muted">{money(b.used)} / {money(b.amount)}</span>
+                {b.over_amount && <span className="shrink-0 rounded border border-amber/40 px-1 text-[10px] text-amber" title="用的比额度多，额度可能已经变了">超出额度</span>}
+                <span className="num ml-auto shrink-0 text-[11px] text-muted">已用 {money(b.used)} / {money(b.amount)}</span>
               </div>
               <Bar used={b.used} amount={b.amount} />
+              {(b.used_manual != null || b.used_auto != null) && (
+                <div className="num text-[10.5px] text-faint" data-split>手动 {maybe(b.used_manual)} · 账单 {maybe(b.used_auto)}</div>
+              )}
               <div className="flex items-center gap-2 text-[10.5px] whitespace-nowrap text-faint">
                 <span>{b.remaining ? `还剩 ${money(b.remaining)}` : "已用完"}</span>
                 {b.period_end && <span className={b.remaining && b.days_left != null && b.days_left <= 7 ? "text-amber" : ""}>
@@ -83,6 +92,15 @@ function CardBlock({ c, editable, onChanged }: { c: CreditCard; editable: boolea
               </div>
               {b.note && <div className="truncate text-[10.5px] text-faint/80" title={b.note}>{b.note}</div>}
               {open === b.id && <UseForm b={b} onDone={() => { setOpen(null); onChanged(); }} />}
+              {b.postings.length > 0 && (
+                <div className="flex flex-wrap gap-x-3 text-[10.5px] text-faint">
+                  {b.postings.map((p) => (
+                    <span key={p.id} className="num" title={p.description}>
+                      账单 {(p.transaction_date ?? p.posted_date ?? "").slice(5)} <span className={p.amount < 0 ? "text-red" : ""}>{money(p.amount)}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
               {b.usages.length > 0 && (
                 <div className="flex flex-wrap gap-x-3 text-[10.5px] text-faint">
                   {b.usages.map((u) => <span key={u.id} className="num">{u.used_on.slice(5)} {money(u.amount)}{u.note ? ` ${u.note}` : ""}</span>)}
@@ -121,12 +139,15 @@ export default function Cards() {
   const t = d?.totals;
   return (
     <div className="rise grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-12">
-      <div className="flex items-center gap-2 lg:col-span-12">
+      <div className="flex flex-wrap items-center gap-2 lg:col-span-12">
         <button type="button" aria-label="上个月" className="rounded-md border border-white/10 px-2.5 py-1 text-[12px] text-muted hover:bg-white/5 hover:text-ink disabled:opacity-30" onClick={() => setMonth(shift(shown, -1))}>←</button>
         <span className="num text-[14px] text-ink">{shown}</span>
         <button type="button" aria-label="下个月" className="rounded-md border border-white/10 px-2.5 py-1 text-[12px] text-muted hover:bg-white/5 hover:text-ink disabled:opacity-30" disabled={shown >= current} onClick={() => { const n = shift(shown, 1); setMonth(n >= current ? null : n); }}>→</button>
         {month && <button type="button" className="rounded-md border border-white/10 px-2.5 py-1 text-[12px] text-muted hover:bg-white/5 hover:text-ink disabled:opacity-30" onClick={() => setMonth(null)}>本月</button>}
-        <a className="rounded-md border border-white/10 px-2.5 py-1 text-[12px] text-muted hover:bg-white/5 hover:text-ink disabled:opacity-30 ml-auto" href="https://quant.dev.example.com/benefits" target="_blank" rel="noreferrer">在 Financial Brain 里管理 ↗</a>
+        {!month && live?.pending != null && (
+          <a className={`btn ml-auto ${live.pending ? "text-amber" : ""}`} href={FB_BENEFITS} target="_blank" rel="noreferrer" data-pending>{live.pending} 笔 credit 待确认</a>
+        )}
+        <a className={`rounded-md border border-white/10 px-2.5 py-1 text-[12px] text-muted hover:bg-white/5 hover:text-ink disabled:opacity-30 ${!month && live?.pending != null ? "" : "ml-auto"}`} href={FB_BENEFITS} target="_blank" rel="noreferrer">在 Financial Brain 里管理 ↗</a>
       </div>
       {past === "error" && month ? <div className="card flex min-h-[120px] items-center justify-center p-5 text-[12px] text-faint lg:col-span-12">{month} 的数据读不到</div>
         : !d ? <div className="card h-[200px] animate-pulse lg:col-span-12" /> : (

@@ -43,7 +43,7 @@ def shape_portfolio(d):
               "cost_basis": _int_or_none(t.get("cost_basis_cents")),
               "unrealized": _int_or_none(t.get("unrealized_cents")), "day_change": _int_or_none(t.get("day_change_cents")),
               "missing_cost": t.get("positions_missing_cost") or 0, "missing_day_change": t.get("positions_missing_day_change") or 0}
-    accounts = [{"broker": a.get("broker", ""), "label": a.get("account_label", ""), "source": a.get("source", ""),
+    accounts = [{"broker": a.get("broker") or "", "label": a.get("account_label") or "", "source": a.get("source") or "",
                  "as_of": a.get("as_of"), "value": a.get("value_cents") or 0, "cash": a.get("cash_cents") or 0,
                  "positions": a.get("position_count") or 0, "warnings": len(a.get("warnings") or [])}
                 for a in d.get("accounts") or []]
@@ -59,7 +59,7 @@ def shape_portfolio(d):
                          "value": h.get("market_value_cents") or 0, "cost_basis": _int_or_none(h.get("cost_basis_cents")),
                          "unrealized": _int_or_none(h.get("unrealized_cents")), "day_change": _int_or_none(h.get("day_change_cents")),
                          "weight": h.get("weight") or 0,
-                         "brokers": sorted({p.get("broker", "") for p in h.get("positions") or []})})
+                         "brokers": sorted({p.get("broker") or "" for p in h.get("positions") or []})})
     holdings.sort(key=lambda h: -h["value"])
     sync = [{"provider": s.get("provider", ""), "status": s.get("status", ""), "message": s.get("message"),
              "checked_at": s.get("checked_at"), "credential_expires_on": s.get("credential_expires_on")}
