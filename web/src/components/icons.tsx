@@ -34,6 +34,9 @@ export const IconCode = ({ size, ...p }: P) => (
 export const IconBot = ({ size, ...p }: P) => (
   <svg {...base(size)} {...p}><rect x="4" y="8" width="16" height="12" rx="3" /><path d="M12 4v4M9 13h.01M15 13h.01M9.5 17h5" /><path d="M2 13v2M22 13v2" /></svg>
 );
+export const IconFilm = ({ size, ...p }: P) => (
+  <svg {...base(size)} {...p}><rect x="3" y="4" width="18" height="16" rx="2.5" /><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4" /></svg>
+);
 export const IconSend = ({ size, ...p }: P) => (
   <svg {...base(size)} {...p}><path d="M4 12 20 4l-6 16-3-7z" /><path d="m11 13 9-9" /></svg>
 );

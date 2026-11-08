@@ -65,7 +65,7 @@ export function CommandPalette() {
                   <Command.List className="scroll-thin max-h-[52vh] overflow-y-auto p-2">
                     <Command.Empty className="px-3 py-6 text-center text-[14px] text-faint">没有匹配的结果</Command.Empty>
                     <Command.Group heading="Agents" className="[&_[cmdk-group-heading]]:label [&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-2">
-                      <Command.Item value="派任务 dispatch task agents 新任务" onSelect={() => go(() => { navigate("/agents?compose=1"); window.dispatchEvent(new Event("agents-compose")); })} className={item}>
+                      <Command.Item value="派任务 dispatch task agents 新任务" onSelect={() => go(() => { navigate("/ai?compose=1#command"); window.dispatchEvent(new Event("agents-compose")); })} className={item}>
                         <span className="num w-14 text-[12px] text-violet">agents</span>派任务给 Agents
                       </Command.Item>
                     </Command.Group>

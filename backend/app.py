@@ -41,6 +41,7 @@ import urllib.request
 import cards
 import infra
 import integrations
+import manju
 import repos
 import resources
 import sources
@@ -50,6 +51,7 @@ import filehub  # blocked(): the credential-path rule, shared with the file serv
 FILEHUB = os.environ.get("FILEHUB_URL", "http://filehub.dashboard.svc:8090")
 FILES_GROUP = os.environ.get("FILES_GROUP", "homelab-admins")
 ADMIN_TOPICS = {"cards", "stocks"}  # financial data: streamed only in admin mode (finance_ok)
+GROUP_TOPICS = {"manju"}  # personal, not financial: FILES_GROUP members only, no admin password
 
 # Admin mode. Financial pages (信用卡, 股票, Financial Brain/quant) are hidden until an admin (FILES_GROUP)
 # unlocks them with ADMIN_PASSWORD; no username, the Authentik login already says who it is. The
@@ -363,6 +365,8 @@ TOPICS = {
     # codesum is the home page's one-line summary of the same data (code is ~100 kB, codesum ~1 kB).
     "code": (30, lambda: load_code()),
     "codesum": (30, lambda: load_codesum()),
+    # AI 漫剧 page (manju.py): the production status orca02's collector writes every 15 s, data only.
+    "manju": (10, lambda: sources.CACHE.get("manju", 8, manju.load_manju)),
 }
 
 
@@ -519,7 +523,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, json.dumps(self.admin_state()).encode())
         if path.startswith("/api/topic/"):
             topic = path[len("/api/topic/"):]
-            if topic not in TOPICS or (topic in ADMIN_TOPICS and not self.finance_ok()):
+            if topic not in TOPICS or (topic in ADMIN_TOPICS and not self.finance_ok()) or \
+                    (topic in GROUP_TOPICS and not self.is_admin()):
                 return self.send(404, b'{"error":"unknown topic"}')
             return self.send(200, HUB.snapshot(topic) or b'{"ok":false}')
         if path == "/api/stream":
@@ -909,7 +914,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # Financial data (card benefits) only in admin mode; otherwise those topics are left out. A
         # stream carrying them ends when the admin cookie expires, and the browser reconnects.
         until = self.finance_until()
-        topics = [t for t in raw.split(",") if t in TOPICS and (t not in ADMIN_TOPICS or until > 0)]
+        topics = [t for t in raw.split(",") if t in TOPICS and (t not in ADMIN_TOPICS or until > 0)
+                  and (t not in GROUP_TOPICS or self.is_admin())]
         if not any(t in ADMIN_TOPICS for t in topics):
             until = float("inf")
         elif ADMIN_GATE:  # re-present the cookie now and then: a lock (cookie cleared) in another tab then counts

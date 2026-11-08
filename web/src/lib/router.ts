@@ -3,7 +3,7 @@ import { useMemo, useSyncExternalStore } from "react";
 import { useAdmin } from "./admin";
 
 // admin: a financial page, shown only in admin mode (lib/admin.ts).
-export type Page = { id: "home" | "res" | "files" | "cards" | "stocks" | "infra" | "ai" | "agents" | "code"; path: string; label: string; short: string; admin?: boolean };
+export type Page = { id: "home" | "res" | "files" | "cards" | "stocks" | "infra" | "ai" | "manju" | "code"; path: string; label: string; short: string; admin?: boolean };
 export const PAGES: Page[] = [
   { id: "home", path: "/", label: "首页", short: "~" },
   { id: "res", path: "/resources", label: "资源", short: "res" },
@@ -11,17 +11,30 @@ export const PAGES: Page[] = [
   { id: "cards", path: "/cards", label: "信用卡", short: "cards", admin: true },
   { id: "stocks", path: "/stocks", label: "股票", short: "stocks", admin: true },
   { id: "infra", path: "/infra", label: "基础设施", short: "infra" },
-  { id: "ai", path: "/ai", label: "AI · 开发", short: "ai" },
-  { id: "agents", path: "/agents", label: "Agents", short: "agents" },
+  { id: "ai", path: "/ai", label: "AI · Agents", short: "ai" },
+  { id: "manju", path: "/manju", label: "AI 漫剧", short: "manju" },
   { id: "code", path: "/code", label: "代码", short: "code" },
 ];
 
+// Old paths that now live inside another page: the path is rewritten in place (no extra history
+// entry) and the hash picks the section. /agents was its own page until it joined AI on 2026-11-08.
+const ALIASES: Record<string, string> = { "/agents": "/ai#command" };
+function resolveAlias() {
+  const to = ALIASES[location.pathname];
+  if (to) history.replaceState(null, "", to.replace("#", location.search + "#"));
+}
+resolveAlias();
+
 const listeners = new Set<() => void>();
-window.addEventListener("popstate", () => listeners.forEach((l) => l()));
+window.addEventListener("popstate", () => {
+  resolveAlias();
+  listeners.forEach((l) => l());
+});
 
 export function navigate(path: string) {
   if (path === location.pathname) return;
   history.pushState(null, "", path);
+  resolveAlias();
   window.scrollTo({ top: 0 });
   listeners.forEach((l) => l());
 }

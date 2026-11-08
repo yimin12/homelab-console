@@ -1,0 +1,18 @@
+# AI 漫剧 status collector for the dashboard's /manju page (collectors/manju/collect.py).
+# Install on orca02: copy collect.py to ~/manju-monitor/, this file to ~/.config/systemd/user/, then
+#   systemctl --user daemon-reload && systemctl --user enable --now manju-monitor
+[Unit]
+Description=AI 漫剧 status collector (dashboard /manju)
+
+[Service]
+ExecStart=/usr/bin/python3 -I %h/manju-monitor/collect.py
+Restart=always
+RestartSec=10
+Nice=10
+# Read-only towards everything except its own folder.
+ProtectSystem=strict
+ReadWritePaths=%h/manju-monitor
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

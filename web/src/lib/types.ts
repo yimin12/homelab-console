@@ -222,3 +222,39 @@ export type CodeSumTopic = {
   last: { at: number; repo: string; title: string; sha: string } | null;
   repos: { id: string; label: string; chip: string; tone: CodeRepo["tone"] }[];
 };
+
+// ---- AI 漫剧 page types (backend/manju.py, collectors/manju/collect.py) ----
+export type ManjuStageState = "done" | "running" | "partial" | "pending";
+export type ManjuStage = { key: string; label: string; done: number; total: number; state: ManjuStageState; updated: number; note: string };
+export type ManjuShot = {
+  id: string; size?: string; gen?: string; face: boolean; scene?: string; chars: string[]; speaker?: string; listener?: string;
+  micro?: string; lcut?: string; gap?: string; board_prompt?: string; motion?: string; cont?: Record<string, string> | null;
+  plan_s?: number; lines: string[]; tl: { start?: number; dur?: number } | null;
+  plate: boolean; audio: boolean | null; shot_audio: boolean | null;
+  boards: number; board_gate: boolean | null; board_score: Record<string, number> | null; board_tries: number;
+  video: { file: string; size: number; mtime: number; n: number } | null;
+};
+export type ManjuJob = {
+  t: number; kind: string; tag: string; status: string; shot: string; wall_s?: number | null; exec_s?: number | null;
+  vram_min_free_gb?: number | null; gate?: boolean | null; gate_note?: string | null; size_ok?: boolean | null; frames_ok?: boolean | null;
+  model?: string; seed?: number | null; cand?: number | null; score?: Record<string, number> | null;
+};
+export type ManjuLine = { id: string; who: string; kind: string; text: string; emo: string; note?: string; picked: boolean; cands: number };
+export type ManjuProc = { pid: number; script: string; sub: string; started: number };
+export type ManjuRound = {
+  id: string; title: string; w?: number; h?: number; fps?: number; end_card?: string[]; space?: Record<string, string> | null;
+  chars: { name: string; outfit?: string; id_mark?: string; expr: string[] }[];
+  lines: ManjuLine[]; stages: ManjuStage[]; shots: ManjuShot[]; jobs: ManjuJob[];
+  stats: { jobs: number; ok: number; failed: number; gpu_s: number; gate_pass: number; gate_total: number; first: number; last: number;
+    by_kind: Record<string, { n: number; fail: number; exec_s: number }> };
+  procs: ManjuProc[]; logs: { name: string; mtime: number; tail: string[] }[];
+};
+export type ManjuTopic = {
+  ok: boolean; error?: string; stale?: boolean;
+  collector: { ok: boolean; age: number; host?: string; ms?: number; generated?: number; error?: string };
+  comfy?: { ok: boolean; running?: number; pending?: number; gpu?: string; vram_total_gb?: number; vram_free_gb?: number; version?: string; error?: string };
+  procs?: ManjuProc[];
+  series?: { title: string; episodes: { code: string; name: string; size: number; mtime: number; srt: boolean }[] }[];
+  rounds?: { id: string; title: string; shots: number; detail: boolean; updated: number }[];
+  current?: ManjuRound | null;
+};

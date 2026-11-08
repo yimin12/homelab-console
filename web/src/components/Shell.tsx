@@ -14,9 +14,9 @@ import { cacheAge, lastEventAt, useStreamStatus } from "../lib/stream";
 import { useWhoami } from "../lib/whoami";
 import { showPalette } from "./CommandPalette";
 import { AdminButton } from "./AdminDialog";
-import { IconBot, IconCard, IconChart, IconCode, IconFolder, IconGauge, IconHome, IconSearch, IconServer, IconSidebar, IconSpark } from "./icons";
+import { IconCard, IconChart, IconCode, IconFilm, IconFolder, IconGauge, IconHome, IconSearch, IconServer, IconSidebar, IconSpark } from "./icons";
 
-const ICONS: Record<Page["id"], typeof IconHome> = { home: IconHome, res: IconGauge, files: IconFolder, cards: IconCard, stocks: IconChart, infra: IconServer, ai: IconSpark, agents: IconBot, code: IconCode };
+const ICONS: Record<Page["id"], typeof IconHome> = { home: IconHome, res: IconGauge, files: IconFolder, cards: IconCard, stocks: IconChart, infra: IconServer, ai: IconSpark, manju: IconFilm, code: IconCode };
 
 function useCollapsed(): [boolean, () => void] {
   const [c, setC] = useState(() => {
@@ -182,8 +182,8 @@ const COMMANDS: Record<Page["id"], string> = {
   cards: "benefits --month now --left",
   stocks: "portfolio --all-brokers --read-only",
   infra: "kubectl get nodes,pvc --watch",
-  ai: "claude usage --by machine --30d",
-  agents: "agents --router haiku --workers k8s",
+  ai: "agents --router haiku && claude usage --30d",
+  manju: "tail -f ai-manju/build/*/metrics.jsonl",
   code: "git log --repos 5 | pipeline --watch",
 };
 

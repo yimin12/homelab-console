@@ -1,16 +1,17 @@
-// Agents: talk to the Router, see every task the workers run, and follow up on one (homelab develop.md 24).
+// Agents sections of the AI page: talk to the Router, see every task the workers run, and follow up on one
+// (homelab develop.md 24).
 // Data: topic "agents" (snapshot of the hub, pushed every few seconds); task details and reports are
 // fetched on demand. Messages go through the dashboard backend, which adds the hub token and your name.
-import { Boundary } from "../components/Boundary";
+import { Boundary } from "../../components/Boundary";
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Card } from "../components/Card";
-import { Num } from "../components/Num";
-import { Segmented } from "../components/Segmented";
-import { IconSend } from "../components/icons";
-import { spring } from "../lib/motion";
-import { useTopic } from "../lib/stream";
-import type { AgentExecJob, AgentExecutor, AgentMessage, AgentState, AgentTask, AgentTaskDetail, AgentsTopic, AiLiveNode, AiLiveTopic } from "../lib/types";
+import { Card } from "../../components/Card";
+import { Num } from "../../components/Num";
+import { Segmented } from "../../components/Segmented";
+import { IconSend } from "../../components/icons";
+import { spring } from "../../lib/motion";
+import { useTopic } from "../../lib/stream";
+import type { AgentExecJob, AgentExecutor, AgentMessage, AgentState, AgentTask, AgentTaskDetail, AgentsTopic, AiLiveNode, AiLiveTopic } from "../../lib/types";
 
 // Links written by speculative workers come from untrusted issue text: only links into our own Forgejo
 // (git.dev.example.com, where D6 issues and draft PRs live since 2026-11-07) become links.
@@ -192,7 +193,7 @@ function Feed({ messages, tasks }: { messages: AgentMessage[]; tasks: AgentTask[
               {m.task_id != null && <span className="truncate">· #{m.task_id} {title(m.task_id)}</span>}
               <span className="ml-auto shrink-0">{ago(m.ts)}</span>
             </div>
-            <div className="mt-1 text-[13.5px] leading-relaxed whitespace-pre-wrap text-ink">{m.text}</div>
+            <div className="mt-1 text-[13.5px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] text-ink">{m.text}</div>
           </motion.div>
         ))}
       </AnimatePresence>
@@ -388,11 +389,11 @@ function OrcaAgents() {
   );
 }
 
-export default function Agents() {
-  const data = useTopic<AgentsTopic>("agents");
+// Router chat (8 columns) and the task-state counts (4 columns).
+export function AgentsCommand({ data }: { data?: AgentsTopic }) {
   const tasks = Array.isArray(data?.tasks) ? data.tasks : [];
   return (
-    <div className="rise grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-12">
+    <>
       <Card id="agents-router" label="agents // router" className="lg:col-span-8"
         aside={<span className="text-[11px] text-faint">Enter 发送 · Shift+Enter 换行 · 也可以在 Slack #agents 里说</span>}>
         {data && !data.ok && <div className="text-[13px] text-amber">$ {data.error === "agents not configured" ? "Agents 还没部署或没有配置令牌" : data.error}</div>}
@@ -401,9 +402,23 @@ export default function Agents() {
         <Feed messages={data?.outbox ?? []} tasks={tasks} />
       </Card>
       <Boundary label="orca // agents" className="card lg:col-span-4"><OrcaAgents /></Boundary>
-      <Boundary label="agents // tasks" className="card mt-2 lg:col-span-12"><Tasks tasks={tasks} /></Boundary>
+    </>
+  );
+}
+
+// Every worker task, full width.
+export function AgentsTasks({ data }: { data?: AgentsTopic }) {
+  const tasks = Array.isArray(data?.tasks) ? data.tasks : [];
+  return <Boundary label="agents // tasks" className="card mt-2 lg:col-span-12"><Tasks tasks={tasks} /></Boundary>;
+}
+
+// Where the work runs besides the cluster: the Mac executor and the speculative issue runs (6 + 6).
+export function AgentsRunners({ data }: { data?: AgentsTopic }) {
+  const tasks = Array.isArray(data?.tasks) ? data.tasks : [];
+  return (
+    <>
       {data?.executors && <Boundary label="agents // mac" className="card mt-2 lg:col-span-6"><Executor executors={data.executors} jobs={data.exec_jobs ?? []} /></Boundary>}
       {data?.speculative && <Boundary label="agents // speculative" className="card mt-2 lg:col-span-6"><Speculative spec={data.speculative} tasks={tasks} /></Boundary>}
-    </div>
+    </>
   );
 }
