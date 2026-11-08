@@ -175,9 +175,13 @@ function Chip({ ok, label, title }: { ok: boolean | null; label: string; title?:
 
 function ShotDetail({ s, lines }: { s: ManjuShot; lines: ManjuRound["lines"] }) {
   const said = lines.filter((l) => s.lines.includes(l.id));
-  const kv = (k: string, v?: string | null) => v && v !== "—" ? (
-    <div className="grid grid-cols-[72px_minmax(0,1fr)] gap-2 text-[12.5px]"><span className="text-faint">{k}</span><span className="text-muted">{v}</span></div>
-  ) : null;
+  // Spec values come from hand-written JSON: a list or object (anchors, props) is shown as text, not rendered.
+  const kv = (k: string, raw?: unknown) => {
+    const v = raw == null ? "" : typeof raw === "string" ? raw : Array.isArray(raw) ? raw.map(String).join("、") : JSON.stringify(raw);
+    return v && v !== "—" ? (
+      <div key={k} className="grid grid-cols-[72px_minmax(0,1fr)] gap-2 text-[12.5px]"><span className="text-faint">{k}</span><span className="text-muted [overflow-wrap:anywhere]">{v}</span></div>
+    ) : null;
+  };
   return (
     <div className="grid gap-4 pb-4 lg:grid-cols-2">
       <div className="flex min-w-0 flex-col gap-1.5">

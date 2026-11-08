@@ -2,8 +2,9 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { useAdmin } from "./admin";
 
-// admin: a financial page, shown only in admin mode (lib/admin.ts).
-export type Page = { id: "home" | "res" | "files" | "cards" | "stocks" | "infra" | "ai" | "manju" | "code"; path: string; label: string; short: string; admin?: boolean };
+// admin: a financial page, shown only in admin mode (lib/admin.ts). group: shown only to the admins group
+// (no password; the backend streams its topic to that group only).
+export type Page = { id: "home" | "res" | "files" | "cards" | "stocks" | "infra" | "ai" | "manju" | "code"; path: string; label: string; short: string; admin?: boolean; group?: boolean };
 export const PAGES: Page[] = [
   { id: "home", path: "/", label: "首页", short: "~" },
   { id: "res", path: "/resources", label: "资源", short: "res" },
@@ -12,7 +13,7 @@ export const PAGES: Page[] = [
   { id: "stocks", path: "/stocks", label: "股票", short: "stocks", admin: true },
   { id: "infra", path: "/infra", label: "基础设施", short: "infra" },
   { id: "ai", path: "/ai", label: "AI · Agents", short: "ai" },
-  { id: "manju", path: "/manju", label: "AI 漫剧", short: "manju" },
+  { id: "manju", path: "/manju", label: "AI 漫剧", short: "manju", group: true },
   { id: "code", path: "/code", label: "代码", short: "code" },
 ];
 
@@ -50,8 +51,8 @@ export function usePage(): Page {
   return PAGES.find((p) => p.path === path) ?? PAGES[0];
 }
 
-// The pages in the navigation: financial ones only in admin mode.
+// The pages in the navigation: financial ones only in admin mode, group ones only to the admins group.
 export function useVisiblePages(): Page[] {
-  const { unlocked } = useAdmin();
-  return useMemo(() => (unlocked ? PAGES : PAGES.filter((p) => !p.admin)), [unlocked]);
+  const { unlocked, eligible } = useAdmin();
+  return useMemo(() => PAGES.filter((p) => (unlocked || !p.admin) && (eligible || !p.group)), [unlocked, eligible]);
 }

@@ -141,7 +141,10 @@ def series():
                 if not fn.endswith(SERIES_EXT):
                     continue
                 m = re.search(r"S(\d+)E(\d+)\s*-\s*(.+)\.\w+$", fn)
-                st = os.stat(f"{sd}/{fn}")
+                try:
+                    st = os.stat(f"{sd}/{fn}")
+                except OSError:  # renamed or removed between the listing and now (publishing)
+                    continue
                 eps.append({"code": f"S{m.group(1)}E{m.group(2)}" if m else "", "name": m.group(3) if m else fn,
                             "size": st.st_size, "mtime": int(st.st_mtime),
                             "srt": os.path.splitext(fn)[0] + ".srt" in files})
@@ -192,7 +195,7 @@ def history():
 
 def current_round(hist):
     cfg = jload(CONFIG, {}) or {}
-    if cfg.get("round") and any(h["id"] == cfg["round"] for h in hist):
+    if cfg.get("round") and any(h["id"] == cfg["round"] and h["detail"] for h in hist):
         return cfg["round"]
     detailed = [h for h in hist if h["detail"]]
     return detailed[0]["id"] if detailed else None
@@ -263,9 +266,11 @@ def stage(key, label, done, total, files_t, recs, kinds, note="", running_subs=(
 def detail(rid, procs_, eps):
     d = f"{BUILD}/{rid}"
     spec, _ = spec_of(rid)
-    shots = [s for s in shots_of(spec) if s.get("id") and s.get("id") != "END"]
-    lines = spec.get("lines") or []
-    expr = spec.get("expr") or {}
+    shots = [s for s in shots_of(spec) if isinstance(s, dict) and s.get("id") and s.get("id") != "END"]
+    if not isinstance(spec, dict):
+        spec = {}
+    lines = [ln for ln in (spec.get("lines") or []) if isinstance(ln, dict) and ln.get("id")]
+    expr = spec.get("expr") if isinstance(spec.get("expr"), dict) else {}
     recs = [job_row(r) for r in metrics(d)]
     mine = [p for p in procs_ if p["script"].endswith(f"_{rid}.py")]
     tl = jload(f"{d}/timeline_{rid}.json") or {}

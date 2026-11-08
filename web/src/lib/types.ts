@@ -228,7 +228,7 @@ export type ManjuStageState = "done" | "running" | "partial" | "pending";
 export type ManjuStage = { key: string; label: string; done: number; total: number; state: ManjuStageState; updated: number; note: string };
 export type ManjuShot = {
   id: string; size?: string; gen?: string; face: boolean; scene?: string; chars: string[]; speaker?: string; listener?: string;
-  micro?: string; lcut?: string; gap?: string; board_prompt?: string; motion?: string; cont?: Record<string, string> | null;
+  micro?: string; lcut?: string; gap?: string; board_prompt?: string; motion?: string; cont?: Record<string, unknown> | null;
   plan_s?: number; lines: string[]; tl: { start?: number; dur?: number } | null;
   plate: boolean; audio: boolean | null; shot_audio: boolean | null;
   boards: number; board_gate: boolean | null; board_score: Record<string, number> | null; board_tries: number;
