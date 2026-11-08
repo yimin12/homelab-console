@@ -258,3 +258,8 @@ export type ManjuTopic = {
   rounds?: { id: string; title: string; shots: number; detail: boolean; updated: number }[];
   current?: ManjuRound | null;
 };
+
+// Topic "contrib" (backend/contrib.py): commits per local day over the last 53 weeks, all deploying repositories.
+export type ContribDay = { d: string; n: number; r: Record<string, number> };
+export type ContribTopic = { ok: boolean; at: number; stale?: boolean; error?: string; tz: string; start: string; today: string;
+  days: ContribDay[]; hours: number[]; errors?: string[]; repos: { id: string; label: string }[] };

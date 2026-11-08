@@ -12,6 +12,7 @@ repo (`k3s/platform/84-dashboard.yaml`, develop.md section 23).
 | `backend/sources.py` | Data loaders (weather, cluster, CI/CD, AI usage, …), carried over from the old ops panel |
 | `backend/integrations.py` | Key information from inside each app (topic `appinfo`): Proxmox, TrueNAS, PBS, AdGuard, Jellyfin, Immich, Sonarr/Radarr, Paperless, FreshRSS, … Credentials come from env (Secret `dashboard/integrations`) |
 | `backend/repos.py` | 代码 page topics `code`, `codesum`: the five deploying repositories, each recent commit through 提交 → 检查 → 镜像 → 扫描 → 部署 → 运行 (Forgejo commits, Actions tasks, PRs; Argo CD sync/history), who works on them (ailive sessions, agent tasks). Read only, cached 45 s |
+| `backend/contrib.py` | Topic `contrib`: ambient contribution graph, commits per local day (DASH_TZ, default America/New_York) on the five deploying repositories over 53 weeks, plus commits by hour of the last 30 days. CI's `Deploy sha-…` commits are left out. Cached 10 min |
 | `backend/infra.py` | Infra page topics `pve`, `nas`, `storage`, `health` (TrueNAS heatmaps, free space everywhere, PVCs, Scrutiny, Kuma) |
 | `backend/apps.json` | App catalogue: groups, links, health URLs, icons |
 | `web/src/lib` | Event-stream store, spring presets, router, types |

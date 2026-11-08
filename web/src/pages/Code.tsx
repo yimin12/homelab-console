@@ -8,7 +8,8 @@ import { Pending } from "../components/Pending";
 import { Segmented } from "../components/Segmented";
 import { IconCode } from "../components/icons";
 import { useTopic } from "../lib/stream";
-import type { CodeCommit, CodeRepo, CodeStageName, CodeStageState, CodeTopic } from "../lib/types";
+import type { CodeCommit, CodeRepo, CodeStageName, CodeStageState, CodeTopic, ContribTopic } from "../lib/types";
+import { ContribGraph, ContribHours, contribStats } from "../widgets/contrib";
 
 export const STAGES: { id: CodeStageName; label: string }[] = [
   { id: "commit", label: "提交" }, { id: "check", label: "检查" }, { id: "image", label: "镜像" },
@@ -333,6 +334,60 @@ function RepoRow({ r, now }: { r: CodeRepo; now: number }) {
   );
 }
 
+// Ambient contribution graph over the last year (topic "contrib"), above the pipeline.
+function Contributions() {
+  const d = useTopic<ContribTopic>("contrib");
+  if (!d?.ok || !Array.isArray(d.days)) return null;
+  const s = contribStats(d);
+  const tiles = [
+    { k: "一年提交", v: s.total, unit: "次" },
+    { k: "活跃天数", v: s.active, unit: "天" },
+    { k: "当前连续", v: s.current, unit: "天" },
+    { k: "最长连续", v: s.longest, unit: "天" },
+  ];
+  return (
+    <Card id="code-contrib" label="git // contributions"
+      aside={<span className="text-[11px] text-faint">{d.stale ? "数据过期 · " : ""}不含 CI 部署提交 · {d.tz.split("/").pop()?.replace("_", " ")} 时间</span>}>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+        {tiles.map((t) => (
+          <div key={t.k} className="inner px-3 py-2.5">
+            <div className="text-[11.5px] text-muted">{t.k}</div>
+            <div className="mt-0.5 flex items-baseline gap-1"><span className="num glow text-[22px] font-semibold text-ink">{t.v}</span><span className="text-[11px] text-faint">{t.unit}</span></div>
+          </div>
+        ))}
+        <div className="inner col-span-2 px-3 py-2.5 sm:col-span-1">
+          <div className="text-[11.5px] text-muted">最忙的一天</div>
+          <div className="mt-0.5 flex items-baseline gap-1.5">
+            <span className="num glow text-[22px] font-semibold text-violet">{s.busiest?.n ?? 0}</span>
+            <span className="truncate text-[11px] text-faint">{s.busiest?.label ?? "—"}</span>
+          </div>
+        </div>
+      </div>
+      <ContribGraph d={d} />
+      <div className="-mx-5 mt-1 grid grid-cols-[minmax(0,1fr)] gap-4 border-t border-line px-5 pt-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <div className="min-w-0">
+          <div className="mb-2 text-[11.5px] text-muted">近 30 天 · 几点写代码</div>
+          <ContribHours hours={d.hours} />
+        </div>
+        <div className="min-w-0">
+          <div className="mb-2 text-[11.5px] text-muted">一年里各仓库的份额</div>
+          <div className="flex h-2.5 overflow-hidden rounded-full bg-white/[0.04]">
+            {s.perRepo.map((r) => <span key={r.id} style={{ width: `${(r.n / Math.max(1, s.total)) * 100}%`, background: color(r.id), boxShadow: `0 0 10px ${color(r.id)}` }} />)}
+          </div>
+          <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1.5 text-[12px] text-muted">
+            {s.perRepo.map((r) => (
+              <span key={r.id} className="flex items-center gap-1.5">
+                <i className="inline-block h-2 w-2 rounded-full" style={{ background: color(r.id) }} />
+                {r.label}<span className="num font-semibold text-ink">{r.n}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 export default function Code() {
   const d = useTopic<CodeTopic>("code");
   const [days, setDays] = useState<Days>("14");
@@ -347,11 +402,12 @@ export default function Code() {
       prev: all.filter(({ c }) => (c.at ?? 0) >= t - 2 * W && (c.at ?? 0) < t - W),
     };
   }, [d, W]);
-  if (!d?.ok || !Array.isArray(d.repos)) return <div className="rise grid gap-4"><Card id="code" label="code // pipeline"><Pending topic={d} /></Card></div>;
+  if (!d?.ok || !Array.isArray(d.repos)) return <div className="rise grid gap-4"><Contributions /><Card id="code" label="code // pipeline"><Pending topic={d} /></Card></div>;
   const repos = d.repos;
   const sum = summaryLine(repos, now);
   return (
     <div className="rise grid grid-cols-[minmax(0,1fr)] gap-4">
+      <Contributions />
       <Card id="code" label={`code // ${repos.length} repos`}>
         {/* Title row */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

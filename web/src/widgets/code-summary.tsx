@@ -3,13 +3,15 @@
 import { Card } from "../components/Card";
 import { navigate } from "../lib/router";
 import { useTopic } from "../lib/stream";
-import type { CodeSumTopic } from "../lib/types";
+import type { CodeSumTopic, ContribTopic } from "../lib/types";
+import { ContribGraph, contribStats } from "./contrib";
 import { REPO_COLOR, ago } from "../pages/Code";
 
 const TONE: Record<string, string> = { ok: "text-green", busy: "text-blue", warn: "text-amber", error: "text-red", muted: "text-faint" };
 
 export function CodeSummary() {
   const d = useTopic<CodeSumTopic>("codesum");
+  const c = useTopic<ContribTopic>("contrib");
   if (!d?.ok || !Array.isArray(d.repos)) return null;
   return (
     <div className="lg:col-span-12">
@@ -32,7 +34,23 @@ export function CodeSummary() {
             ))}
           </div>
         </div>
+        {c?.ok && Array.isArray(c.days) && <Contrib c={c} />}
       </Card>
+    </div>
+  );
+}
+
+// The year of commits in small (widgets/contrib.tsx), with three numbers beside it on wide screens.
+function Contrib({ c }: { c: ContribTopic }) {
+  const s = contribStats(c);
+  return (
+    <div className="-mx-5 flex flex-col gap-4 border-t border-line px-5 pt-3 lg:flex-row lg:items-center">
+      <div className="min-w-0 flex-1"><ContribGraph d={c} compact /></div>
+      <div className="num flex shrink-0 gap-5 text-[12px] text-muted lg:flex-col lg:gap-2 lg:border-l lg:border-line lg:pl-5">
+        <span><span className="glow text-[18px] font-semibold text-violet">{s.total}</span> 次提交 · 一年</span>
+        <span><span className="text-[18px] font-semibold text-ink">{s.active}</span> 天活跃</span>
+        <span>连续 <span className="text-[18px] font-semibold text-ink">{s.current}</span> 天</span>
+      </div>
     </div>
   );
 }

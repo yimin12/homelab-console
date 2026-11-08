@@ -39,6 +39,7 @@ import urllib.parse
 import urllib.request
 
 import cards
+import contrib
 import infra
 import integrations
 import manju
@@ -369,6 +370,8 @@ TOPICS = {
     # codesum is the home page's one-line summary of the same data (code is ~100 kB, codesum ~1 kB).
     "code": (30, lambda: load_code()),
     "codesum": (30, lambda: load_codesum()),
+    # Ambient contribution graph (contrib.py): commits per day over the last year, all deploying repositories.
+    "contrib": (120, lambda: sources.CACHE.get("contrib", 600, contrib.load_contrib)),
     # AI 漫剧 page (manju.py): the production status orca02's collector writes every 15 s, data only.
     "manju": (10, lambda: sources.CACHE.get("manju", 8, manju.load_manju)),
 }
