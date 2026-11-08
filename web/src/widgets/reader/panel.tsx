@@ -407,6 +407,26 @@ export function ReaderPanel() {
   const goBack = () => guard("返回上一个", () => setStack((s) => s.slice(0, -1)));
   const tryClose = () => guard("关闭", close);
 
+  // Phone: the viewer is full screen, so the system back gesture should close it rather than leave 文件.
+  // Opening adds a history entry for the same URL; back pops it and closes (unsaved text still asks,
+  // and the entry comes back so a second back works). Closing any other way removes the entry again.
+  const tryCloseRef = useRef(tryClose);
+  tryCloseRef.current = tryClose;
+  useEffect(() => {
+    if (!phone || !open) return;
+    const mark = () => history.pushState({ ...(history.state ?? {}), reader: true }, "");
+    if (!history.state?.reader) mark();
+    const onPop = () => {
+      if (dirtyRef.current) mark();
+      tryCloseRef.current();
+    };
+    window.addEventListener("popstate", onPop);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      if (history.state?.reader) history.back();
+    };
+  }, [phone, open]);
+
   const ctx: MdCtx | undefined = useMemo(() => {
     if (!current) return undefined;
     const dir = dirOf(current.p);
@@ -485,13 +505,14 @@ export function ReaderPanel() {
   const name = baseOf(current.p);
   const src = fileUrlOf(current.s, current.p);
   const max = geo.max && !min;
+  // Phone: full screen above the tab bar (z-50 > its z-30), edge to edge, clear of the notch and home bar.
   const box = phone
-    ? `inset-x-2 ${max ? "top-2" : ""} bottom-[calc(max(12px,env(safe-area-inset-bottom))+72px)] ${max || min ? "" : "h-[min(70dvh,600px)]"}`
-    : max ? "inset-x-2 top-2 bottom-9" : "";
+    ? "inset-0 z-50 rounded-none! border-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+    : max ? "z-40 inset-x-2 top-2 bottom-9" : "z-40";
   const style = phone || max ? undefined : { left: geo.rect.x, top: geo.rect.y, width: geo.rect.w, height: min ? undefined : geo.rect.h };
   const resizable = !phone && !max && !min;
   const failed = isText && load && "error" in load && load.key === curKey ? load : null;
-  const iconBtn = "rounded-md px-2 py-1 text-[13px] leading-none text-muted hover:bg-white/5 hover:text-ink focus-visible:outline-2 focus-visible:outline-violet";
+  const iconBtn = "rounded-md px-2 py-1 max-md:min-w-10 max-md:py-2.5 max-md:text-[16px] text-[13px] leading-none text-muted hover:bg-white/5 hover:text-ink focus-visible:outline-2 focus-visible:outline-violet";
   const status = !isText ? (current.s === VAULT ? current.p : `${current.s}:/${current.p}`)
     : saving ? "保存中…"
     : note ? note.msg
@@ -523,7 +544,7 @@ export function ReaderPanel() {
     <div ref={panelRef} role="dialog" aria-modal="false" aria-label={`${kind === "note" ? "Obsidian" : LABEL[kind]} · ${name}`} tabIndex={-1}
       data-reader-panel="" data-kind={kind} data-obsidian-panel={kind === "note" ? "" : undefined}
       style={style}
-      className={`card fixed z-40 flex flex-col overflow-hidden bg-[#140f2a] shadow-[0_18px_60px_rgb(0_0_0/0.55)] outline-none ${box}`}>
+      className={`card fixed flex flex-col overflow-hidden bg-[#140f2a] shadow-[0_18px_60px_rgb(0_0_0/0.55)] outline-none ${box}`}>
       <div onPointerDown={start("move")} onPointerMove={move} onPointerUp={end} onPointerCancel={end}
         onDoubleClick={(e) => { if (!phone && !(e.target as HTMLElement).closest("button, a, input")) toggleMax(); }}
         className={`flex shrink-0 items-center gap-1.5 border-b border-line py-1.5 pr-1.5 pl-3 select-none ${phone || max ? "" : "cursor-move"}`}>
@@ -537,16 +558,18 @@ export function ReaderPanel() {
           <div role="group" aria-label="显示方式" className="flex shrink-0 rounded-md border border-line p-0.5 text-[11px]">
             {(["view", "edit"] as const).map((m) => (
               <button key={m} type="button" aria-pressed={mode === m} onClick={() => setMode(m)}
-                className={`rounded px-2 py-0.5 focus-visible:outline-2 focus-visible:outline-violet ${mode === m ? "bg-white/10 text-ink" : "text-muted hover:text-ink"}`}>
+                className={`rounded px-2 py-0.5 max-md:px-3 max-md:py-1.5 focus-visible:outline-2 focus-visible:outline-violet ${mode === m ? "bg-white/10 text-ink" : "text-muted hover:text-ink"}`}>
                 {m === "view" ? "预览" : "编辑"}
               </button>
             ))}
           </div>
         )}
+        {!phone && <>
         <button type="button" className={iconBtn} aria-label={min ? "还原" : "最小化"} title={min ? "还原" : "最小化"} onClick={() => setMin((m) => !m)}>{min ? "▢" : "—"}</button>
         <button type="button" className={iconBtn} aria-label={geo.max ? "还原大小" : "最大化"} title={geo.max ? "还原大小" : "最大化"}
           onClick={() => { setMin(false); toggleMax(); }}>{geo.max ? "❐" : "□"}</button>
-        <button type="button" className="rounded-md p-1.5 text-muted hover:bg-white/5 hover:text-ink focus-visible:outline-2 focus-visible:outline-violet"
+        </>}
+        <button type="button" className="rounded-md p-1.5 max-md:p-2.5 text-muted hover:bg-white/5 hover:text-ink focus-visible:outline-2 focus-visible:outline-violet"
           aria-label="关闭" title="关闭（Esc）" onClick={tryClose}><IconClose size={16} /></button>
       </div>
 
@@ -607,7 +630,7 @@ export function ReaderPanel() {
       </div>
 
       <div className={`flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-line px-3 py-1.5 text-[11px] ${min ? "hidden" : ""}`}>
-        <span role="status" data-status="" title={status} className={`min-w-0 flex-1 truncate max-md:basis-full ${note?.kind === "err" || failed ? "text-amber" : dirty ? "text-ink" : "text-faint"}`}>{status}</span>
+        <span role="status" data-status="" title={status} className={`min-w-0 flex-1 truncate ${note?.kind === "err" || failed ? "text-amber" : dirty ? "text-ink" : "text-faint"}`}>{status}</span>
         {editable && <button type="button" className="btn shrink-0" disabled={!dirty || saving} onClick={() => void save()} title="保存（⌘S / Ctrl+S）">保存</button>}
         <a className="btn shrink-0" href={fileUrlOf(current.s, current.p, true)} download={name}>下载</a>
         {kind === "note" && <a className="btn shrink-0" href={WEB} target="_blank" rel="noopener" onClick={() => askAppToShow(current.p)}>在 Obsidian 里打开</a>}

@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 import filehub as F
 
@@ -449,6 +450,17 @@ class LocalWrites(unittest.TestCase):
 
 
 RCLONE_BIN = os.environ.get("RCLONE") or shutil.which("rclone")
+
+
+class JobsView(unittest.TestCase):
+    def test_failed_and_cancelled_leave_after_a_day(self):
+        now = 1_000_000
+        jobs = {1: {"id": 1, "state": "failed", "finished": now - F.FAILED_SHOWN_S - 1},
+                2: {"id": 2, "state": "cancelled", "finished": now - 60},
+                3: {"id": 3, "state": "done", "finished": now - 10 * F.FAILED_SHOWN_S},
+                4: {"id": 4, "state": "cancelled", "finished": now - F.FAILED_SHOWN_S - 1}}
+        with mock.patch.dict(F.JOBS, jobs, clear=True):
+            self.assertEqual([j["id"] for j in F.jobs_view(now)], [3, 2])
 
 
 @unittest.skipUnless(RCLONE_BIN, "no rclone binary")

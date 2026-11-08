@@ -762,9 +762,15 @@ def load_jobs():
             QUEUE.put(job["id"])
 
 
-def jobs_view():
+FAILED_SHOWN_S = 86400  # failed and cancelled jobs leave the list after a day (user, 2026-11-08); 操作日志 keeps them
+
+
+def jobs_view(now=None):
+    cutoff = (now or time.time()) - FAILED_SHOWN_S
     with JOBS_LOCK:
-        items = sorted(JOBS.values(), key=lambda j: j["id"], reverse=True)[:40]
+        items = sorted((j for j in JOBS.values() if j.get("state") not in ("failed", "cancelled")
+                        or (j.get("finished") or j.get("created") or 0) >= cutoff),
+                       key=lambda j: j["id"], reverse=True)[:40]
         return [{k: j.get(k) for k in ("id", "created", "user", "op", "state", "phase", "error", "bytes", "total", "speed",
                                        "eta", "current", "started", "finished", "spec")} for j in items]
 
