@@ -6,6 +6,7 @@
 // new deploy may change a topic's shape), entries older than a day are dropped, and the cache is
 // cleared when a different SSO user signs in.
 import { useSyncExternalStore } from "react";
+import { checkSession } from "./session";
 
 type Listener = () => void;
 const data = new Map<string, unknown>();
@@ -157,6 +158,7 @@ function reconnect() {
   };
   es.onerror = () => {
     status = es.readyState === EventSource.CLOSED ? "offline" : "connecting";
+    void checkSession(); // an expired login closes the stream too (lib/session.ts)
     emit();
   };
   for (const t of topics) {

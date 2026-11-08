@@ -2,6 +2,7 @@ import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { MotionConfig } from "motion/react";
 import "./styles.css";
+import "./lib/session"; // reloads once when the login expires
 import { Shell } from "./components/Shell";
 import { CommandPalette } from "./components/CommandPalette";
 import { AdminDialog, AdminLocked } from "./components/AdminDialog";
