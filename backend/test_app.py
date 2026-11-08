@@ -670,6 +670,13 @@ class AdminMode(Base):
         self.assertEqual(self.unlock("pw-for-tests")[0], 429)
         self.assertEqual(self.unlock("pw-for-tests", user="carol")[0], 200)
 
+    def test_parallel_guesses_share_the_limit(self):
+        import concurrent.futures as cf
+        with cf.ThreadPoolExecutor(20) as pool:
+            codes = list(pool.map(lambda i: self.unlock(f"guess{i}")[0], range(20)))
+        self.assertEqual(codes.count(401), app.ADMIN_TRIES)
+        self.assertEqual(codes.count(429), 20 - app.ADMIN_TRIES)
+
     def test_bad_bodies_and_csrf(self):
         self.assertEqual(self.req("POST", "/api/admin/unlock", b"[1]")[0], 400)
         self.assertEqual(self.req("POST", "/api/admin/unlock", b'{"password": 5}')[0], 400)

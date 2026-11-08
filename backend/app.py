@@ -558,24 +558,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, json.dumps({"ok": True, **self.admin_state()}).encode())
         if not (ADMIN_PASSWORD and ADMIN_SESSION_KEY):
             return self.send(503, '{"ok":false,"error":"管理员密码还没配置"}'.encode())
-        name = user["username"]
-        now = time.time()
-        with _ADMIN_LOCK:
-            fails = [t for t in _ADMIN_FAILS.get(name, []) if now - t < ADMIN_TRY_WINDOW]
-            _ADMIN_FAILS[name] = fails
-            if len(fails) >= ADMIN_TRIES:
-                return self.send(429, '{"ok":false,"error":"密码错太多次，过几分钟再试"}'.encode())
         try:
             pw = json.loads(body or b"{}").get("password")
         except (ValueError, AttributeError):
             pw = None
         if not isinstance(pw, str):
             return self.send(400, b'{"ok":false,"error":"bad body"}')
+        name = user["username"]
+        now = time.time()
+        # Book the attempt as a failure before comparing, inside the lock, so parallel requests
+        # cannot all pass the check at once; a right password removes it again.
+        with _ADMIN_LOCK:
+            fails = [t for t in _ADMIN_FAILS.get(name, []) if now - t < ADMIN_TRY_WINDOW]
+            if len(fails) >= ADMIN_TRIES:
+                _ADMIN_FAILS[name] = fails
+                return self.send(429, '{"ok":false,"error":"密码错太多次，过几分钟再试"}'.encode())
+            _ADMIN_FAILS[name] = fails + [now]
         # Compare digests, so the time taken says nothing about the password's length.
         if not hmac.compare_digest(hashlib.sha256(pw.encode()).digest(),
                                    hashlib.sha256(ADMIN_PASSWORD.encode()).digest()):
-            with _ADMIN_LOCK:
-                _ADMIN_FAILS.setdefault(name, []).append(now)
             return self.send(401, '{"ok":false,"error":"密码不对"}'.encode())
         with _ADMIN_LOCK:
             _ADMIN_FAILS.pop(name, None)
@@ -858,7 +859,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         topics = [t for t in raw.split(",") if t in TOPICS and (t not in ADMIN_TOPICS or until > 0)]
         if not any(t in ADMIN_TOPICS for t in topics):
             until = float("inf")
-        else:  # re-present the cookie now and then: a lock (cookie cleared) in another tab then counts
+        elif ADMIN_GATE:  # re-present the cookie now and then: a lock (cookie cleared) in another tab then counts
             until = min(until, time.time() + ADMIN_RECHECK)
         if not topics:
             return self.send(400, b'{"error":"no known topics"}')
