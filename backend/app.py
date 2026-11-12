@@ -7,6 +7,8 @@
   GET /api/topic/<name>          one snapshot, e.g. /api/topic/me
   GET /api/stream?topics=a,b     server-sent events: the current snapshot of each topic at once,
                                  then a new event whenever a topic's data changes
+  GET /api/context/...           AI page 上下文 card: proxy to context-api's admin API (admins)
+  POST /api/context/items/<id>/ops, /api/context/ops/<id>/cancel   queue or cancel an edit/delete (admins)
   GET /api/media/item?s=&p=      文件 page: the Jellyfin item of a nas-media video (admins)
   GET /api/media/hls/<id>/<sub>  文件 page: Jellyfin's HLS transcode of that item, proxied (admins)
   GET /<anything else>           the React app (web/dist); unknown paths get index.html
@@ -113,6 +115,12 @@ HEARTBEAT = 20
 # Agent system hub (homelab develop.md 24); its API key comes from Secret dashboard/agents-hub.
 AGENTS_URL = os.environ.get("AGENTS_URL", "http://hub.agents.svc:8080")
 AGENTS_TOKEN = os.environ.get("AGENTS_TOKEN", "")
+# Agent context index (homelab develop.md 30): the AI page's 上下文 card manages it through this proxy.
+CONTEXT_URL = os.environ.get("CONTEXT_URL", "http://api.context.svc:8080")
+CONTEXT_TOKEN = os.environ.get("CONTEXT_TOKEN", "")
+CONTEXT_GET_RE = re.compile(r"/api/context/(items|items/\d{1,12}|search|stats)")
+CONTEXT_POST_RE = re.compile(r"/api/context/(items/\d{1,12}/ops|ops/\d{1,12}/cancel)")
+CONTEXT_QUERY_KEYS = {"kind", "host", "q", "k"}
 # media-src blob: is for the 文件 page's transcoded videos: hls.js feeds the <video> through Media
 # Source Extensions, whose object URL is a blob:. Nothing else on the page creates media blobs.
 # frame-src 'self': the 文件 page's fallback PDF viewer (an iframe of /api/files/file, when pdf.js cannot open a
@@ -194,6 +202,28 @@ def agents_call(method, path, user="dashboard", body=None):
         return err.code, err.read() or b"{}", "application/json"
     except (urllib.error.URLError, OSError):
         return 502, b'{"error":"agents hub unreachable"}', "application/json"
+
+
+def context_call(method, path, body=None):
+    """Forward to context-api's admin API. Callers are admins only (the index holds personal memories).
+    Returns (status, bytes); the answer is always served as JSON."""
+    if not CONTEXT_TOKEN:
+        return 503, b'{"error":"context index not configured"}'
+    req = urllib.request.Request(CONTEXT_URL + path, method=method, data=body,
+                                 headers={"X-Ctx-Token": CONTEXT_TOKEN, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as err:
+        return err.code, err.read() or b"{}"
+    except (urllib.error.URLError, OSError):
+        return 502, b'{"error":"context index unreachable"}'
+
+
+def context_query(query):
+    """Only the known query keys, re-encoded (nothing else reaches context-api)."""
+    q = {k: v[-1][:500] for k, v in urllib.parse.parse_qs(query).items() if k in CONTEXT_QUERY_KEYS}
+    return ("?" + urllib.parse.urlencode(q)) if q else ""
 
 
 def load_agents():
@@ -573,6 +603,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.media_item(query)
         if path.startswith("/api/media/hls/"):
             return self.media_hls(path[len("/api/media/hls/"):], query)
+        if CONTEXT_GET_RE.fullmatch(path):
+            if not self.context_admin():
+                return
+            code, body = context_call("GET", "/api/admin/" + path[len("/api/context/"):] + context_query(query))
+            return self.send(code, body)
         if path.startswith("/api/agents/tasks/"):
             rest = path[len("/api/agents/tasks/"):].split("/")
             if rest[0].isascii() and rest[0].isdigit() and rest[1:] in ([], ["report"]):
@@ -656,6 +691,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send(403, b'{"ok":false,"error":"\u53ea\u6709\u7ba1\u7406\u5458\u53ef\u4ee5\u4f7f\u7528\u6587\u4ef6\u9875"}')
             return False
         return True
+
+    def context_admin(self):
+        """The context index holds every host's memories and instructions: admins only."""
+        if self.is_admin():
+            return True
+        self.send(403, '{"ok":false,"error":"只有管理员可以管理 agent 上下文"}'.encode())
+        return False
 
     def files_proxy(self, sub, query, user):
         """文件 page: pass a GET through to filehub (same pod network, never exposed itself). Streams the
@@ -891,7 +933,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             return self.send(400, b'{"error":"bad length"}')
-        if not 0 <= n <= 64_000:
+        limit = 300_000 if CONTEXT_POST_RE.fullmatch(path) else 64_000  # a whole skill or CLAUDE.md
+        if not 0 <= n <= limit:
             return self.send(413 if n > 0 else 400, b'{"error":"bad length"}')
         body = self.rfile.read(n)
         if path == "/api/admin/unlock":
@@ -913,6 +956,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not self.files_admin():
                 return
             return self.obsidian_open(body)
+        if CONTEXT_POST_RE.fullmatch(path):
+            if not self.context_admin():
+                return
+            sub = path[len("/api/context/"):]
+            if sub.endswith("/cancel"):
+                code, out = context_call("DELETE", "/api/admin/" + sub[:-len("/cancel")])
+                return self.send(code, out)
+            try:
+                payload = json.loads(body or b"{}")
+            except ValueError:
+                return self.send(400, b'{"error":"bad body"}')
+            if not isinstance(payload, dict):
+                return self.send(400, b'{"error":"bad body"}')
+            payload = {k: payload.get(k) for k in ("action", "content", "base_sha")}
+            payload["actor"] = user["username"]  # who made the edit comes from Authentik, never the body
+            code, out = context_call("POST", "/api/admin/" + sub, json.dumps(payload).encode())
+            return self.send(code, out)
         if path.startswith("/api/files/") and path[len("/api/files"):] in self.FILES_WRITES:
             if not self.files_admin():
                 return

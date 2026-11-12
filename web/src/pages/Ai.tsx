@@ -14,12 +14,14 @@ import { AgentsCommand, AgentsRunners, AgentsTasks } from "../widgets/ai/agents"
 import { ActivityCard, OrcaCard, ProjectsCard, QuotaCard, UsageCard } from "../widgets/ai/usage";
 import { CicdCard } from "../widgets/ai/cicd";
 import { LiveCard } from "../widgets/ai/live";
+import { ContextCard } from "../widgets/ai/context";
 import { StarsCard } from "../widgets/ai/stars";
 
 const SECTIONS = [
   { id: "command", label: "指挥", hint: "router" },
   { id: "running", label: "进行中", hint: "tasks · live" },
   { id: "usage", label: "用量", hint: "tokens · cost" },
+  { id: "context", label: "上下文", hint: "agents · skills · memory" },
   { id: "dev", label: "开发", hint: "ci/cd · stars" },
 ] as const;
 type SectionId = (typeof SECTIONS)[number]["id"];
@@ -137,7 +139,11 @@ export default function Ai() {
         )}
       </Section>
 
-      <Section id="dev" n={4}>
+      <Section id="context" n={4}>
+        <Boundary label="ContextCard" className="card mt-2 lg:col-span-12"><ContextCard /></Boundary>
+      </Section>
+
+      <Section id="dev" n={5}>
         {!cicd ? <Skeleton className="lg:col-span-12" /> : cicd.ok && cicd.jobs ? <Boundary label="CicdCard" className="card mt-2 lg:col-span-12"><CicdCard d={cicd} /></Boundary> :
           <Unavailable className="lg:col-span-12" label="ci/cd // star-monitor" error={errOf(cicd)} />}
         {!stars ? <Skeleton className="lg:col-span-12" /> : stars.ok && stars.github ? <Boundary label="StarsCard" className="card mt-2 lg:col-span-12"><StarsCard d={stars} /></Boundary> :

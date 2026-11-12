@@ -1,0 +1,322 @@
+// Agent context index (homelab develop.md 30, context-api in namespace context): every host's subagents,
+// skills, CLAUDE.md / AGENTS.md, memories and the homelab-agents system prompts, with what each one costs
+// in tokens. "Resident" is what Claude Code loads into every session without being asked (CLAUDE.md,
+// MEMORY.md, skill and agent descriptions); it is what makes sessions heavy, so the list is ranked by it.
+//
+// The files on the hosts are the master copy. Saving or deleting here queues an op; the host's ctxsync
+// daemon applies it within a minute (old version backed up to ~/.claude/context-backups), or reports a
+// conflict when the file changed there in the meantime. Admins only (the backend checks too).
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Card } from "../../components/Card";
+import { Segmented } from "../../components/Segmented";
+import { ago, tok } from "./format";
+
+type Kind = "instructions" | "memory_index" | "memory" | "skill" | "agent" | "prompt";
+type PendingOp = { id: number; action: "update" | "delete" } | null;
+type Item = {
+  id: number; host: string; path: string; kind: Kind; name: string; description: string; scope: string;
+  sha: string | null; bytes: number | null; tokens: number; resident_tokens: number; status: "ok" | "blocked";
+  readonly: boolean; mtime: number | null; indexed_at: number; pending_op?: PendingOp; score?: number; snippet?: string;
+};
+type Op = { id: number; action: string; state: string; result: string; actor: string; created: number; done_at: number | null };
+type Detail = Item & { content: string | null; ops: Op[] };
+type HostStats = { items: number; tokens: number; resident_global: number; by_kind: Record<string, number>;
+  resident_by_scope: Record<string, number>; last_seen?: number };
+
+const KIND_LABEL: Record<Kind, string> = {
+  instructions: "指令", memory_index: "记忆索引", memory: "记忆", skill: "skill", agent: "agent", prompt: "prompt",
+};
+const KIND_TONE: Record<Kind, string> = {
+  instructions: "text-amber", memory_index: "text-pink", memory: "text-purple", skill: "text-cyan", agent: "text-green", prompt: "text-blue",
+};
+type Filter = "all" | "agent" | "skill" | "instructions" | "memory" | "prompt";
+const FILTERS: { value: Filter; label: string; kinds: Kind[] }[] = [
+  { value: "all", label: "全部", kinds: [] },
+  { value: "agent", label: "Agent", kinds: ["agent"] },
+  { value: "skill", label: "Skill", kinds: ["skill"] },
+  { value: "instructions", label: "指令", kinds: ["instructions"] },
+  { value: "memory", label: "记忆", kinds: ["memory", "memory_index"] },
+  { value: "prompt", label: "集群 prompt", kinds: ["prompt"] },
+];
+const HOST_ORDER = ["mbp", "orca01", "orca02", "cluster"];
+const OP_STATE: Record<string, string> = { pending: "等待主机", done: "已完成", conflict: "冲突", failed: "失败", cancelled: "已撤销" };
+
+const post = (url: string, body: unknown) =>
+  fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "dashboard" }, body: JSON.stringify(body) });
+
+async function json<T>(r: Response): Promise<T> {
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error((d as { error?: string }).error || `HTTP ${r.status}`);
+  return d as T;
+}
+
+function KindTag({ kind }: { kind: Kind }) {
+  return <span className={`num shrink-0 rounded-full border border-line px-1.5 py-px text-[10.5px] ${KIND_TONE[kind]}`}>{KIND_LABEL[kind]}</span>;
+}
+
+function HostBars({ stats }: { stats: Record<string, HostStats> }) {
+  const hosts = Object.keys(stats).sort((a, b) => (HOST_ORDER.indexOf(a) + 99) % 99 - (HOST_ORDER.indexOf(b) + 99) % 99 || a.localeCompare(b));
+  const max = Math.max(1, ...hosts.map((h) => stats[h].resident_global));
+  return (
+    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
+      {hosts.map((h) => {
+        const s = stats[h];
+        const stale = s.last_seen && Date.now() / 1000 - s.last_seen > 600;
+        return (
+          <div key={h} className="inner flex min-w-0 flex-col gap-1.5 px-3.5 py-2.5"
+            title={Object.entries(s.resident_by_scope).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => `${k}: ${v}`).join("\n")}>
+            <div className="flex items-baseline gap-2">
+              <span className="text-[13px] text-ink">{h}</span>
+              <span className="num text-[11px] text-faint">{s.items} 项 · 共 ≈{tok(s.tokens)}</span>
+              <span className={`num ml-auto text-[10.5px] ${stale ? "text-amber" : "text-faint"}`}>{s.last_seen ? ago(s.last_seen) : "未同步"}</span>
+            </div>
+            <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+              <div className="h-full rounded-full bg-violet" style={{ width: `${(s.resident_global / max) * 100}%` }} />
+            </div>
+            <div className="num text-[11px] text-muted">全局常驻 ≈{tok(s.resident_global)} tokens / 会话</div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function Row({ it, active, onPick }: { it: Item; active: boolean; onPick: () => void }) {
+  return (
+    <button type="button" onClick={onPick}
+      className={`grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors ${active ? "bg-white/[0.08]" : "hover:bg-white/[0.04]"}`}>
+      <KindTag kind={it.kind} />
+      <span className="min-w-0 truncate">
+        <span className="text-ink">{it.name}</span>
+        <span className="text-faint"> · {it.host}{it.scope !== "global" ? ` · ${it.scope}` : ""}</span>
+        {it.snippet && <span className="block truncate text-[11px] text-faint">{it.snippet.split("\n").slice(1).join(" ").slice(0, 160)}</span>}
+      </span>
+      <span className="num flex shrink-0 items-center gap-1.5 text-[11px]">
+        {it.status === "blocked" && <span className="text-red" title="看起来含有凭据，内容没有上传">已拦截</span>}
+        {it.readonly && <span className="text-faint" title="改动请走 git">只读</span>}
+        {it.pending_op && <span className="text-amber">{it.pending_op.action === "delete" ? "待删除" : "待写入"}</span>}
+        {it.score !== undefined && <span className="text-cyan">{it.score.toFixed(2)}</span>}
+        {it.resident_tokens > 0 && <span className="text-violet" title="每个会话自动加载的部分">常驻 {tok(it.resident_tokens)}</span>}
+        <span className="text-faint">≈{tok(it.tokens)}</span>
+      </span>
+    </button>
+  );
+}
+
+function Editor({ id, onChanged }: { id: number; onChanged: () => void }) {
+  const [d, setD] = useState<Detail | null>(null);
+  const [text, setText] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [confirmDel, setConfirmDel] = useState(false);
+  const dirty = d?.content != null && text !== d.content;
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+
+  const load = useCallback(async (keepText = false) => {
+    try {
+      const x = await json<Detail>(await fetch(`/api/context/items/${id}`));
+      setD(x);
+      if (!keepText || !dirtyRef.current) setText(x.content ?? "");
+      setErr("");
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  }, [id]);
+
+  useEffect(() => { setD(null); setConfirmDel(false); load(); }, [load]);
+  // While an edit waits for its host, look again every few seconds.
+  const pending = d?.ops.find((o) => o.state === "pending");
+  useEffect(() => {
+    if (!pending) return;
+    const t = setInterval(() => load(true), 4000);
+    return () => clearInterval(t);
+  }, [pending, load]);
+  useEffect(() => { if (d && !pending) onChanged(); }, [pending?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const act = async (body: { action: "update" | "delete"; content?: string }) => {
+    if (!d) return;
+    setBusy(true);
+    try {
+      await json(await post(`/api/context/items/${d.id}/ops`, { ...body, base_sha: d.sha }));
+      setConfirmDel(false);
+      await load(true);
+      onChanged();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const cancel = async (opId: number) => {
+    setBusy(true);
+    try {
+      await json(await post(`/api/context/ops/${opId}/cancel`, {}));
+      await load(true);
+      onChanged();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!d) return <div className="num p-4 text-[12px] text-faint">{err ? `$ ${err}` : "加载中…"}</div>;
+  const editable = !d.readonly && d.status === "ok" && !pending;
+  return (
+    <div className="flex min-w-0 flex-col gap-2.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <KindTag kind={d.kind} />
+        <span className="text-[14px] text-ink">{d.name}</span>
+        <span className="num text-[11px] text-faint">≈{tok(d.tokens)} tokens{d.resident_tokens ? ` · 常驻 ${tok(d.resident_tokens)}` : ""}</span>
+      </div>
+      <div className="num break-all text-[11px] text-faint">{d.host}:{d.path}{d.mtime ? ` · 改于 ${ago(d.mtime)}` : ""}</div>
+      {d.description && <div className="text-[12px] text-muted">{d.description}</div>}
+      {d.status === "blocked" ? (
+        <div className="inner p-3 text-[12px] text-red">这个文件看起来含有凭据，内容没有离开主机。请在 {d.host} 上直接编辑。</div>
+      ) : (
+        <textarea value={text} onChange={(e) => setText(e.target.value)} readOnly={!editable} spellCheck={false}
+          aria-label={`${d.name} 内容`}
+          className="num scroll-thin min-h-[320px] w-full resize-y rounded-xl border border-line bg-black/30 p-3 text-[12px] leading-relaxed text-ink outline-none focus:border-violet/60" />
+      )}
+      {err && <div className="num text-[12px] text-red">$ {err}</div>}
+      {pending ? (
+        <div className="flex items-center gap-2 text-[12px] text-amber">
+          <span className="live-ping inline-flex h-2 w-2 rounded-full bg-amber" />
+          {pending.action === "delete" ? "删除" : "写入"}已排队，等 {d.host} 的 ctxsync 执行（通常 1 分钟内）
+          <button type="button" disabled={busy} onClick={() => cancel(pending.id)} className="ml-auto rounded-full border border-line px-3 py-1 text-muted hover:text-ink">撤销</button>
+        </div>
+      ) : d.readonly ? (
+        <div className="text-[12px] text-faint">集群 prompt 只读：在 homelab-agents 仓库里改，CI 部署后自动更新这里。</div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" disabled={!dirty || busy} onClick={() => act({ action: "update", content: text })}
+            className="rounded-full bg-violet/80 px-4 py-1.5 text-[12.5px] text-white disabled:opacity-40">保存到 {d.host}</button>
+          {dirty && <button type="button" onClick={() => setText(d.content ?? "")} className="rounded-full border border-line px-3 py-1.5 text-[12.5px] text-muted hover:text-ink">还原</button>}
+          <span className="ml-auto" />
+          {confirmDel ? (
+            <>
+              <span className="text-[12px] text-red">{d.kind === "skill" ? "整个 skill 目录" : "文件"}会移到 ~/.claude/context-backups（30 天）</span>
+              <button type="button" disabled={busy} onClick={() => act({ action: "delete" })} className="rounded-full bg-red/80 px-3 py-1.5 text-[12.5px] text-white">确认删除</button>
+              <button type="button" onClick={() => setConfirmDel(false)} className="rounded-full border border-line px-3 py-1.5 text-[12.5px] text-muted">取消</button>
+            </>
+          ) : (
+            <button type="button" disabled={busy} onClick={() => setConfirmDel(true)} className="rounded-full border border-red/40 px-3 py-1.5 text-[12.5px] text-red hover:bg-red/10">删除</button>
+          )}
+        </div>
+      )}
+      {d.ops.length > 0 && (
+        <div className="flex flex-col gap-1 border-t border-white/[0.06] pt-2">
+          {d.ops.slice(0, 5).map((o) => (
+            <div key={o.id} className="num grid grid-cols-[auto_auto_minmax(0,1fr)_auto] gap-2 text-[11px] text-faint">
+              <span>{o.action === "delete" ? "删除" : "写入"}</span>
+              <span className={o.state === "done" ? "text-green" : o.state === "pending" ? "text-amber" : o.state === "cancelled" ? "" : "text-red"}>{OP_STATE[o.state] || o.state}</span>
+              <span className="truncate" title={o.result}>{o.result}</span>
+              <span>{o.actor} · {ago(o.created)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ContextCard() {
+  const [items, setItems] = useState<Item[] | null>(null);
+  const [stats, setStats] = useState<Record<string, HostStats>>({});
+  const [err, setErr] = useState("");
+  const [filter, setFilter] = useState<Filter>("all");
+  const [host, setHost] = useState("all");
+  const [q, setQ] = useState("");
+  const [hits, setHits] = useState<Item[] | null>(null);
+  const [pick, setPick] = useState<number | null>(null);
+  const [forbidden, setForbidden] = useState(false);
+
+  const reload = useCallback(async () => {
+    try {
+      const [a, b] = await Promise.all([
+        fetch("/api/context/items").then((r) => {
+          if (r.status === 403) setForbidden(true);
+          return json<{ items: Item[] }>(r);
+        }),
+        fetch("/api/context/stats").then((r) => json<{ hosts: Record<string, HostStats> }>(r)),
+      ]);
+      setItems(a.items);
+      setStats(b.hosts);
+      setErr("");
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  }, []);
+  useEffect(() => {
+    reload();
+    const t = setInterval(reload, 60_000);
+    return () => clearInterval(t);
+  }, [reload]);
+
+  // Semantic search (context-api, multilingual embeddings), debounced.
+  useEffect(() => {
+    const term = q.trim();
+    if (term.length < 2) { setHits(null); return; }
+    const ctl = new AbortController();
+    const t = setTimeout(() => {
+      const kinds = FILTERS.find((f) => f.value === filter)!.kinds;
+      const p = new URLSearchParams({ q: term, k: "30" });
+      if (kinds.length === 1) p.set("kind", kinds[0]);
+      if (host !== "all") p.set("host", host);
+      fetch(`/api/context/search?${p}`, { signal: ctl.signal }).then((r) => json<{ hits: Item[] }>(r))
+        .then((d) => setHits(d.hits)).catch((e) => { if (e.name !== "AbortError") setErr(e.message); });
+    }, 300);
+    return () => { clearTimeout(t); ctl.abort(); };
+  }, [q, filter, host]);
+
+  const hosts = useMemo(() => [...new Set((items || []).map((i) => i.host))]
+    .sort((a, b) => (HOST_ORDER.indexOf(a) + 99) % 99 - (HOST_ORDER.indexOf(b) + 99) % 99), [items]);
+  const kinds = FILTERS.find((f) => f.value === filter)!.kinds;
+  const keep = (i: Item) => (!kinds.length || kinds.includes(i.kind)) && (host === "all" || i.host === host);
+  const rows = hits ? hits.filter(keep) : (items || []).filter(keep)
+    .sort((a, b) => b.resident_tokens - a.resident_tokens || b.tokens - a.tokens);
+  const counts = (f: (typeof FILTERS)[number]) => (items || []).filter((i) => (!f.kinds.length || f.kinds.includes(i.kind)) && (host === "all" || i.host === host)).length;
+  const pendingN = (items || []).filter((i) => i.pending_op).length;
+  const blockedN = (items || []).filter((i) => i.status === "blocked").length;
+
+  if (forbidden) return null;  // not an admin: the card is not for them
+  if (!items && err) {
+    return (
+      <Card id="ai-context" label="context // agents · skills · memory" className="lg:col-span-12">
+        <div className="num text-[12px] text-faint">$ {err}</div>
+      </Card>
+    );
+  }
+  return (
+    <Card id="ai-context" label="context // agents · skills · memory" className="lg:col-span-12"
+      aside={<span className="num text-[11px] text-faint">
+        {items ? `${items.length} 项` : "…"}{pendingN ? <span className="text-amber"> · {pendingN} 个待执行</span> : null}
+        {blockedN ? <span className="text-red"> · {blockedN} 个含凭据已拦截</span> : null}
+      </span>}>
+      <HostBars stats={stats} />
+      <div className="flex flex-wrap items-center gap-2">
+        <Segmented id="ctx-kind" value={filter} onChange={setFilter}
+          options={FILTERS.map((f) => ({ value: f.value, label: f.label, count: counts(f) }))} />
+        <Segmented id="ctx-host" value={host} onChange={setHost}
+          options={[{ value: "all", label: "全部主机" }, ...hosts.map((h) => ({ value: h, label: h }))]} />
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="语义搜索（中英文都行）…" aria-label="搜索上下文"
+          className="min-w-[200px] flex-1 rounded-full border border-line bg-white/[0.03] px-4 py-1.5 text-[13px] text-ink outline-none placeholder:text-faint focus:border-violet/60" />
+      </div>
+      <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+        <div tabIndex={0} role="region" aria-label="上下文列表" className="scroll-thin flex max-h-[560px] min-w-0 flex-col gap-0.5 overflow-y-auto pr-1">
+          {!items ? <div className="num text-[12px] text-faint">加载中…</div> :
+            rows.length ? rows.map((it) => <Row key={it.id} it={it} active={pick === it.id} onPick={() => setPick(it.id)} />) :
+              <div className="num text-[12px] text-faint">没有匹配的条目</div>}
+        </div>
+        <div className="inner min-w-0 p-3.5">
+          {pick ? <Editor id={pick} onChanged={reload} /> :
+            <div className="flex h-full min-h-[200px] flex-col items-center justify-center gap-1 text-center text-[12px] text-faint">
+              <span>选一项查看、编辑或删除</span>
+              <span>列表按「常驻 tokens」排序：越靠前，每个会话越重</span>
+            </div>}
+        </div>
+      </div>
+    </Card>
+  );
+}

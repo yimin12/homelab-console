@@ -53,6 +53,7 @@ spec:
           envFrom:
             - {secretRef: {name: integrations}}
             - {secretRef: {name: agents-hub, optional: true}}
+            - {secretRef: {name: context-api, optional: true}}  # CONTEXT_TOKEN: AI page 上下文 card (homelab develop.md 30)
             - {secretRef: {name: admin-gate, optional: true}}
             - {configMapRef: {name: admin-gate, optional: true}}
             # forgejo-reader Secret (optional): FORGEJO_TOKEN of the read-only bot dashboard-reader, for the

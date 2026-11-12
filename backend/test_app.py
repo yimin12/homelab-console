@@ -304,6 +304,94 @@ class AgentsProxy(Base):
             srv.shutdown()
 
 
+class ContextProxy(Base):
+    """AI page 上下文 card: admins only, only known paths and query keys, actor from Authentik."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.seen = []
+
+        class C(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def answer(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                ContextProxy.seen.append({"method": self.command, "path": self.path, "token": self.headers.get("X-Ctx-Token"),
+                                          "body": json.loads(self.rfile.read(n)) if n else None})
+                out = b'{"ok":true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")  # must not pass through
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+            do_GET = do_POST = do_DELETE = answer
+
+        port = free_port()
+        cls.ctx = http.server.HTTPServer(("127.0.0.1", port), C)
+        threading.Thread(target=cls.ctx.serve_forever, daemon=True).start()
+        cls.saved = (app.CONTEXT_URL, app.CONTEXT_TOKEN)
+        app.CONTEXT_URL, app.CONTEXT_TOKEN = f"http://127.0.0.1:{port}", "ctx-tok"
+
+    @classmethod
+    def tearDownClass(cls):
+        app.CONTEXT_URL, app.CONTEXT_TOKEN = cls.saved
+        cls.ctx.shutdown()
+        super().tearDownClass()
+
+    def req(self, method, path, body=None, groups="homelab-admins"):
+        h = {"X-Authentik-Username": "alice", "X-Authentik-Groups": groups}
+        if method == "POST":
+            h |= {"X-Requested-With": "dashboard", "Content-Type": "application/json"}
+        r = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", method=method,
+                                   data=None if body is None else json.dumps(body).encode(), headers=h)
+        try:
+            with urllib.request.urlopen(r, timeout=5) as resp:
+                return resp.status, resp.headers.get("Content-Type"), resp.read()
+        except urllib.error.HTTPError as err:
+            return err.code, err.headers.get("Content-Type"), err.read()
+
+    def test_admins_only(self):
+        ContextProxy.seen.clear()
+        self.assertEqual(self.req("GET", "/api/context/items", groups="users")[0], 403)
+        self.assertEqual(self.req("POST", "/api/context/items/3/ops", {"action": "delete"}, groups="users")[0], 403)
+        self.assertEqual(ContextProxy.seen, [])
+
+    def test_get_forwarding(self):
+        ContextProxy.seen.clear()
+        code, ctype, _ = self.req("GET", "/api/context/search?q=%E4%B8%AD&k=5&evil=1&host=mbp")
+        self.assertEqual((code, ctype), (200, "application/json"))
+        s = ContextProxy.seen[-1]
+        self.assertEqual(s["token"], "ctx-tok")
+        self.assertTrue(s["path"].startswith("/api/admin/search?"))
+        self.assertNotIn("evil", s["path"])
+        for bad in ("/api/context/items/x", "/api/context/../admin/items", "/api/context/ops/1"):
+            self.assertEqual(self.req("GET", bad)[0], 404, bad)
+
+    def test_post_sets_actor_and_cancel(self):
+        ContextProxy.seen.clear()
+        code, _, _ = self.req("POST", "/api/context/items/7/ops", {"action": "update", "content": "x" * 100_000,
+                                                                  "base_sha": "s", "actor": "mallory", "extra": 1})
+        self.assertEqual(code, 200)
+        s = ContextProxy.seen[-1]
+        self.assertEqual((s["method"], s["path"]), ("POST", "/api/admin/items/7/ops"))
+        self.assertEqual(s["body"]["actor"], "alice")
+        self.assertNotIn("extra", s["body"])
+        self.assertEqual(self.req("POST", "/api/context/ops/9/cancel", {})[0], 200)
+        self.assertEqual(ContextProxy.seen[-1]["method"], "DELETE")
+        self.assertEqual(ContextProxy.seen[-1]["path"], "/api/admin/ops/9")
+
+    def test_not_configured(self):
+        saved = app.CONTEXT_TOKEN
+        app.CONTEXT_TOKEN = ""
+        try:
+            self.assertEqual(self.req("GET", "/api/context/stats")[0], 503)
+        finally:
+            app.CONTEXT_TOKEN = saved
+
+
 class FilesProxy(Base):
     """文件 page writes: admin group, CSRF header, streamed upload, user forwarding, live events."""
 
