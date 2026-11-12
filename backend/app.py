@@ -118,8 +118,8 @@ AGENTS_TOKEN = os.environ.get("AGENTS_TOKEN", "")
 # Agent context index (homelab develop.md 30): the AI page's 上下文 card manages it through this proxy.
 CONTEXT_URL = os.environ.get("CONTEXT_URL", "http://api.context.svc:8080")
 CONTEXT_TOKEN = os.environ.get("CONTEXT_TOKEN", "")
-CONTEXT_GET_RE = re.compile(r"/api/context/(items|items/\d{1,12}|search|stats)")
-CONTEXT_POST_RE = re.compile(r"/api/context/(items/\d{1,12}/ops|ops/\d{1,12}/cancel)")
+CONTEXT_GET_RE = re.compile(r"/api/context/(items|items/[0-9]{1,12}|search|stats)")
+CONTEXT_POST_RE = re.compile(r"/api/context/(items/[0-9]{1,12}/ops|ops/[0-9]{1,12}/cancel)")
 CONTEXT_QUERY_KEYS = {"kind", "host", "q", "k"}
 # media-src blob: is for the 文件 page's transcoded videos: hls.js feeds the <video> through Media
 # Source Extensions, whose object URL is a blob:. Nothing else on the page creates media blobs.
@@ -960,8 +960,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not self.context_admin():
                 return
             sub = path[len("/api/context/"):]
-            if sub.endswith("/cancel"):
-                code, out = context_call("DELETE", "/api/admin/" + sub[:-len("/cancel")])
+            if sub.endswith("/cancel"):  # who cancelled is recorded in the op's result
+                code, out = context_call("POST", "/api/admin/" + sub, json.dumps({"actor": user["username"]}).encode())
                 return self.send(code, out)
             try:
                 payload = json.loads(body or b"{}")

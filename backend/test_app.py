@@ -380,8 +380,9 @@ class ContextProxy(Base):
         self.assertEqual(s["body"]["actor"], "alice")
         self.assertNotIn("extra", s["body"])
         self.assertEqual(self.req("POST", "/api/context/ops/9/cancel", {})[0], 200)
-        self.assertEqual(ContextProxy.seen[-1]["method"], "DELETE")
-        self.assertEqual(ContextProxy.seen[-1]["path"], "/api/admin/ops/9")
+        self.assertEqual(ContextProxy.seen[-1]["method"], "POST")
+        self.assertEqual(ContextProxy.seen[-1]["path"], "/api/admin/ops/9/cancel")
+        self.assertEqual(ContextProxy.seen[-1]["body"], {"actor": "alice"})
 
     def test_not_configured(self):
         saved = app.CONTEXT_TOKEN

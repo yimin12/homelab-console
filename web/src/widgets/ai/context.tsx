@@ -105,41 +105,58 @@ function Row({ it, active, onPick }: { it: Item; active: boolean; onPick: () => 
 
 function Editor({ id, onChanged }: { id: number; onChanged: () => void }) {
   const [d, setD] = useState<Detail | null>(null);
+  const [gone, setGone] = useState(false);
   const [text, setText] = useState("");
+  // The version the text in the box is based on (sha + its text). It changes only when the box is
+  // (re)filled from the host's content, never by a background refresh: saving sends this sha, so an edit
+  // made on an older version than what the host now has is refused as a conflict instead of overwriting.
+  const [base, setBase] = useState<{ sha: string | null; text: string }>({ sha: null, text: "" });
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirmDel, setConfirmDel] = useState(false);
-  const dirty = d?.content != null && text !== d.content;
-  const dirtyRef = useRef(dirty);
-  dirtyRef.current = dirty;
+  // After an op finishes, the host re-indexes on its next loop: keep looking until the sha moves (or the
+  // item is gone), so the box does not show the old text as if the save had been lost.
+  const [awaitSha, setAwaitSha] = useState<string | null>(null);
+  const dirty = text !== base.text;
+  const live = useRef({ text, base });
+  live.current = { text, base };
 
-  const load = useCallback(async (keepText = false) => {
+  const fill = (x: Detail) => { setText(x.content ?? ""); setBase({ sha: x.sha, text: x.content ?? "" }); };
+  const load = useCallback(async (refresh = false) => {
     try {
-      const x = await json<Detail>(await fetch(`/api/context/items/${id}`));
+      const r = await fetch(`/api/context/items/${id}`);
+      if (r.status === 404) { setGone(true); return; }
+      const x = await json<Detail>(r);
+      const { text: cur, base: b } = live.current;
+      // A refresh refills the box only when it holds no unsaved change, or already holds exactly the
+      // host's new content (our own save, now re-indexed).
+      if (!refresh || cur === b.text || cur === (x.content ?? "")) fill(x);
       setD(x);
-      if (!keepText || !dirtyRef.current) setText(x.content ?? "");
       setErr("");
     } catch (e) {
       setErr((e as Error).message);
     }
   }, [id]);
 
-  useEffect(() => { setD(null); setConfirmDel(false); load(); }, [load]);
-  // While an edit waits for its host, look again every few seconds.
+  useEffect(() => { load(); }, [load]);
   const pending = d?.ops.find((o) => o.state === "pending");
+  const waiting = Boolean(pending) || (awaitSha !== null && d?.sha === awaitSha && !gone);
   useEffect(() => {
-    if (!pending) return;
+    if (!waiting) return;
     const t = setInterval(() => load(true), 4000);
-    return () => clearInterval(t);
-  }, [pending, load]);
-  useEffect(() => { if (d && !pending) onChanged(); }, [pending?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+    const stop = setTimeout(() => setAwaitSha(null), 180_000);
+    return () => { clearInterval(t); clearTimeout(stop); };
+  }, [waiting, load]);
+  useEffect(() => { if (d && !waiting) onChanged(); }, [waiting]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (gone) onChanged(); }, [gone]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const act = async (body: { action: "update" | "delete"; content?: string }) => {
     if (!d) return;
     setBusy(true);
     try {
-      await json(await post(`/api/context/items/${d.id}/ops`, { ...body, base_sha: d.sha }));
+      await json(await post(`/api/context/items/${d.id}/ops`, { ...body, base_sha: base.sha }));
       setConfirmDel(false);
+      setAwaitSha(d.sha);
       await load(true);
       onChanged();
     } catch (e) {
@@ -152,17 +169,22 @@ function Editor({ id, onChanged }: { id: number; onChanged: () => void }) {
     setBusy(true);
     try {
       await json(await post(`/api/context/ops/${opId}/cancel`, {}));
+      setAwaitSha(null);
       await load(true);
       onChanged();
     } catch (e) {
       setErr((e as Error).message);
+      load(true);
     } finally {
       setBusy(false);
     }
   };
 
+  if (gone) return <div className="num p-4 text-[12px] text-faint">这一项已经不在索引里了（已删除，或主机上的文件不在了）</div>;
   if (!d) return <div className="num p-4 text-[12px] text-faint">{err ? `$ ${err}` : "加载中…"}</div>;
+  const stale = base.sha !== null && d.sha !== base.sha;  // the host has a newer version than the box
   const editable = !d.readonly && d.status === "ok" && !pending;
+  const lastOp = d.ops[0];
   return (
     <div className="flex min-w-0 flex-col gap-2.5">
       <div className="flex flex-wrap items-center gap-2">
@@ -179,6 +201,12 @@ function Editor({ id, onChanged }: { id: number; onChanged: () => void }) {
           aria-label={`${d.name} 内容`}
           className="num scroll-thin min-h-[320px] w-full resize-y rounded-xl border border-line bg-black/30 p-3 text-[12px] leading-relaxed text-ink outline-none focus:border-violet/60" />
       )}
+      {stale && !pending && (
+        <div className="flex flex-wrap items-center gap-2 text-[12px] text-amber">
+          {d.host} 上已有新版本，框里的文字基于旧版本，不能直接保存。
+          <button type="button" onClick={() => fill(d)} className="rounded-full border border-line px-3 py-1 text-muted hover:text-ink">载入新版本（放弃框里的改动）</button>
+        </div>
+      )}
       {err && <div className="num text-[12px] text-red">$ {err}</div>}
       {pending ? (
         <div className="flex items-center gap-2 text-[12px] text-amber">
@@ -186,13 +214,15 @@ function Editor({ id, onChanged }: { id: number; onChanged: () => void }) {
           {pending.action === "delete" ? "删除" : "写入"}已排队，等 {d.host} 的 ctxsync 执行（通常 1 分钟内）
           <button type="button" disabled={busy} onClick={() => cancel(pending.id)} className="ml-auto rounded-full border border-line px-3 py-1 text-muted hover:text-ink">撤销</button>
         </div>
+      ) : waiting && lastOp?.state === "done" ? (
+        <div className="text-[12px] text-green">{d.host} 已执行，等它下一轮把新内容重新编入索引…</div>
       ) : d.readonly ? (
         <div className="text-[12px] text-faint">集群 prompt 只读：在 homelab-agents 仓库里改，CI 部署后自动更新这里。</div>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" disabled={!dirty || busy} onClick={() => act({ action: "update", content: text })}
+          <button type="button" disabled={!dirty || stale || busy} onClick={() => act({ action: "update", content: text })}
             className="rounded-full bg-violet/80 px-4 py-1.5 text-[12.5px] text-white disabled:opacity-40">保存到 {d.host}</button>
-          {dirty && <button type="button" onClick={() => setText(d.content ?? "")} className="rounded-full border border-line px-3 py-1.5 text-[12.5px] text-muted hover:text-ink">还原</button>}
+          {dirty && <button type="button" onClick={() => fill(d)} className="rounded-full border border-line px-3 py-1.5 text-[12.5px] text-muted hover:text-ink">还原</button>}
           <span className="ml-auto" />
           {confirmDel ? (
             <>
@@ -201,7 +231,7 @@ function Editor({ id, onChanged }: { id: number; onChanged: () => void }) {
               <button type="button" onClick={() => setConfirmDel(false)} className="rounded-full border border-line px-3 py-1.5 text-[12.5px] text-muted">取消</button>
             </>
           ) : (
-            <button type="button" disabled={busy} onClick={() => setConfirmDel(true)} className="rounded-full border border-red/40 px-3 py-1.5 text-[12.5px] text-red hover:bg-red/10">删除</button>
+            <button type="button" disabled={busy || stale} onClick={() => setConfirmDel(true)} className="rounded-full border border-red/40 px-3 py-1.5 text-[12.5px] text-red hover:bg-red/10">删除</button>
           )}
         </div>
       )}
@@ -221,7 +251,7 @@ function Editor({ id, onChanged }: { id: number; onChanged: () => void }) {
   );
 }
 
-export function ContextCard() {
+export function ContextCard({ onForbidden }: { onForbidden?: () => void }) {
   const [items, setItems] = useState<Item[] | null>(null);
   const [stats, setStats] = useState<Record<string, HostStats>>({});
   const [err, setErr] = useState("");
@@ -231,12 +261,15 @@ export function ContextCard() {
   const [hits, setHits] = useState<Item[] | null>(null);
   const [pick, setPick] = useState<number | null>(null);
   const [forbidden, setForbidden] = useState(false);
+  const [searchErr, setSearchErr] = useState("");
+  const forbiddenCb = useRef(onForbidden);
+  forbiddenCb.current = onForbidden;
 
   const reload = useCallback(async () => {
     try {
       const [a, b] = await Promise.all([
         fetch("/api/context/items").then((r) => {
-          if (r.status === 403) setForbidden(true);
+          if (r.status === 403) { setForbidden(true); forbiddenCb.current?.(); }
           return json<{ items: Item[] }>(r);
         }),
         fetch("/api/context/stats").then((r) => json<{ hosts: Record<string, HostStats> }>(r)),
@@ -249,14 +282,16 @@ export function ContextCard() {
     }
   }, []);
   useEffect(() => {
+    if (forbidden) return;
     reload();
     const t = setInterval(reload, 60_000);
     return () => clearInterval(t);
-  }, [reload]);
+  }, [reload, forbidden]);
 
   // Semantic search (context-api, multilingual embeddings), debounced.
   useEffect(() => {
     const term = q.trim();
+    setSearchErr("");
     if (term.length < 2) { setHits(null); return; }
     const ctl = new AbortController();
     const t = setTimeout(() => {
@@ -265,7 +300,7 @@ export function ContextCard() {
       if (kinds.length === 1) p.set("kind", kinds[0]);
       if (host !== "all") p.set("host", host);
       fetch(`/api/context/search?${p}`, { signal: ctl.signal }).then((r) => json<{ hits: Item[] }>(r))
-        .then((d) => setHits(d.hits)).catch((e) => { if (e.name !== "AbortError") setErr(e.message); });
+        .then((d) => setHits(d.hits)).catch((e) => { if (e.name !== "AbortError") { setHits(null); setSearchErr(e.message); } });
     }, 300);
     return () => { clearTimeout(t); ctl.abort(); };
   }, [q, filter, host]);
@@ -303,6 +338,8 @@ export function ContextCard() {
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="语义搜索（中英文都行）…" aria-label="搜索上下文"
           className="min-w-[200px] flex-1 rounded-full border border-line bg-white/[0.03] px-4 py-1.5 text-[13px] text-ink outline-none placeholder:text-faint focus:border-violet/60" />
       </div>
+      {searchErr && <div className="num text-[12px] text-red">$ 搜索失败：{searchErr}（下面是未经搜索的列表）</div>}
+      {err && items && <div className="num text-[12px] text-amber">$ 刷新失败：{err}（显示的是上次的数据）</div>}
       <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
         <div tabIndex={0} role="region" aria-label="上下文列表" className="scroll-thin flex max-h-[560px] min-w-0 flex-col gap-0.5 overflow-y-auto pr-1">
           {!items ? <div className="num text-[12px] text-faint">加载中…</div> :
@@ -310,7 +347,7 @@ export function ContextCard() {
               <div className="num text-[12px] text-faint">没有匹配的条目</div>}
         </div>
         <div className="inner min-w-0 p-3.5">
-          {pick ? <Editor id={pick} onChanged={reload} /> :
+          {pick ? <Editor key={pick} id={pick} onChanged={reload} /> :
             <div className="flex h-full min-h-[200px] flex-col items-center justify-center gap-1 text-center text-[12px] text-faint">
               <span>选一项查看、编辑或删除</span>
               <span>列表按「常驻 tokens」排序：越靠前，每个会话越重</span>

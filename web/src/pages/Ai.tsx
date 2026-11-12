@@ -21,8 +21,8 @@ const SECTIONS = [
   { id: "command", label: "指挥", hint: "router" },
   { id: "running", label: "进行中", hint: "tasks · live" },
   { id: "usage", label: "用量", hint: "tokens · cost" },
-  { id: "context", label: "上下文", hint: "agents · skills · memory" },
   { id: "dev", label: "开发", hint: "ci/cd · stars" },
+  { id: "context", label: "上下文", hint: "agents · skills · memory" },  // admins only: last, so hiding it renumbers nothing
 ] as const;
 type SectionId = (typeof SECTIONS)[number]["id"];
 
@@ -74,7 +74,7 @@ function useActiveSection(): SectionId {
   return active;
 }
 
-function JumpBar() {
+function JumpBar({ hide }: { hide: SectionId[] }) {
   const active = useActiveSection();
   const jump = (id: SectionId) => {
     document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -82,7 +82,7 @@ function JumpBar() {
   };
   return (
     <nav aria-label="页内分区" className="sticky top-2 z-20 mb-1 flex w-fit max-w-full gap-1 overflow-x-auto rounded-full border border-line bg-[#0c0919] p-1">
-      {SECTIONS.map((s, i) => (
+      {SECTIONS.filter((s) => !hide.includes(s.id)).map((s, i) => (
         <button key={s.id} onClick={() => jump(s.id)} aria-current={active === s.id ? "location" : undefined}
           className={`num shrink-0 rounded-full px-3 py-1 text-[12px] whitespace-nowrap transition-colors ${active === s.id ? "bg-violet/25 text-ink" : "text-muted hover:text-ink"}`}>
           <span className="text-faint">0{i + 1}</span> {s.label}
@@ -99,6 +99,7 @@ export default function Ai() {
   const stars = useTopic<StarsTopic>("stars");
   const live = useTopic<AiLiveTopic>("ailive");
   const aiOk = ai?.ok && ai.nodes;
+  const [ctxHidden, setCtxHidden] = useState(false);  // not an admin: no 上下文 section at all
 
   // Arriving with a #section (or from /agents, see router.ts), scroll to it once the page is in.
   useEffect(() => {
@@ -108,7 +109,7 @@ export default function Ai() {
 
   return (
     <div className="rise flex flex-col gap-4">
-      <JumpBar />
+      <JumpBar hide={ctxHidden ? ["context"] : []} />
 
       <Section id="command" n={1}>
         <AgentsCommand data={agents} />
@@ -139,16 +140,18 @@ export default function Ai() {
         )}
       </Section>
 
-      <Section id="context" n={4}>
-        <Boundary label="ContextCard" className="card mt-2 lg:col-span-12"><ContextCard /></Boundary>
-      </Section>
-
-      <Section id="dev" n={5}>
+      <Section id="dev" n={4}>
         {!cicd ? <Skeleton className="lg:col-span-12" /> : cicd.ok && cicd.jobs ? <Boundary label="CicdCard" className="card mt-2 lg:col-span-12"><CicdCard d={cicd} /></Boundary> :
           <Unavailable className="lg:col-span-12" label="ci/cd // star-monitor" error={errOf(cicd)} />}
         {!stars ? <Skeleton className="lg:col-span-12" /> : stars.ok && stars.github ? <Boundary label="StarsCard" className="card mt-2 lg:col-span-12"><StarsCard d={stars} /></Boundary> :
           <Unavailable className="lg:col-span-12" label="stars // rising" error={errOf(stars)} />}
       </Section>
+
+      {!ctxHidden && (
+        <Section id="context" n={5}>
+          <Boundary label="ContextCard" className="card mt-2 lg:col-span-12"><ContextCard onForbidden={() => setCtxHidden(true)} /></Boundary>
+        </Section>
+      )}
     </div>
   );
 }
