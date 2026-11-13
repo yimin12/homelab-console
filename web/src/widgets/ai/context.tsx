@@ -143,9 +143,10 @@ function Editor({ id, onChanged }: { id: number; onChanged: () => void }) {
   const waiting = Boolean(pending) || (awaitSha !== null && d?.sha === awaitSha && !gone);
   useEffect(() => {
     if (!waiting) return;
-    const t = setInterval(() => load(true), 4000);
-    const stop = setTimeout(() => setAwaitSha(null), 180_000);
-    return () => { clearInterval(t); clearTimeout(stop); };
+    // Every 4 s for three minutes, then every 30 s (a host may be offline for hours).
+    let t = setInterval(() => load(true), 4000);
+    const slow = setTimeout(() => { clearInterval(t); t = setInterval(() => load(true), 30_000); setAwaitSha(null); }, 180_000);
+    return () => { clearInterval(t); clearTimeout(slow); };
   }, [waiting, load]);
   useEffect(() => { if (d && !waiting) onChanged(); }, [waiting]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (gone) onChanged(); }, [gone]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -161,6 +162,7 @@ function Editor({ id, onChanged }: { id: number; onChanged: () => void }) {
       onChanged();
     } catch (e) {
       setErr((e as Error).message);
+      load(true);  // e.g. 409: the host has a newer version; show it (and "load new version")
     } finally {
       setBusy(false);
     }

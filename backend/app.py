@@ -215,8 +215,11 @@ def context_call(method, path, body=None):
         with urllib.request.urlopen(req, timeout=30) as r:
             return r.status, r.read()
     except urllib.error.HTTPError as err:
-        return err.code, err.read() or b"{}"
-    except (urllib.error.URLError, OSError):
+        try:
+            return err.code, err.read() or b"{}"
+        except Exception:
+            return err.code, b"{}"
+    except Exception:  # URLError, OSError, IncompleteRead, ...: always an answer, never a dropped connection
         return 502, b'{"error":"context index unreachable"}'
 
 
@@ -957,7 +960,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             return self.obsidian_open(body)
         if CONTEXT_POST_RE.fullmatch(path):
-            if not self.context_admin():
+            # Editing CLAUDE.md, skills or agents changes the instructions of agents with shell access on
+            # every host: writes need admin mode (the password gate), like the financial pages.
+            if not self.context_admin() or not self.finance_admin():
                 return
             sub = path[len("/api/context/"):]
             if sub.endswith("/cancel"):  # who cancelled is recorded in the op's result

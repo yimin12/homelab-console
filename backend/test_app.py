@@ -370,8 +370,22 @@ class ContextProxy(Base):
         for bad in ("/api/context/items/x", "/api/context/../admin/items", "/api/context/ops/1"):
             self.assertEqual(self.req("GET", bad)[0], 404, bad)
 
+    def test_writes_need_admin_mode(self):
+        saved = app.ADMIN_GATE
+        app.ADMIN_GATE = True
+        try:
+            code, _, body = self.req("POST", "/api/context/items/7/ops", {"action": "delete"})
+            self.assertEqual(code, 403)
+            self.assertIn("admin", json.loads(body))
+            self.assertEqual(self.req("GET", "/api/context/items")[0], 200)  # reading needs only the group
+        finally:
+            app.ADMIN_GATE = saved
+
     def test_post_sets_actor_and_cancel(self):
         ContextProxy.seen.clear()
+        saved = app.ADMIN_GATE
+        app.ADMIN_GATE = False
+        self.addCleanup(setattr, app, "ADMIN_GATE", saved)
         code, _, _ = self.req("POST", "/api/context/items/7/ops", {"action": "update", "content": "x" * 100_000,
                                                                   "base_sha": "s", "actor": "mallory", "extra": 1})
         self.assertEqual(code, 200)
