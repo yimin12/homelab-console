@@ -710,7 +710,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def files_proxy(self, sub, query, user):
         """文件 page: pass a GET through to filehub (same pod network, never exposed itself). Streams the
         body so large downloads, video seeking (Range) and the job event stream work without buffering."""
-        if sub not in ("/storages", "/list", "/file", "/jobs", "/audit", "/events", "/search", "/space", "/index"):
+        if sub not in ("/storages", "/list", "/file", "/jobs", "/audit", "/events", "/search", "/space", "/index", "/zip"):
             return self.send(404, b'{"error":"not found"}')
         if not self.files_admin():
             return
@@ -730,7 +730,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                       "Content-Security-Policy", "X-Content-Type-Options", "Cache-Control", "ETag"):  # ETag: the note editor's if_match
                 if up.headers.get(h):
                     self.send_header(h, up.headers[h])
-            if not up.headers.get("Content-Length"):  # HTTP/1.1 keep-alive needs a length; else end with the body
+            # A batch download (/zip) is chunked without a length; pass the chunks on, and only end the body
+            # properly when filehub did, so a zip cut short fails in the browser instead of looking complete.
+            chunked = sub == "/zip" and not up.headers.get("Content-Length")
+            if chunked:
+                self.send_header("Transfer-Encoding", "chunked")
+                self.close_connection = True
+            elif not up.headers.get("Content-Length"):  # HTTP/1.1 keep-alive needs a length; else end with the body
                 self.send_header("Connection", "close")
                 self.close_connection = True
             if sub == "/events":
@@ -742,11 +748,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     buf = read(256 * 1024)
                     if not buf:
                         break
-                    self.wfile.write(buf)
+                    self.wfile.write(b"%x\r\n" % len(buf) + buf + b"\r\n" if chunked else buf)
                     if sub == "/events":
                         self.wfile.flush()
-            except OSError:  # the browser stopped (seek, closed preview) or filehub stalled (timeout)
-                self.close_connection = True
+                if chunked:
+                    self.wfile.write(b"0\r\n\r\n")
+            except (OSError, http.client.HTTPException):  # the browser stopped (seek, closed preview), filehub
+                self.close_connection = True                # stalled (timeout) or cut a chunked body short
 
     def media_item(self, query):
         if not self.files_admin():
@@ -813,7 +821,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except OSError:  # the player went away (seek, closed preview) or Jellyfin stalled
                 self.close_connection = True
 
-    FILES_WRITES = ("/mkdir", "/rename", "/trash", "/transfer", "/cancel", "/upload-check")
+    FILES_WRITES = ("/mkdir", "/rename", "/trash", "/transfer", "/cancel", "/upload-check", "/zip")  # POSTs; /zip only plans
 
     def files_call(self, method, sub, query, user, body, length):
         """A write to filehub. `body` is bytes or a stream of `length` bytes (an upload); answers with

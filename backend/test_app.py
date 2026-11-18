@@ -1,4 +1,5 @@
 """Backend tests: auth, static serving, topics, the event stream and the health check. No network."""
+import http.client
 import http.server
 import json
 import os
@@ -452,6 +453,16 @@ class FilesProxy(Base):
                 self.reply(200, b'{"ok":true}')
 
             def do_GET(self):  # /events: one event, a pause, then a second one
+                if self.path.startswith("/zip?"):  # a batch download: chunked; "cut" stops before the last chunk
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    self.wfile.write(b"3\r\nPK1\r\n")
+                    if "cut" not in self.path:
+                        self.wfile.write(b"2\r\nPK\r\n0\r\n\r\n")
+                    self.close_connection = True
+                    return
                 if self.path.startswith("/file?"):  # a note, with its version for the editor's if_match
                     self.send_response(200)
                     self.send_header("ETag", '"123-2"')
@@ -499,6 +510,13 @@ class FilesProxy(Base):
         code, out = self.req("POST", "/api/files/transfer", body, ok)
         self.assertEqual((code, json.loads(out)["conflicts"]), (409, ["a"]))  # filehub's answer, as is
         self.assertEqual((self.seen["path"], self.seen["user"], self.seen["body"]), ("/transfer", "alice", body))
+
+    def test_zip_download_passes_chunks_and_a_cut(self):
+        """A batch download has no length: the proxy re-chunks it and ends it only when filehub did."""
+        self.assertEqual(self.req("GET", "/api/files/zip?t=good", None, {}), (200, b"PK1PK"))
+        self.assertEqual(self.req("GET", "/api/files/zip?t=good", None, {}, groups="users")[0], 403)
+        with self.assertRaises(http.client.IncompleteRead):  # the browser sees a failed download
+            self.req("GET", "/api/files/zip?t=cut", None, {})
 
     def test_obsidian_open(self):
         ok = {"X-Requested-With": "dashboard", "Content-Type": "application/json"}

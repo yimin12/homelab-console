@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from unittest import mock
 
 import filehub as F
@@ -693,3 +694,153 @@ class Transfers(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def dechunk(raw):
+    """(body, complete) of a chunked HTTP body."""
+    out, i = bytearray(), 0
+    while True:
+        j = raw.find(b"\r\n", i)
+        if j < 0:
+            return bytes(out), False
+        n = int(raw[i:j], 16)
+        if n == 0:
+            return bytes(out), raw[j:j + 4] == b"\r\n\r\n"
+        out += raw[j + 2:j + 2 + n]
+        i = j + 4 + n
+
+
+class ZipDownload(unittest.TestCase):
+    """Batch download: what goes into the zip, streaming, and a cut that must not look complete."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.out = tempfile.TemporaryDirectory()
+        r = self.tmp.name
+        F.STORAGES.clear()
+        F.STORAGES.update({"nas": {"id": "nas", "type": "local", "root": r, "label": "nas · 数据"}})
+        F.ZIPS.clear()
+        os.makedirs(os.path.join(r, "docs", "sub"))
+        os.makedirs(os.path.join(r, "docs", "empty"))
+        os.makedirs(os.path.join(r, "docs", ".ssh"))
+        for rel, data in [("a.txt", b"hello " * 1000), ("p.jpg", b"\xff\xd8" + os.urandom(5000)), ("docs/sub/笔记.md", "笔记".encode()),
+                          ("docs/.hidden", b"h"), ("docs/.env", b"SECRET=1"), ("docs/.ssh/id_ed25519", b"k"), ("docs/server.pem", b"k")]:
+            with open(os.path.join(r, rel), "wb") as f:
+                f.write(data)
+        with open(os.path.join(self.out.name, "outside.txt"), "w") as f:
+            f.write("outside")
+        os.symlink(self.out.name, os.path.join(r, "docs", "link"))
+        os.symlink(os.path.join(self.out.name, "outside.txt"), os.path.join(r, "docs", "l.txt"))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        self.out.cleanup()
+
+    def build(self, plan, user="alice"):
+        z = F.zip_take(plan["token"], user)
+        buf = io.BytesIO()
+        sink = F.ZipOut(buf)
+        missing = F.write_zip(sink, F.STORAGES[z["sid"]], z["items"])
+        sink.finish()
+        body, complete = dechunk(buf.getvalue())
+        self.assertTrue(complete)
+        return zipfile.ZipFile(io.BytesIO(body)), missing
+
+    def test_contents_follow_the_listing(self):
+        plan = F.zip_plan("alice", {"s": "nas", "p": "", "names": ["a.txt", "docs", "p.jpg"]})
+        self.assertEqual((plan["files"], plan["folders"], plan["name"]), (3, 3, "nas · 数据（3 项）.zip"))
+        zf, missing = self.build(plan)
+        self.assertEqual(missing, [])
+        self.assertEqual(sorted(zf.namelist()), ["a.txt", "docs/", "docs/empty/", "docs/sub/", "docs/sub/笔记.md", "p.jpg"])
+        self.assertIsNone(zf.testzip())
+        self.assertEqual(zf.read("docs/sub/笔记.md").decode(), "笔记")
+        self.assertEqual(zf.getinfo("p.jpg").compress_type, zipfile.ZIP_STORED)
+        self.assertEqual(zf.getinfo("a.txt").compress_type, zipfile.ZIP_DEFLATED)
+        self.assertTrue(zf.getinfo("docs/sub/笔记.md").flag_bits & 0x800)  # UTF-8 names
+
+    def test_hidden_shows_dotfiles_never_credentials(self):
+        plan = F.zip_plan("alice", {"s": "nas", "p": "docs", "names": ["sub", ".hidden"], "hidden": True})
+        zf, _ = self.build(plan)
+        self.assertEqual(sorted(zf.namelist()), [".hidden", "sub/", "sub/笔记.md"])
+        plan = F.zip_plan("alice", {"s": "nas", "p": "", "names": ["docs"], "hidden": True})
+        self.assertEqual(plan["name"], "docs.zip")
+        names = self.build(plan)[0].namelist()
+        self.assertIn("docs/.hidden", names)
+        for bad in (".env", ".ssh", "server.pem", "link", "l.txt", "outside"):
+            self.assertFalse(any(bad in n for n in names), (bad, names))
+
+    def test_refusals(self):
+        for names in ([".env"], ["link"], ["l.txt"], ["../x"], ["nope"], [".hidden"]):
+            with self.assertRaises(FileNotFoundError, msg=names):
+                F.zip_plan("alice", {"s": "nas", "p": "docs", "names": names})
+        for body in ({"s": "nas", "p": "docs", "names": []}, {"s": "nas", "p": "docs", "names": [1]}, {"s": "x", "names": ["a"]}):
+            with self.assertRaises(ValueError):
+                F.zip_plan("alice", body)
+        with self.assertRaises(PermissionError):
+            F.zip_plan("alice", {"s": "nas", "p": "docs/.ssh", "names": ["id_ed25519"], "hidden": True})
+        with mock.patch.object(F, "ZIP_MAX_FILES", 2):
+            with self.assertRaises(F.Refused):
+                F.zip_plan("alice", {"s": "nas", "p": "", "names": ["docs"]})
+
+    def test_token_is_the_users_and_expires(self):
+        plan = F.zip_plan("alice", {"s": "nas", "p": "", "names": ["a.txt", "p.jpg"]})
+        self.assertIsNone(F.zip_take(plan["token"], "bob"))
+        self.assertIsNone(F.zip_take("nope", "alice"))
+        F.ZIPS[plan["token"]]["at"] -= F.ZIP_TTL + 1
+        self.assertIsNone(F.zip_take(plan["token"], "alice"))
+
+    def test_gone_or_relinked_files_are_named_not_followed(self):
+        plan = F.zip_plan("alice", {"s": "nas", "p": "", "names": ["a.txt", "docs"]})
+        r = self.tmp.name
+        os.remove(os.path.join(r, "a.txt"))
+        shutil.rmtree(os.path.join(r, "docs", "sub"))
+        os.symlink(self.out.name, os.path.join(r, "docs", "sub"))  # a folder swapped for a link after planning
+        shutil.copy(os.path.join(self.out.name, "outside.txt"), os.path.join(self.out.name, "笔记.md"))
+        zf, missing = self.build(plan)
+        self.assertEqual(sorted(missing), ["a.txt", "docs/sub/笔记.md"])
+        self.assertIn("docs/sub/笔记.md", zf.read("_缺少的文件.txt").decode())
+        self.assertNotIn(b"outside", b"".join(zf.read(n) for n in zf.namelist()))
+
+    def test_error_midway_does_not_look_complete(self):
+        plan = F.zip_plan("alice", {"s": "nas", "p": "", "names": ["a.txt", "p.jpg"]})
+        z = F.zip_take(plan["token"], "alice")
+        real = F.zip_source
+
+        def flaky(s, rel, checked):
+            if rel == "p.jpg":
+                raise IOError("sftp dropped")
+            return real(s, rel, checked)
+        buf = io.BytesIO()
+        sink = F.ZipOut(buf)
+        with mock.patch.object(F, "zip_source", flaky), self.assertRaises(IOError):
+            F.write_zip(sink, F.STORAGES["nas"], z["items"])
+        body, complete = dechunk(buf.getvalue())
+        self.assertFalse(complete)
+        self.assertNotIn(b"PK\x05\x06", body)  # no end of central directory
+
+    def test_http(self):
+        """POST /zip plans, GET /zip?t= streams it chunked; another user's token is refused."""
+        srv = F.Server(("127.0.0.1", 0), F.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+            body = json.dumps({"s": "nas", "p": "", "names": ["a.txt", "docs"]}).encode()
+            c.request("POST", "/zip", body, {"Content-Type": "application/json", "X-Filehub-User": "alice"})
+            r = c.getresponse()
+            plan = json.loads(r.read())
+            self.assertEqual((r.status, plan["files"]), (200, 2))
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+            c.request("GET", f"/zip?t={plan['token']}", headers={"X-Filehub-User": "bob"})
+            r = c.getresponse()
+            self.assertEqual(r.status, 404)
+            r.read()
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+            c.request("GET", f"/zip?t={plan['token']}", headers={"X-Filehub-User": "alice"})
+            r = c.getresponse()
+            self.assertEqual((r.status, r.headers["Transfer-Encoding"]), (200, "chunked"))
+            self.assertIn("attachment", r.headers["Content-Disposition"])
+            zf = zipfile.ZipFile(io.BytesIO(r.read()))
+            self.assertEqual(sorted(zf.namelist()), ["a.txt", "docs/", "docs/empty/", "docs/sub/", "docs/sub/笔记.md"])
+        finally:
+            srv.shutdown()
+            srv.server_close()

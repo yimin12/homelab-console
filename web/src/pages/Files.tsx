@@ -18,6 +18,7 @@ import { canRead, openReader, ReaderPanel } from "../widgets/reader/panel";
 const api = (path: string, q: Record<string, string>) => `/api/files${path}?${new URLSearchParams(q)}`;
 const fileUrl = (s: string, p: string, dl = false) => api("/file", { s, p, ...(dl ? { dl: "1" } : {}) });
 const join = (a: string, b: string) => (a ? `${a}/${b}` : b);
+const save = (href: string) => { const a = document.createElement("a"); a.href = href; a.download = ""; document.body.append(a); a.click(); a.remove(); };
 const parent = (p: string) => p.split("/").slice(0, -1).join("/");
 const base = (p: string) => p.split("/").pop() ?? p;
 const date = (t: number) => (t ? new Date(t * 1000).toLocaleString("zh-CN", { year: "2-digit", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "");
@@ -153,6 +154,7 @@ type Actions = {
   rename: (item: FileRef) => void;
   trash: (items: FileRef[]) => void;
   send: (op: "copy" | "move", items: FileRef[], from: number) => void;
+  download: (dir: FileRef, names: string[], hidden: boolean, entries: FileEntry[]) => void;
 };
 
 function Pane({ pane, index, side, storages, active, other, desktop, onFocus, onPreview, act }: {
@@ -206,6 +208,8 @@ function Pane({ pane, index, side, storages, active, other, desktop, onFocus, on
             {desktop && sel.size > 0 && (
               <>
                 <span className="ml-1 text-faint">已选 {sel.size}</span>
+                <button type="button" className="btn" onClick={() => act.download({ s: s.id, p: st.path }, [...sel], st.hidden, st.entries ?? [])}
+                  title={sel.size > 1 || st.entries?.find((e) => sel.has(e.name))?.dir ? "打包成一个 zip 下载（包括文件夹里的内容，凭据文件除外）" : "下载这个文件"}>下载</button>
                 {writable && sel.size === 1 && <button type="button" className="btn" onClick={() => act.rename(picked[0])}>重命名</button>}
                 {writable && <button type="button" className="btn text-red" onClick={() => act.trash(picked)}>删除</button>}
                 {other && !other.readonly && (
@@ -524,6 +528,17 @@ export default function Files() {
     send: (op, items, from) => {
       const other = panes[1 - from];
       if (other.st.storage) void transfer(op, items, { s: other.st.storage, p: other.st.path });
+    },
+    // One file: its own download. Several, or a folder: filehub plans a zip (POST /zip), then the browser
+    // downloads it like any file; it is built while it downloads, so the browser shows no total size.
+    download: async (dir, names, hidden, entries) => {
+      const one = names.length === 1 ? entries.find((e) => e.name === names[0]) : undefined;
+      if (one && !one.dir) { save(fileUrl(dir.s, join(dir.p, one.name), true)); return; }
+      say(`正在准备 ${names.length} 项…`);
+      const r = await post("/zip", { ...dir, names, hidden });
+      if (!r.j.ok) { say(r.j.error || "打包失败"); return; }
+      save(api("/zip", { t: String(r.j.token) }));
+      say(`开始下载 ${String(r.j.name)}：${Number(r.j.files)} 个文件，共 ${bytes(Number(r.j.bytes))}。边打包边下载，浏览器里不显示总大小。`);
     },
   };
 

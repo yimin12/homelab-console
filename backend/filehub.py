@@ -35,6 +35,8 @@ Writes:
   GET  /storages                        configured storages, online state, free space, writable
   GET  /list?s=<id>&p=<path>[&hidden=1]  one directory
   GET  /file?s=<id>&p=<path>[&dl=1]      file content (Range supported), as a download with dl=1
+  POST /zip      {s, p, names, hidden}  batch download: plan a zip of these entries of folder p -> {token, ...}
+  GET  /zip?t=<token>                  the zip itself, streamed as it is built (zip_plan, send_zip)
   GET  /jobs                            recent jobs;  GET /events  the same as server-sent events
   GET  /audit?[before=<id>]             audit log, newest first, 200 at a time
   POST /mkdir    {s, p, name}            POST /rename {s, p, name}
@@ -70,6 +72,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 
 import filehub_index as FX
 
@@ -1308,6 +1311,195 @@ def drain(stream, size, cap=64 << 20):
         pass
 
 
+# ---------------------------------------------------------------- batch download (zip)
+#
+# The 文件 page's 下载 button for several entries (files and folders): POST /zip plans the archive (what
+# the listing would show: no credential paths, no links, dotfiles only when the pane shows them), keeps
+# the plan for ZIP_TTL under a random token bound to the user, and the browser then fetches GET /zip?t=
+# as an ordinary download. The zip is written while it is sent, so nothing is staged and there is no
+# size limit; folders count towards ZIP_MAX_FILES. Already-compressed files are stored, the rest
+# deflated at level 1 (fast enough for the network). A file that is gone by download time is left out
+# and named in "_缺少的文件.txt" inside the zip.
+
+ZIP_TTL = 600
+ZIP_MAX_FILES = 50_000
+ZIPS = {}  # token -> plan
+ZIPS_LOCK = threading.Lock()
+ZIP_STORED = re.compile(r"(?i).*\.(jpe?g|png|gif|webp|heic|heif|avif|mp4|m4v|mov|mkv|webm|avi|ts|mp3|m4a|aac|flac|ogg|opus|"
+                        r"zip|7z|rar|gz|tgz|bz2|xz|zst|dmg|iso|pdf|docx|xlsx|pptx|epub|jar|apk)$")
+ZIP64_AT = 0xFFFF0000
+
+
+def zip_walk(s, rel, hidden, out, limit):
+    """Append (path below rel, is_dir, size, mtime) for everything under folder rel, folders first."""
+    stack = [""]
+    while stack:
+        sub = stack.pop()
+        here = (rel + "/" + sub).strip("/")
+        if s["type"] == "local":
+            rows = []
+            with os.scandir(os.path.join(s["root"], here)) as it:
+                for e in it:
+                    if e.is_symlink():
+                        continue
+                    st = e.stat(follow_symlinks=False)
+                    is_dir = stat.S_ISDIR(st.st_mode)
+                    if not is_dir and not stat.S_ISREG(st.st_mode):
+                        continue  # sockets, fifos, devices
+                    rows.append((e.name, is_dir, 0 if is_dir else st.st_size, int(st.st_mtime)))
+        else:
+            fs, path = remote(s, here)
+            got = rc("operations/list", {"fs": fs, "remote": path, "opt": {"noMimeType": True}}, timeout=120)
+            rows = [(e["Name"], bool(e.get("IsDir")), max(0, e.get("Size") or 0), parse_time(e.get("ModTime") or ""))
+                    for e in got.get("list") or []]  # rclone (skip_links) lists no symlinks
+        for name, is_dir, size, mtime in sorted(rows):
+            child = (sub + "/" + name).lstrip("/")
+            if blocked((rel + "/" + child).lstrip("/"), is_dir) or (not hidden and name.startswith(".")):
+                continue
+            out.append((child, is_dir, size, mtime))
+            if len(out) > limit:
+                raise Refused(f"超过 {ZIP_MAX_FILES} 个文件，请分批下载")
+            if is_dir:
+                stack.append(child)
+
+
+def zip_plan(user, body):
+    """Check and expand a batch download; keep it for GET /zip."""
+    s, rel = resolve(str(body.get("s", "")), str(body.get("p", "")))
+    names = body.get("names")
+    if not isinstance(names, list) or not 0 < len(names) <= 5000 or not all(isinstance(n, str) for n in names):
+        raise ValueError("bad request")
+    hidden = body.get("hidden") is True
+    listed = {e["name"]: e for e in list_dir(s, rel, hidden)}  # checks rel; entries are real, unblocked names
+    items = []  # (name in the zip, path in the storage, is_dir, size, mtime)
+    for n in dict.fromkeys(names):
+        e = listed.get(n)
+        if e is None:
+            raise FileNotFoundError(n)
+        path = (rel + "/" + n).lstrip("/")
+        if not e["dir"]:
+            items.append((n, path, False, e["size"], e["mtime"]))
+            continue
+        items.append((n + "/", path, True, 0, e["mtime"]))
+        below = []
+        zip_walk(s, path, hidden, below, ZIP_MAX_FILES - len(items))
+        items += [(n + "/" + c + ("/" if d else ""), path + "/" + c, d, size, mt) for c, d, size, mt in below]
+    files = [i for i in items if not i[2]]
+    if len(names) == 1 and items[0][2]:
+        name = names[0]
+    else:
+        name = f"{posixpath.basename(rel) or s.get('label') or s['id']}（{len(dict.fromkeys(names))} 项）"
+    name = re.sub(r'[/\\:*?"<>|]+', "-", name).strip(" .") or "download"
+    token = secrets.token_urlsafe(18)
+    now = time.time()
+    with ZIPS_LOCK:
+        for t in [t for t, z in ZIPS.items() if now - z["at"] > ZIP_TTL]:
+            del ZIPS[t]
+        while len(ZIPS) >= 50:
+            del ZIPS[min(ZIPS, key=lambda t: ZIPS[t]["at"])]
+        ZIPS[token] = {"user": user, "sid": s["id"], "rel": rel, "items": items, "name": name + ".zip", "at": now}
+    return {"token": token, "name": name + ".zip", "files": len(files), "folders": len(items) - len(files),
+            "bytes": sum(i[3] for i in files)}
+
+
+def zip_take(token, user):
+    with ZIPS_LOCK:
+        z = ZIPS.get(token)
+        if z and (z["user"] != user or time.time() - z["at"] > ZIP_TTL):
+            z = None
+    return z if z and z["sid"] in STORAGES else None
+
+
+def zip_time(t):
+    try:
+        d = datetime.datetime.fromtimestamp(t).timetuple()[:6]
+    except (OverflowError, OSError, ValueError):
+        d = (1980, 1, 1, 0, 0, 0)
+    return d if d[0] >= 1980 else (1980, 1, 1, 0, 0, 0)
+
+
+class ZipOut:
+    """The response body for zipfile, sent chunked: write-only and not seekable, so zipfile streams (data
+    descriptors). Only finish() sends the last chunk, so a download cut short by an error shows up in the
+    browser as failed instead of as a complete, broken zip. After an error (dead) nothing more is sent."""
+
+    def __init__(self, w):
+        self.w, self.buf, self.dead = w, bytearray(), False
+
+    def write(self, b):
+        if not self.dead:
+            self.buf += b
+            if len(self.buf) >= CHUNK:
+                self.flush()
+        return len(b)
+
+    def flush(self):
+        if self.buf and not self.dead:
+            self.w.write(b"%x\r\n" % len(self.buf) + bytes(self.buf) + b"\r\n")
+            self.buf.clear()
+
+    def finish(self):
+        self.flush()
+        self.w.write(b"0\r\n\r\n")
+
+
+def zip_source(s, rel, checked):
+    """An open stream of a planned file, re-checked now that it is read: still a regular file reached
+    without links. FileNotFoundError when it is gone or no longer passes."""
+    if s["type"] == "local":
+        path = os.path.join(s["root"], rel)
+        root = os.path.realpath(s["root"])
+        if os.path.realpath(path) != os.path.join(root, rel):
+            raise FileNotFoundError(rel)
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise FileNotFoundError(rel)
+        return os.fdopen(fd, "rb")
+    parent, name = posixpath.split(rel)
+    if parent not in checked:  # one fresh listing per folder, not per file
+        check_no_links(s, parent, want_dir=True)
+        checked[parent] = real_entries(s, parent, fresh=True)
+    if checked[parent].get(name) is not False:
+        raise FileNotFoundError(rel)
+    fs, path = remote(s, rel)
+    try:
+        return urllib.request.urlopen(f"{RC}/[{urllib.parse.quote(fs, safe='')}]/{urllib.parse.quote(path)}", timeout=60)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise FileNotFoundError(rel) from None
+        raise IOError(f"rclone {e.code}") from None
+
+
+def write_zip(sink, s, items):
+    missing, checked = [], {}
+    with zipfile.ZipFile(sink, "w", allowZip64=True) as zf:
+        try:
+            for arc, rel, is_dir, size, mtime in items:
+                zi = zipfile.ZipInfo(arc, zip_time(mtime))
+                if is_dir:
+                    zi.external_attr = (0o40755 << 16) | 0x10
+                    zf.writestr(zi, b"")
+                    continue
+                zi.external_attr = 0o644 << 16
+                zi.compress_type = zipfile.ZIP_STORED if ZIP_STORED.match(arc) else zipfile.ZIP_DEFLATED
+                zi.compress_level = 1
+                zi.file_size = size  # zipfile picks zip64 from it
+                try:
+                    src = zip_source(s, rel, checked)
+                except FileNotFoundError:
+                    missing.append(arc)
+                    continue
+                with src, zf.open(zi, "w", force_zip64=size >= ZIP64_AT) as dst:
+                    shutil.copyfileobj(src, dst, CHUNK)
+            if missing:
+                zf.writestr("_缺少的文件.txt", "打包时这些文件已经不在了（被删除、移走或改成了链接）：\n" + "\n".join(missing) + "\n")
+        except BaseException:
+            sink.dead = True  # before zipfile closes the entry and the archive: a broken zip must not look whole
+            raise
+    return missing
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -1471,6 +1663,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     except Conflict as c:
                         conflicts += c.names
                 return self.send_json(200, {"ok": True, "conflicts": conflicts})
+            if path == "/zip":
+                return self.send_json(200, {"ok": True, **zip_plan(user, body)})
             if path == "/cancel":
                 jid = body.get("id")
                 job = JOBS.get(jid) if isinstance(jid, int) else None
@@ -1555,6 +1749,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if url.path == "/audit":
             before = q.get("before", "")
             return self.send_json(200, {"ok": True, "entries": audit_view(int(before) if before.isdigit() else None)})
+        if url.path == "/zip":
+            z = zip_take(q.get("t", ""), self.user())
+            if not z:
+                return self.send_json(404, {"ok": False, "error": "下载链接已过期，请重新选择后再下载"})
+            return self.send_zip(z)
         if url.path not in ("/list", "/file"):
             return self.send_json(404, {"ok": False, "error": "not found"})
         sid = q.get("s", "")
@@ -1585,6 +1784,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def end_headers(self):
         super().end_headers()
         self.headers_sent = True
+
+    def send_zip(self, z):
+        s = STORAGES[z["sid"]]
+        nfiles = sum(1 for i in z["items"] if not i[2])
+        self.audit("download", s["id"], z["rel"], "ok", detail=f"zip {z['name']}: {nfiles} 个文件")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.disposition(z["name"], True)
+        self.send_header("Transfer-Encoding", "chunked")  # the size is not known in advance (ZipOut)
+        self.close_connection = True
+        self.end_headers()
+        sink = ZipOut(self.wfile)
+        try:
+            missing = write_zip(sink, s, z["items"])
+            sink.finish()
+        except Exception as e:  # noqa: BLE001 - mid-body: end without the last chunk; the browser marks it failed
+            self.audit("download", s["id"], z["rel"], "failed", detail=f"zip {z['name']}: {str(e)[:200]}")
+            return
+        if missing:
+            self.audit("download", s["id"], z["rel"], "ok", detail=f"zip {z['name']}: {len(missing)} 个文件已不在")
 
     def send_file(self, s, rel, download):
         name = posixpath.basename(rel) or "file"
