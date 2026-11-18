@@ -96,7 +96,7 @@ class H(BaseHTTPRequestHandler):
             return self.reply(400, {"title": "Invalid body"})
         for a in ALERTS:
             if a["id"] == m.group(1):
-                a["status"], a["status_changed_at"] = body["status"], datetime.datetime.now(datetime.UTC).isoformat()
+                a["status"], a["status_changed_at"] = body["status"], datetime.datetime.now(datetime.timezone.utc).isoformat()
                 return self.reply(200, a)
         return self.reply(404, {"title": "Unknown alert"})
 

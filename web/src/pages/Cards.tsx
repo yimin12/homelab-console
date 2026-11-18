@@ -193,7 +193,7 @@ function SpendAlertsBlock() {
                       {a.monthly_savings > 0 && <span className="num text-green">每月省 {money(a.monthly_savings)}</span>}
                       <span className="ml-auto flex gap-2">
                         {([["dismissed", "忽略"], ["not_suspicious", "不可疑"]] as const).map(([st, label]) => (
-                          <button key={st} type="button" className="chip text-ink disabled:opacity-40" disabled={!unlocked || busy != null}
+                          <button key={st} type="button" className="rounded-md border border-white/10 px-2 py-0.5 text-[11px] text-muted hover:bg-white/5 hover:text-ink disabled:opacity-40" disabled={!unlocked || busy != null}
                             title={unlocked ? undefined : "需要先进入管理员模式"} onClick={() => act(a, st)}>
                             {busy === a.id ? "…" : label}
                           </button>
