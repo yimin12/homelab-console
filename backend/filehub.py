@@ -51,6 +51,7 @@ never clobbers an edit made meanwhile in Obsidian, by Syncthing or by an agent.
 """
 import concurrent.futures
 import datetime
+import errno
 import hashlib
 import http.server
 import json
@@ -1327,7 +1328,7 @@ ZIPS = {}  # token -> plan
 ZIPS_LOCK = threading.Lock()
 ZIP_STORED = re.compile(r"(?i).*\.(jpe?g|png|gif|webp|heic|heif|avif|mp4|m4v|mov|mkv|webm|avi|ts|mp3|m4a|aac|flac|ogg|opus|"
                         r"zip|7z|rar|gz|tgz|bz2|xz|zst|dmg|iso|pdf|docx|xlsx|pptx|epub|jar|apk)$")
-ZIP64_AT = 0xFFFF0000
+ZIP64_AT = 64 << 20  # zip64 from here on: a file this small cannot grow past 2 GiB during one download
 
 
 def denied(e):
@@ -1335,9 +1336,60 @@ def denied(e):
     return isinstance(e, PermissionError) or (isinstance(e, OSError) and "permission denied" in str(e).lower())
 
 
+GONE = {errno.ENOENT, errno.ENOTDIR, errno.ELOOP, getattr(errno, "EMLINK", -1)}  # EMLINK: BSD's O_NOFOLLOW
+
+
+def open_at(name, flags, dir_fd, rel):
+    """os.open relative to a folder. Missing, not a folder, or a link (O_NOFOLLOW) is FileNotFoundError;
+    anything else (permission, EIO, a stale NFS handle) is raised as it is, never taken for missing."""
+    try:
+        return os.open(name, flags, dir_fd=dir_fd)
+    except OSError as e:
+        if e.errno in GONE:
+            raise FileNotFoundError(rel) from e
+        raise
+
+
+def open_dir(s, rel):
+    """A descriptor of local folder rel, opened one component at a time relative to the previous one with
+    O_NOFOLLOW: a link anywhere on the way is refused, and nothing can be swapped in between a check
+    and the use (unlike path-based calls). FileNotFoundError otherwise."""
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(s["root"], os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        for part in rel.split("/") if rel else []:
+            nfd = open_at(part, flags, fd, rel)
+            os.close(fd)
+            fd = nfd
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def open_regular(s, rel):
+    """A local regular file, opened through open_dir and O_NOFOLLOW, and with O_NONBLOCK until fstat shows
+    it is a regular file (opening a FIFO for reading would otherwise wait forever). FileNotFoundError when
+    it is gone, reached through a link or not a regular file."""
+    parent, name = posixpath.split(rel)
+    if not name:
+        raise FileNotFoundError(rel)
+    fd = open_dir(s, parent)
+    try:
+        ffd = open_at(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK, fd, rel)
+    finally:
+        os.close(fd)
+    if not stat.S_ISREG(os.fstat(ffd).st_mode):
+        os.close(ffd)
+        raise FileNotFoundError(rel)
+    os.set_blocking(ffd, True)
+    return os.fdopen(ffd, "rb")
+
+
 def zip_walk(s, rel, hidden, out, limit, unreadable):
     """Append (path below rel, is_dir, size, mtime) for everything under folder rel. A subfolder the
-    storage will not list is left out and its path added to unreadable."""
+    storage will not list is left out and its path added to unreadable; one that is gone (or became a
+    link) since its parent was listed is left out. Local folders are listed through open_dir."""
     stack = [""]
     while stack:
         sub = stack.pop()
@@ -1345,21 +1397,27 @@ def zip_walk(s, rel, hidden, out, limit, unreadable):
         try:
             if s["type"] == "local":
                 rows = []
-                with os.scandir(os.path.join(s["root"], here)) as it:
-                    for e in it:
-                        if e.is_symlink():
-                            continue
-                        st = e.stat(follow_symlinks=False)
-                        is_dir = stat.S_ISDIR(st.st_mode)
-                        if not is_dir and not stat.S_ISREG(st.st_mode):
-                            continue  # sockets, fifos, devices
-                        rows.append((e.name, is_dir, 0 if is_dir else st.st_size, int(st.st_mtime)))
+                fd = open_dir(s, here)
+                try:
+                    with os.scandir(fd) as it:
+                        for e in it:
+                            if e.is_symlink():
+                                continue
+                            st = e.stat(follow_symlinks=False)
+                            is_dir = stat.S_ISDIR(st.st_mode)
+                            if not is_dir and not stat.S_ISREG(st.st_mode):
+                                continue  # sockets, fifos, devices
+                            rows.append((e.name, is_dir, 0 if is_dir else st.st_size, int(st.st_mtime)))
+                finally:
+                    os.close(fd)
             else:
                 fs, path = remote(s, here)
                 got = rc("operations/list", {"fs": fs, "remote": path, "opt": {"noMimeType": True}}, timeout=120)
                 rows = [(e["Name"], bool(e.get("IsDir")), max(0, e.get("Size") or 0), parse_time(e.get("ModTime") or ""))
                         for e in got.get("list") or []]  # rclone (skip_links) lists no symlinks
         except OSError as e:
+            if sub and isinstance(e, FileNotFoundError):
+                continue
             if not sub or not denied(e):
                 raise
             unreadable.append(sub + "/")
@@ -1465,43 +1523,22 @@ class ZipOut:
 
 def zip_source(s, rel, checked):
     """An open stream of a planned file, re-checked as it is read: still a regular file reached without
-    links. Locally every component is opened relative to its folder with O_NOFOLLOW, so there is no gap
-    between check and use. Over SFTP every folder on the way is listed fresh (once per download, in
-    checked) and each component must be a real entry of the right kind, as for a single /file read.
-    FileNotFoundError when it is gone or no longer passes."""
-    parts = rel.split("/")
+    links. Local: open_regular. SFTP: every folder on the way must list the next component as a real entry
+    of the right kind. The listings are fresh and reused within a download (checked) for LISTING_TTL
+    seconds after they finished, or three times as long as listing took when that is longer, so a slow
+    host is not listed again for every file. FileNotFoundError when it is gone or no longer passes."""
     if s["type"] == "local":
-        nofollow = getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(s["root"], os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-        try:
-            for part in parts[:-1]:
-                try:
-                    nfd = os.open(part, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow, dir_fd=fd)
-                except (FileNotFoundError, NotADirectoryError) as e:
-                    raise FileNotFoundError(rel) from e
-                except OSError as e:
-                    if denied(e):
-                        raise
-                    raise FileNotFoundError(rel) from e  # ELOOP: a link
-                os.close(fd)
-                fd = nfd
-            try:
-                ffd = os.open(parts[-1], os.O_RDONLY | nofollow, dir_fd=fd)
-            except OSError as e:
-                if denied(e):
-                    raise
-                raise FileNotFoundError(rel) from e
-        finally:
-            os.close(fd)
-        if not stat.S_ISREG(os.fstat(ffd).st_mode):
-            os.close(ffd)
-            raise FileNotFoundError(rel)
-        return os.fdopen(ffd, "rb")
+        return open_regular(s, rel)
+    parts = rel.split("/")
     for i, part in enumerate(parts):
         here = "/".join(parts[:i])
-        if here not in checked:
-            checked[here] = real_entries(s, here, fresh=True)
-        if checked[here].get(part) is not (i < len(parts) - 1):
+        hit = checked.get(here)  # (listed at, seconds it took, names)
+        if not hit or time.monotonic() - hit[0] > max(LISTING_TTL, 3 * hit[1]):
+            t0 = time.monotonic()
+            names = real_entries(s, here, fresh=True)
+            t1 = time.monotonic()
+            hit = checked[here] = (t1, t1 - t0, names)
+        if hit[2].get(part) is not (i < len(parts) - 1):
             raise FileNotFoundError(rel)
     fs, path = remote(s, rel)
     try:
@@ -1538,7 +1575,7 @@ def write_zip(sink, s, items, unreadable=()):
                         raise
                     denied_files.append(arc)
                     continue
-                with src, zf.open(zi, "w", force_zip64=size >= ZIP64_AT) as dst:
+                with src, zf.open(zi, "w", force_zip64=size > ZIP64_AT) as dst:
                     shutil.copyfileobj(src, dst, CHUNK)
             if missing or denied_files:
                 note = ""
@@ -1866,43 +1903,50 @@ class Handler(http.server.BaseHTTPRequestHandler):
         rng = self.headers.get("Range")
         check_no_links(s, rel, want_dir=False)
         if s["type"] == "local":
-            path = os.path.join(s["root"], rel)
-            st = os.lstat(path)
-            etag = f'"{st.st_mtime_ns}-{st.st_size}"'  # = file_version(), the token an upload's if_match takes
-            size, start, end = st.st_size, 0, st.st_size - 1
-            m = re.match(r"bytes=(\d*)-(\d*)$", rng or "")
-            if m and size:
-                if m.group(1):
-                    start, end = int(m.group(1)), min(size - 1, int(m.group(2)) if m.group(2) else size - 1)
-                elif m.group(2):
-                    start = max(0, size - int(m.group(2)))
-                if start >= size or start > end:
-                    self.send_response(416)
-                    self.send_header("Content-Range", f"bytes */{size}")
-                    self.send_header("Content-Length", "0")
-                    self.send_header("ETag", etag)
-                    self.end_headers()
-                    return
-            self.send_response(206 if m and size else 200)
-            self.send_header("ETag", etag)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Content-Length", str(max(0, end - start + 1)))
-            if m and size:
-                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-            self.disposition(name, download)
-            self.end_headers()
-            with open(path, "rb") as f:
-                f.seek(start)
-                left = end - start + 1
-                while left > 0:
-                    buf = f.read(min(CHUNK, left))
-                    if not buf:
-                        break
-                    self.wfile.write(buf)
-                    left -= len(buf)
-            return
-        # SFTP: rclone's own HTTP serving of [remote:path] handles Range.
+            f = open_regular(s, rel)  # no link on the way; a FIFO is refused instead of blocking this thread
+            try:
+                return self.send_local(f, name, ctype, rng, download)
+            finally:
+                f.close()
+        return self.send_remote(s, rel, name, ctype, rng, download)
+
+    def send_local(self, f, name, ctype, rng, download):
+        st = os.fstat(f.fileno())
+        etag = f'"{st.st_mtime_ns}-{st.st_size}"'  # = file_version(), the token an upload's if_match takes
+        size, start, end = st.st_size, 0, st.st_size - 1
+        m = re.match(r"bytes=(\d*)-(\d*)$", rng or "")
+        if m and size:
+            if m.group(1):
+                start, end = int(m.group(1)), min(size - 1, int(m.group(2)) if m.group(2) else size - 1)
+            elif m.group(2):
+                start = max(0, size - int(m.group(2)))
+            if start >= size or start > end:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.send_header("ETag", etag)
+                self.end_headers()
+                return
+        self.send_response(206 if m and size else 200)
+        self.send_header("ETag", etag)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(max(0, end - start + 1)))
+        if m and size:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.disposition(name, download)
+        self.end_headers()
+        f.seek(start)
+        left = end - start + 1
+        while left > 0:
+            buf = f.read(min(CHUNK, left))
+            if not buf:
+                break
+            self.wfile.write(buf)
+            left -= len(buf)
+
+    def send_remote(self, s, rel, name, ctype, rng, download):
+        """SFTP: rclone's own HTTP serving of [remote:path] handles Range."""
         fs, path = remote(s, rel)
         m = re.match(r"bytes=(\d+)-", rng or "")
         etag = None

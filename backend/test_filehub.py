@@ -838,6 +838,108 @@ class ZipDownload(unittest.TestCase):
         sink.write(b"y")
         self.assertEqual(buf.getvalue(), b"2\r\nxy\r\n")
 
+    def test_fifo_is_refused_not_waited_on(self):
+        """Opening a FIFO for reading blocks until a writer comes: /file and the zip must refuse it."""
+        os.mkfifo(os.path.join(self.tmp.name, "pipe"))
+        t = time.monotonic()
+        with self.assertRaises(FileNotFoundError):
+            F.open_regular(F.STORAGES["nas"], "pipe")
+        with self.assertRaises(FileNotFoundError):
+            F.zip_source(F.STORAGES["nas"], "pipe", {})
+        srv = F.Server(("127.0.0.1", 0), F.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=5)
+            c.request("GET", "/file?s=nas&p=pipe", headers={"X-Filehub-User": "alice"})
+            r = c.getresponse()
+            r.read()
+            c.close()
+            self.assertEqual(r.status, 404)
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=5)
+            c.request("GET", "/file?s=nas&p=a.txt", headers={"X-Filehub-User": "alice", "Range": "bytes=0-4"})
+            r = c.getresponse()
+            self.assertEqual((r.status, r.read()), (206, b"hello"))  # regular files still served, Range intact
+            c.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertLess(time.monotonic() - t, 4)
+
+    def test_link_anywhere_on_the_way_is_refused(self):
+        for rel in ("docs/link/outside.txt", "docs/l.txt"):
+            with self.assertRaises(FileNotFoundError, msg=rel):
+                F.open_regular(F.STORAGES["nas"], rel)
+        with self.assertRaises(FileNotFoundError):
+            F.os.close(F.open_dir(F.STORAGES["nas"], "docs/link"))
+        F.os.close(F.open_dir(F.STORAGES["nas"], "docs/sub"))
+
+    def test_zip64_from_the_threshold_still_extracts(self):
+        with mock.patch.object(F, "ZIP64_AT", 100):
+            zf, _ = self.build(F.zip_plan("alice", {"s": "nas", "p": "", "names": ["a.txt", "p.jpg", "docs"]}))
+        self.assertIsNone(zf.testzip())
+        self.assertEqual(zf.read("a.txt"), b"hello " * 1000)
+
+    def test_sftp_recheck_lists_again_after_the_ttl(self):
+        calls = []
+        box = {"id": "box", "type": "sftp", "host": "h", "user": "u", "root": "/home/u"}
+        tree = {"": {"docs": True}, "docs": {"a.pdf": False, "b.pdf": False}}
+
+        def entries(s, here, fresh=False):
+            calls.append(here)
+            return tree[here]
+        clock = [1000.0]
+        with mock.patch.object(F, "real_entries", entries), mock.patch.object(F.time, "monotonic", lambda: clock[0]), \
+                mock.patch.object(F.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(b"pdf")):
+            checked = {}
+            F.zip_source(box, "docs/a.pdf", checked)
+            F.zip_source(box, "docs/b.pdf", checked)
+            self.assertEqual(calls, ["", "docs"])  # one listing per folder while fresh
+            clock[0] += F.LISTING_TTL + 1
+            F.zip_source(box, "docs/b.pdf", checked)
+            self.assertEqual(calls, ["", "docs", "", "docs"])
+            tree["docs"] = {"a.pdf": True}  # a.pdf became a folder (or a link: rclone would not list it)
+            clock[0] += F.LISTING_TTL + 1
+            with self.assertRaises(FileNotFoundError):
+                F.zip_source(box, "docs/a.pdf", checked)
+
+    def test_slow_sftp_listings_are_not_repeated_for_every_file(self):
+        """Review: a listing slower than LISTING_TTL must not expire before the next file is read."""
+        calls, clock = [], [1000.0]
+        box = {"id": "box", "type": "sftp", "host": "h", "user": "u", "root": "/home/u"}
+        tree = {"": {"big": True}, "big": {f"{i}.bin": False for i in range(5)}}
+
+        def slow(s, here, fresh=False):
+            calls.append(here)
+            clock[0] += 25  # 25 s per listing
+            return tree[here]
+        with mock.patch.object(F, "real_entries", slow), mock.patch.object(F.time, "monotonic", lambda: clock[0]), \
+                mock.patch.object(F.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(b"x")):
+            checked = {}
+            for i in range(5):
+                F.zip_source(box, f"big/{i}.bin", checked)
+                clock[0] += 1
+            self.assertEqual(calls, ["", "big"])
+            clock[0] += 3 * 25 + 1  # past three times the listing time: listed again
+            F.zip_source(box, "big/0.bin", checked)
+            self.assertEqual(calls, ["", "big", "", "big"])
+
+    def test_io_errors_are_not_taken_for_missing(self):
+        """Review: only ENOENT/ENOTDIR/ELOOP mean gone; EIO and the like must surface, not drop a folder."""
+        import errno
+        real = F.os.open
+
+        def eio(name, flags, *a, dir_fd=None, **k):
+            if name == "sub":
+                raise OSError(errno.EIO, "I/O error")
+            return real(name, flags, *a, dir_fd=dir_fd, **k) if dir_fd is not None else real(name, flags, *a, **k)
+        with mock.patch.object(F.os, "open", eio):
+            with self.assertRaises(OSError) as cm:
+                F.zip_plan("alice", {"s": "nas", "p": "", "names": ["docs"]})
+            self.assertNotIsInstance(cm.exception, FileNotFoundError)
+            with self.assertRaises(OSError) as cm:
+                F.open_regular(F.STORAGES["nas"], "docs/sub/笔记.md")
+            self.assertNotIsInstance(cm.exception, FileNotFoundError)
+
     def test_error_midway_does_not_look_complete(self):
         plan = F.zip_plan("alice", {"s": "nas", "p": "", "names": ["a.txt", "p.jpg"]})
         z = F.zip_take(plan["token"], "alice")

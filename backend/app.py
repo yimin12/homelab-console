@@ -719,7 +719,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             headers["Range"] = self.headers["Range"]
         req = urllib.request.Request(FILEHUB + sub + ("?" + query if query else ""), headers=headers)
         try:
-            up = urllib.request.urlopen(req, timeout=60)
+            # /zip: filehub may list several folders afresh (SFTP) before the next bytes; Envoy's own idle
+            # timeout is 5 minutes.
+            up = urllib.request.urlopen(req, timeout=300 if sub == "/zip" else 60)
         except urllib.error.HTTPError as e:
             up = e
         except OSError:
