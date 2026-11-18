@@ -123,6 +123,10 @@ cd web && pnpm install && pnpm dev                       # Vite on :5173, proxie
 python3 -m unittest discover -s backend -p "test_*.py"   # backend tests
 ```
 
+The 信用卡 page with made-up data: run `python3 scripts/mock-quant.py` (Financial Brain stand-in on
+:18940; `SPEND_ALERTS=empty` or `off` for the empty and not-enabled 消费提醒 states) and start the
+backend with `QUANT_API=http://127.0.0.1:18940`.
+
 ## CI/CD
 
 Enable the local gate once per clone: `git config core.hooksPath .githooks`. Pushing to `main` then

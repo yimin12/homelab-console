@@ -2,18 +2,21 @@
 // amount, used and left per benefit (split into recorded by hand and matched statement credits),
 // each card's annual fee, how many statement credits wait for review, what runs out within a week,
 // earlier months, and recording a usage (passed on to Financial Brain's API). Topic "cards"
-// (backend/cards.py).
+// (backend/cards.py). 消费提醒: Financial Brain's spend alerts (GET /api/cards/spend-alerts), with
+// 忽略 / 不可疑 in admin mode.
 import { useEffect, useState } from "react";
 import { motion } from "motion/react";
 import { Card } from "../components/Card";
 import { Num } from "../components/Num";
+import { useAdmin } from "../lib/admin";
 import { spring } from "../lib/motion";
 import { useTopic } from "../lib/stream";
-import type { CardBenefit, CardsTopic, CreditCard } from "../lib/types";
+import type { CardBenefit, CardsTopic, CreditCard, SpendAlert, SpendAlertKind, SpendAlerts } from "../lib/types";
 
 export const money = (cents: number) => `${cents < 0 ? "-" : ""}$${(Math.abs(cents) / 100).toLocaleString("en-US", { minimumFractionDigits: cents % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
 const maybe = (cents: number | null | undefined) => (cents == null ? "—" : money(cents));
 const FB_BENEFITS = "https://quant.dev.example.com/benefits";
+const FB_SPEND_ALERTS = "https://quant.dev.example.com/spend-alerts";
 const CYCLE: Record<string, string> = { monthly: "每月", quarterly: "每季", semiannual: "每半年", annual: "每年", yearly: "每年", calendar_year: "每年" };
 const ym = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 const shift = (m: string, by: number) => { const [y, mo] = m.split("-").map(Number); return ym(new Date(y, mo - 1 + by, 1)); };
@@ -114,6 +117,104 @@ function CardBlock({ c, editable, onChanged }: { c: CreditCard; editable: boolea
   );
 }
 
+const ALERT_KINDS: [SpendAlertKind, string][] = [["subscription", "订阅与涨价"], ["fee", "手续费与利息"], ["anomaly", "重复与异常扣款"], ["wrong_card", "刷错卡"]];
+const SEVERITY: Record<string, [string, string]> = { high: ["高", "border-red/40 text-red"], medium: ["中", "border-amber/40 text-amber"], low: ["低", "border-white/10 text-faint"] };
+const RULE: Record<string, string> = {
+  new_subscription: "新订阅", price_increase: "订阅涨价", trial_conversion: "试用转成付费", unused_subscription: "订阅可能没在用",
+  foreign_transaction_fee: "外币交易手续费", interest_charge: "利息", late_fee: "逾期费", cash_advance_fee: "预借现金手续费",
+  balance_transfer_fee: "余额转移手续费", other_bank_fee: "其他银行费用", annual_fee_not_recovered: "年费没赚回来",
+  duplicate_charge: "重复扣款", unusual_amount: "金额异常", new_foreign_merchant: "新的境外商户", wrong_card: "换张卡回报更多",
+};
+const cardOf = (a: SpendAlert) => a.card_name ?? ([a.account_name, a.account_mask && `…${a.account_mask}`].filter(Boolean).join(" ") || "未关联的卡");
+
+function SpendAlertsBlock() {
+  const { unlocked } = useAdmin();
+  const [d, setD] = useState<SpendAlerts | { error: string } | null>(null);
+  const [tick, setTick] = useState(0);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/cards/spend-alerts")
+      .then(async (r) => { const j = await r.json().catch(() => ({})); return r.ok && j.ok ? j : { error: j.error || `读不到（HTTP ${r.status}）` }; })
+      .then((j) => alive && setD(j))
+      .catch(() => alive && setD({ error: "网络错误" }));
+    return () => { alive = false; };
+  }, [tick]);
+  const act = async (a: SpendAlert, status: "dismissed" | "not_suspicious") => {
+    setBusy(a.id);
+    setErr(null);
+    try {
+      const r = await fetch(`/api/cards/spend-alerts/${a.id}/status`, {
+        method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "dashboard" }, body: JSON.stringify({ status }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!(r.ok && j.ok)) setErr(`${a.merchant ?? "这条提醒"}：${j.error || `失败（HTTP ${r.status}）`}`);
+    } catch { setErr("网络错误"); } finally { setBusy(null); setTick((x) => x + 1); }  // refresh either way: it may have changed meanwhile
+  };
+  const on = d && "enabled" in d && d.enabled ? d : null;
+  return (
+    <Card id="cc-spend-alerts" label="消费提醒 // Financial Brain" className="lg:col-span-12"
+      aside={<a className="text-[11px] text-violet hover:underline" href={FB_SPEND_ALERTS} target="_blank" rel="noreferrer">查看全部 ↗</a>}>
+      {!d ? <div className="h-[72px] animate-pulse rounded-md bg-white/[0.03]" />
+        : "error" in d ? <p className="text-[12px] text-amber" data-spend-error>{d.error}</p>
+        : !on ? <p className="text-[12px] text-faint" data-spend-off>消费提醒尚未启用（需要 Plaid 连接真实银行）</p> : (
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-baseline gap-x-6 gap-y-2">
+            <div className="num text-[13px] text-muted">
+              每月大约可省 <span className="glow text-[18px] font-semibold text-violet">{money(on.monthly_savings)}</span>
+              {on.one_time > 0 && <span className="text-faint">，另可追回 {money(on.one_time)}</span>}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {ALERT_KINDS.map(([k, label]) => (
+                <span key={k} className="inner flex items-center gap-1.5 px-2.5 py-1 text-[12px]" data-kind={k}>
+                  <span className="text-muted">{label}</span>
+                  <span className={`num ${on.open[k] ? "text-amber" : "text-faint"}`}>{on.open[k] ?? 0}</span>
+                </span>
+              ))}
+            </div>
+          </div>
+          {on.alerts.length === 0 ? <p className="text-[12px] text-faint" data-spend-empty>暂无待处理提醒</p> : (
+            <div className="flex flex-col gap-2">
+              {on.alerts.map((a) => {
+                const [sev, tone] = SEVERITY[a.severity] ?? SEVERITY.low;
+                return (
+                  <div key={a.id} className="inner flex flex-col gap-1 px-3 py-2 text-[12.5px]" data-alert={a.id}>
+                    <div className="flex items-baseline gap-2">
+                      <span className={`shrink-0 rounded border px-1 text-[10px] ${tone}`}>{sev}</span>
+                      <span className="truncate text-ink">{a.merchant ?? "（无商户）"}</span>
+                      <span className="num shrink-0 text-[11px] text-faint">{a.occurred_on ?? ""}</span>
+                      <span className="num ml-auto shrink-0 text-ink">{money(a.amount)}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-faint">
+                      <span className="truncate">{cardOf(a)}</span>
+                      <span>·</span>
+                      <span className="text-muted" title={a.explanation}>{RULE[a.rule] ?? a.explanation}</span>
+                      {a.monthly_savings > 0 && <span className="num text-green">每月省 {money(a.monthly_savings)}</span>}
+                      <span className="ml-auto flex gap-2">
+                        {([["dismissed", "忽略"], ["not_suspicious", "不可疑"]] as const).map(([st, label]) => (
+                          <button key={st} type="button" className="rounded-md border border-white/10 px-2 py-0.5 text-[11px] text-muted hover:bg-white/5 hover:text-ink disabled:opacity-40" disabled={!unlocked || busy != null}
+                            title={unlocked ? undefined : "需要先进入管理员模式"} onClick={() => act(a, st)}>
+                            {busy === a.id ? "…" : label}
+                          </button>
+                        ))}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+              {on.open_total > on.alerts.length && (
+                <a className="text-[11px] text-faint hover:text-ink" href={FB_SPEND_ALERTS} target="_blank" rel="noreferrer">还有 {on.open_total - on.alerts.length} 条，查看全部 ↗</a>
+              )}
+            </div>
+          )}
+          {err && <p className="text-[12px] text-red">{err}</p>}
+        </div>
+      )}
+    </Card>
+  );
+}
+
 export default function Cards() {
   const live = useTopic<CardsTopic>("cards");
   const [month, setMonth] = useState<string | null>(null);  // null = this month (live topic)
@@ -160,6 +261,7 @@ export default function Cards() {
               </div>
             ))}
           </div>
+          {!month && <SpendAlertsBlock />}
           {!month && d.expiring.length > 0 && (
             <Card id="cc-expiring" label="expiring // 7 天内到期还没用完" className="lg:col-span-12">
               <div className="flex flex-col gap-1.5">

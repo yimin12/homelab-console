@@ -186,6 +186,15 @@ export type CardsTopic = { ok: boolean; at: number; stale?: boolean; month: stri
   totals: { amount: number; used: number; remaining: number }; cards: CreditCard[];
   expiring: (CardBenefit & { card: string; issuer: string })[] };
 
+// 信用卡 page 消费提醒 (GET /api/cards/spend-alerts, backend/cards.py load_spend_alerts): Financial
+// Brain's spend alerts. enabled: false when Financial Brain does not have the feature yet. Money in cents.
+export type SpendAlertKind = "subscription" | "fee" | "anomaly" | "wrong_card";
+export type SpendAlert = { id: string; kind: SpendAlertKind; rule: string; severity: "low" | "medium" | "high"; status: string;
+  merchant: string | null; occurred_on: string | null; amount: number; monthly_savings: number; one_time: number; explanation: string;
+  card_name: string | null; card_linked: boolean; account_name: string | null; account_mask: string | null };
+export type SpendAlerts = { ok: true; enabled: false } | { ok: true; enabled: true; monthly_savings: number; one_time: number;
+  open: Record<SpendAlertKind, number>; open_total: number; last_synced_at: string | null; alerts: SpendAlert[] };
+
 // Topic "stocks" (backend/stocks.py): the Financial Brain stock portfolio, read only. Money in cents;
 // null = not reported (shown as "—", never 0).
 export type StockOption = { underlying: string; expiry: string; type: "call" | "put"; strike: number };

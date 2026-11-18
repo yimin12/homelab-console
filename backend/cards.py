@@ -8,6 +8,13 @@ matched from statements, with the matched credits; each card carries its annual 
 last posted (null stays null: the page shows "—"). GET /api/cards/month/<YYYY-MM> for other months; POST /api/cards/usage records a usage (the
 dashboard backend passes it on to Financial Brain's API, admins only). Financial Brain has no login
 of its own (dev auth: one owner), so it is reached only inside the cluster.
+
+消费提醒 (load_spend_alerts, set_spend_alert_status): Financial Brain's spend alerts over synced card
+transactions (subscriptions and price rises, fees and interest, duplicate or unusual charges, purchases
+on the wrong card). GET /api/cards/spend-alerts gives the summary (rough monthly saving, open alerts per
+kind) and the SPEND_ALERTS_SHOWN most important open alerts (severity high to low, then newest);
+POST /api/cards/spend-alerts/<id>/status dismisses one or marks it not suspicious (admin mode). A
+Financial Brain without the feature answers 404: that is {"ok": true, "enabled": false}, not an error.
 """
 import datetime
 import json
@@ -22,6 +29,11 @@ QUANT_API = os.environ.get("QUANT_API", "http://api.quant.svc:8080").rstrip("/")
 BASE = "/api/v1/card-benefits"
 EXPIRING_DAYS = 7
 MONTH_RE = re.compile(r"20\d\d-(0[1-9]|1[0-2])")  # use fullmatch
+SPEND_ALERTS_SHOWN = 5
+SPEND_KINDS = ("subscription", "fee", "anomaly", "wrong_card")
+SPEND_STATUSES = ("open", "dismissed", "not_suspicious")
+SEVERITY_RANK = {"high": 0, "medium": 1, "low": 2}
+ALERT_ID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")  # use fullmatch
 
 
 def call(method, path, body=None, timeout=10):
@@ -133,4 +145,80 @@ def record_usage(body):
         msg = {409: "超过本期剩余额度", 422: p.get("title") or "日期不对", 404: "找不到这项权益"}.get(e.code, p.get("title") or "失败")
         return e.code, {"ok": False, "error": msg, "detail": p.get("detail")}
     except OSError:  # URLError, refused, timeout: Financial Brain is down or not deployed
+        return 502, {"ok": False, "error": "Financial Brain 连不上"}
+
+
+def _problem(e):
+    """The problem+json body of an HTTPError, or {} when there is none."""
+    try:
+        p = json.load(e)
+    except (ValueError, OSError):
+        p = {}
+    return p if isinstance(p, dict) else {}
+
+
+def _cents(v):
+    return _int_or_none(v) or 0
+
+
+def shape_alert(a):
+    return {"id": a.get("id"), "kind": a.get("kind") or "", "rule": a.get("rule") or "",
+            "severity": a.get("severity") or "low", "status": a.get("status") or "open",
+            "merchant": a.get("merchant"), "occurred_on": a.get("occurred_on"), "amount": _cents(a.get("amount_cents")),
+            "monthly_savings": _cents(a.get("monthly_savings_cents")), "one_time": _cents(a.get("one_time_cents")),
+            "explanation": a.get("explanation") or "", "card_name": a.get("card_name"),
+            "card_linked": a.get("card_linked") is not False, "account_name": a.get("account_name"),
+            "account_mask": a.get("account_mask")}
+
+
+def shape_spend_alerts(summary, listing):
+    """Summary + the open list from Financial Brain -> what the 消费提醒 section shows."""
+    summary = summary if isinstance(summary, dict) else {}
+    alerts = (listing or {}).get("alerts") if isinstance(listing, dict) else None
+    alerts = [shape_alert(a) for a in alerts or [] if isinstance(a, dict) and (a.get("status") or "open") == "open"]
+    # Newest first, then (stable) by severity: high before low, the newest of each first.
+    alerts.sort(key=lambda a: a["occurred_on"] or "", reverse=True)
+    alerts.sort(key=lambda a: SEVERITY_RANK.get(a["severity"], 3))
+    counts = {k: 0 for k in SPEND_KINDS}
+    for k in summary.get("kinds") or []:
+        if isinstance(k, dict) and k.get("kind") in counts:
+            counts[k["kind"]] = _cents(k.get("open"))
+    return {"ok": True, "enabled": True,
+            "monthly_savings": _cents(summary.get("monthly_savings_cents")), "one_time": _cents(summary.get("one_time_cents")),
+            "open": counts, "open_total": sum(counts.values()), "last_synced_at": summary.get("last_synced_at"),
+            "alerts": alerts[:SPEND_ALERTS_SHOWN]}
+
+
+def load_spend_alerts():
+    """-> (status, json). Two GETs; 404 from Financial Brain means the feature is not deployed there."""
+    try:
+        _, summary = call("GET", "/spend-alerts/summary")
+        _, listing = call("GET", "/spend-alerts?status=open")
+        return 200, shape_spend_alerts(summary, listing)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return 200, {"ok": True, "enabled": False}
+        p = _problem(e)
+        print("spend alerts error:", e.code, str(p.get("title") or "")[:200], flush=True)
+        return 502, {"ok": False, "error": f"Financial Brain 出错了（{e.code}）", "detail": p.get("detail")}
+    except (OSError, ValueError) as err:  # URLError, refused, timeout, bad JSON
+        print("spend alerts error:", type(err).__name__, str(err)[:200], flush=True)
+        return 502, {"ok": False, "error": "Financial Brain 连不上"}
+
+
+def set_spend_alert_status(alert_id, body):
+    """POST {status} for one alert -> (status, json). open / dismissed / not_suspicious."""
+    if not ALERT_ID_RE.fullmatch(alert_id or ""):
+        return 400, {"ok": False, "error": "bad alert"}
+    status = body.get("status") if isinstance(body, dict) else None
+    if status not in SPEND_STATUSES:
+        return 400, {"ok": False, "error": "状态不对"}
+    try:
+        code, out = call("POST", f"/spend-alerts/{alert_id}/status", {"status": status})
+        return code, {"ok": True, "alert": shape_alert(out) if isinstance(out, dict) else None}
+    except urllib.error.HTTPError as e:
+        p = _problem(e)
+        msg = {404: "找不到这条提醒（可能已处理，或消费提醒尚未启用）", 400: p.get("title") or "状态不对"}.get(e.code, p.get("title") or "失败")
+        return e.code, {"ok": False, "error": msg, "detail": p.get("detail")}
+    except (OSError, ValueError):  # URLError, refused, timeout: Financial Brain is down or not deployed
         return 502, {"ok": False, "error": "Financial Brain 连不上"}
