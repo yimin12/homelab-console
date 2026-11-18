@@ -900,7 +900,7 @@ def file_digest(s, rel, job=None):
     Cancelled as soon as the job is cancelled (QA #4: a long verify used to ignore cancel)."""
     h = hashlib.sha256()
     if s["type"] == "local":
-        f = open(os.path.join(s["root"], rel), "rb")
+        f = open_regular(s, rel)  # no link on the way, and a FIFO does not block the job thread
     else:
         fs, path = remote(s, rel)
         f = urllib.request.urlopen(f"{RC}/[{urllib.parse.quote(fs, safe='')}]/{urllib.parse.quote(path)}", timeout=120)
@@ -1350,15 +1350,22 @@ def open_at(name, flags, dir_fd, rel):
         raise
 
 
-def open_dir(s, rel):
+def open_dir(s, rel, read=False):
     """A descriptor of local folder rel, opened one component at a time relative to the previous one with
     O_NOFOLLOW: a link anywhere on the way is refused, and nothing can be swapped in between a check
-    and the use (unlike path-based calls). FileNotFoundError otherwise."""
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(s["root"], os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    and the use (unlike path-based calls). FileNotFoundError otherwise.
+
+    The folders on the way are opened with O_PATH where there is one (Linux), which needs only search (x)
+    permission, like a path-based open; the last one with O_RDONLY when read (to list it). With O_PATH,
+    O_NOFOLLOW gives the link itself, which O_DIRECTORY then refuses (ENOTDIR)."""
+    walk = getattr(os, "O_PATH", 0) or os.O_RDONLY
+    d, nofollow = getattr(os, "O_DIRECTORY", 0), getattr(os, "O_NOFOLLOW", 0)
+    parts = rel.split("/") if rel else []
+    fd = os.open(s["root"], (os.O_RDONLY if read and not parts else walk) | d)
     try:
-        for part in rel.split("/") if rel else []:
-            nfd = open_at(part, flags, fd, rel)
+        for i, part in enumerate(parts):
+            last = i == len(parts) - 1
+            nfd = open_at(part, (os.O_RDONLY if read and last else walk) | d | nofollow, fd, rel)
             os.close(fd)
             fd = nfd
     except BaseException:
@@ -1379,10 +1386,13 @@ def open_regular(s, rel):
         ffd = open_at(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK, fd, rel)
     finally:
         os.close(fd)
-    if not stat.S_ISREG(os.fstat(ffd).st_mode):
+    try:
+        if not stat.S_ISREG(os.fstat(ffd).st_mode):
+            raise FileNotFoundError(rel)
+        os.set_blocking(ffd, True)
+    except BaseException:
         os.close(ffd)
-        raise FileNotFoundError(rel)
-    os.set_blocking(ffd, True)
+        raise
     return os.fdopen(ffd, "rb")
 
 
@@ -1397,7 +1407,7 @@ def zip_walk(s, rel, hidden, out, limit, unreadable):
         try:
             if s["type"] == "local":
                 rows = []
-                fd = open_dir(s, here)
+                fd = open_dir(s, here, read=True)
                 try:
                     with os.scandir(fd) as it:
                         for e in it:
@@ -1416,7 +1426,8 @@ def zip_walk(s, rel, hidden, out, limit, unreadable):
                 rows = [(e["Name"], bool(e.get("IsDir")), max(0, e.get("Size") or 0), parse_time(e.get("ModTime") or ""))
                         for e in got.get("list") or []]  # rclone (skip_links) lists no symlinks
         except OSError as e:
-            if sub and isinstance(e, FileNotFoundError):
+            if sub and isinstance(e, FileNotFoundError):  # gone, or a link now: leave out its folder entry too
+                out[:] = [x for x in out if x[0] != sub]
                 continue
             if not sub or not denied(e):
                 raise
@@ -1504,8 +1515,8 @@ class ZipOut:
     def write(self, b):
         if not self.dead:
             self.buf += b
-            # Also every few seconds: many small files over SFTP may take longer than the dashboard
-            # proxy's 60 s read timeout to fill a chunk.
+            # Also every few seconds, so a slow stretch (many small files, fresh SFTP listings) keeps
+            # bytes moving within the dashboard proxy's 300 s wait for /zip and Envoy's idle timeout.
             if len(self.buf) >= CHUNK or time.monotonic() - self.sent > 5:
                 self.flush()
         return len(b)

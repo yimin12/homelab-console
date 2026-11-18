@@ -842,10 +842,21 @@ class ZipDownload(unittest.TestCase):
         """Opening a FIFO for reading blocks until a writer comes: /file and the zip must refuse it."""
         os.mkfifo(os.path.join(self.tmp.name, "pipe"))
         t = time.monotonic()
-        with self.assertRaises(FileNotFoundError):
-            F.open_regular(F.STORAGES["nas"], "pipe")
-        with self.assertRaises(FileNotFoundError):
-            F.zip_source(F.STORAGES["nas"], "pipe", {})
+        got = []
+
+        def attempt():
+            for fn in (lambda: F.open_regular(F.STORAGES["nas"], "pipe"), lambda: F.zip_source(F.STORAGES["nas"], "pipe", {}),
+                       lambda: F.file_digest(F.STORAGES["nas"], "pipe")):
+                try:
+                    fn()
+                    got.append("opened")
+                except FileNotFoundError:
+                    got.append("refused")
+        th = threading.Thread(target=attempt, daemon=True)  # a blocking open must fail the test, not hang it
+        th.start()
+        th.join(3)
+        self.assertFalse(th.is_alive(), "opening a FIFO blocked")
+        self.assertEqual(got, ["refused"] * 3)
         srv = F.Server(("127.0.0.1", 0), F.Handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
@@ -864,6 +875,21 @@ class ZipDownload(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
         self.assertLess(time.monotonic() - t, 4)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_search_only_parent_still_serves_its_files(self):
+        """Review: a folder with search but no read permission used to serve its files by path; it still must where
+        O_PATH exists (Linux). Without O_PATH (macOS) open_dir needs read, as before this change there."""
+        r = self.tmp.name
+        os.chmod(os.path.join(r, "docs", "sub"), 0o111)  # search only, also for the owner
+        try:
+            if getattr(os, "O_PATH", 0):
+                with F.open_regular(F.STORAGES["nas"], "docs/sub/笔记.md") as f:
+                    self.assertEqual(f.read().decode(), "笔记")
+            with self.assertRaises(PermissionError):  # listing it still needs read
+                F.zip_plan("alice", {"s": "nas", "p": "docs/sub", "names": ["笔记.md"]})
+        finally:
+            os.chmod(os.path.join(r, "docs", "sub"), 0o755)
 
     def test_link_anywhere_on_the_way_is_refused(self):
         for rel in ("docs/link/outside.txt", "docs/l.txt"):
