@@ -692,10 +692,6 @@ class Transfers(unittest.TestCase):
         self.assertEqual(self.call("GET", "/jobs")[1]["jobs"][0]["state"], "done")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 def dechunk(raw):
     """(body, complete) of a chunked HTTP body."""
     out, i = bytearray(), 0
@@ -801,6 +797,47 @@ class ZipDownload(unittest.TestCase):
         self.assertIn("docs/sub/笔记.md", zf.read("_缺少的文件.txt").decode())
         self.assertNotIn(b"outside", b"".join(zf.read(n) for n in zf.namelist()))
 
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_unreadable_files_and_folders_are_named_not_fatal(self):
+        r = self.tmp.name
+        os.makedirs(os.path.join(r, "docs", "locked"))
+        open(os.path.join(r, "docs", "locked", "x.txt"), "w").close()
+        os.chmod(os.path.join(r, "docs", "locked"), 0)
+        os.chmod(os.path.join(r, "a.txt"), 0)
+        try:
+            plan = F.zip_plan("alice", {"s": "nas", "p": "", "names": ["a.txt", "docs"]})
+            self.assertEqual(plan["unreadable"], 1)
+            z = F.zip_take(plan["token"], "alice")
+            buf = io.BytesIO()
+            sink = F.ZipOut(buf)
+            missing = F.write_zip(sink, F.STORAGES["nas"], z["items"], z["unreadable"])
+            sink.finish()
+            zf = zipfile.ZipFile(io.BytesIO(dechunk(buf.getvalue())[0]))
+            self.assertEqual(sorted(missing), ["a.txt", "docs/locked/"])
+            note = zf.read("_缺少的文件.txt").decode()
+            self.assertIn("没有权限", note)
+            self.assertIn("docs/locked/", note)
+            self.assertIn("docs/sub/笔记.md", zf.namelist())
+        finally:
+            os.chmod(os.path.join(r, "docs", "locked"), 0o755)
+            os.chmod(os.path.join(r, "a.txt"), 0o644)
+
+    def test_dates_outside_the_zip_range(self):
+        os.utime(os.path.join(self.tmp.name, "a.txt"), (0, 7_500_000_000))  # year 2207
+        os.utime(os.path.join(self.tmp.name, "p.jpg"), (0, 0))              # 1970
+        zf, _ = self.build(F.zip_plan("alice", {"s": "nas", "p": "", "names": ["a.txt", "p.jpg"]}))
+        self.assertEqual(zf.getinfo("a.txt").date_time, (2107, 12, 31, 23, 59, 58))
+        self.assertEqual(zf.getinfo("p.jpg").date_time[0], 1980)
+
+    def test_small_writes_still_go_out_every_few_seconds(self):
+        buf = io.BytesIO()
+        sink = F.ZipOut(buf)
+        sink.write(b"x")
+        self.assertEqual(buf.getvalue(), b"")
+        sink.sent -= 10
+        sink.write(b"y")
+        self.assertEqual(buf.getvalue(), b"2\r\nxy\r\n")
+
     def test_error_midway_does_not_look_complete(self):
         plan = F.zip_plan("alice", {"s": "nas", "p": "", "names": ["a.txt", "p.jpg"]})
         z = F.zip_take(plan["token"], "alice")
@@ -828,19 +865,27 @@ class ZipDownload(unittest.TestCase):
             c.request("POST", "/zip", body, {"Content-Type": "application/json", "X-Filehub-User": "alice"})
             r = c.getresponse()
             plan = json.loads(r.read())
+            c.close()
             self.assertEqual((r.status, plan["files"]), (200, 2))
             c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
             c.request("GET", f"/zip?t={plan['token']}", headers={"X-Filehub-User": "bob"})
             r = c.getresponse()
             self.assertEqual(r.status, 404)
             r.read()
+            c.close()
             c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
             c.request("GET", f"/zip?t={plan['token']}", headers={"X-Filehub-User": "alice"})
             r = c.getresponse()
             self.assertEqual((r.status, r.headers["Transfer-Encoding"]), (200, "chunked"))
             self.assertIn("attachment", r.headers["Content-Disposition"])
             zf = zipfile.ZipFile(io.BytesIO(r.read()))
+            c.close()
             self.assertEqual(sorted(zf.namelist()), ["a.txt", "docs/", "docs/empty/", "docs/sub/", "docs/sub/笔记.md"])
         finally:
             srv.shutdown()
             srv.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()
+

@@ -538,7 +538,9 @@ export default function Files() {
       const r = await post("/zip", { ...dir, names, hidden });
       if (!r.j.ok) { say(r.j.error || "打包失败"); return; }
       save(api("/zip", { t: String(r.j.token) }));
-      say(`开始下载 ${String(r.j.name)}：${Number(r.j.files)} 个文件，共 ${bytes(Number(r.j.bytes))}。边打包边下载，浏览器里不显示总大小。`);
+      const locked = Number(r.j.unreadable) || 0;
+      say(`开始下载 ${String(r.j.name)}：${Number(r.j.files)} 个文件，共 ${bytes(Number(r.j.bytes))}。边打包边下载，浏览器里不显示总大小。` +
+        (locked ? `有 ${locked} 个文件夹没有读取权限，没打包，名字写在 zip 里的 _缺少的文件.txt。` : ""));
     },
   };
 

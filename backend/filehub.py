@@ -1330,28 +1330,40 @@ ZIP_STORED = re.compile(r"(?i).*\.(jpe?g|png|gif|webp|heic|heif|avif|mp4|m4v|mov
 ZIP64_AT = 0xFFFF0000
 
 
-def zip_walk(s, rel, hidden, out, limit):
-    """Append (path below rel, is_dir, size, mtime) for everything under folder rel, folders first."""
+def denied(e):
+    """A storage refusing to read (file permissions), locally or reported by rclone over SFTP."""
+    return isinstance(e, PermissionError) or (isinstance(e, OSError) and "permission denied" in str(e).lower())
+
+
+def zip_walk(s, rel, hidden, out, limit, unreadable):
+    """Append (path below rel, is_dir, size, mtime) for everything under folder rel. A subfolder the
+    storage will not list is left out and its path added to unreadable."""
     stack = [""]
     while stack:
         sub = stack.pop()
         here = (rel + "/" + sub).strip("/")
-        if s["type"] == "local":
-            rows = []
-            with os.scandir(os.path.join(s["root"], here)) as it:
-                for e in it:
-                    if e.is_symlink():
-                        continue
-                    st = e.stat(follow_symlinks=False)
-                    is_dir = stat.S_ISDIR(st.st_mode)
-                    if not is_dir and not stat.S_ISREG(st.st_mode):
-                        continue  # sockets, fifos, devices
-                    rows.append((e.name, is_dir, 0 if is_dir else st.st_size, int(st.st_mtime)))
-        else:
-            fs, path = remote(s, here)
-            got = rc("operations/list", {"fs": fs, "remote": path, "opt": {"noMimeType": True}}, timeout=120)
-            rows = [(e["Name"], bool(e.get("IsDir")), max(0, e.get("Size") or 0), parse_time(e.get("ModTime") or ""))
-                    for e in got.get("list") or []]  # rclone (skip_links) lists no symlinks
+        try:
+            if s["type"] == "local":
+                rows = []
+                with os.scandir(os.path.join(s["root"], here)) as it:
+                    for e in it:
+                        if e.is_symlink():
+                            continue
+                        st = e.stat(follow_symlinks=False)
+                        is_dir = stat.S_ISDIR(st.st_mode)
+                        if not is_dir and not stat.S_ISREG(st.st_mode):
+                            continue  # sockets, fifos, devices
+                        rows.append((e.name, is_dir, 0 if is_dir else st.st_size, int(st.st_mtime)))
+            else:
+                fs, path = remote(s, here)
+                got = rc("operations/list", {"fs": fs, "remote": path, "opt": {"noMimeType": True}}, timeout=120)
+                rows = [(e["Name"], bool(e.get("IsDir")), max(0, e.get("Size") or 0), parse_time(e.get("ModTime") or ""))
+                        for e in got.get("list") or []]  # rclone (skip_links) lists no symlinks
+        except OSError as e:
+            if not sub or not denied(e):
+                raise
+            unreadable.append(sub + "/")
+            continue
         for name, is_dir, size, mtime in sorted(rows):
             child = (sub + "/" + name).lstrip("/")
             if blocked((rel + "/" + child).lstrip("/"), is_dir) or (not hidden and name.startswith(".")):
@@ -1372,6 +1384,7 @@ def zip_plan(user, body):
     hidden = body.get("hidden") is True
     listed = {e["name"]: e for e in list_dir(s, rel, hidden)}  # checks rel; entries are real, unblocked names
     items = []  # (name in the zip, path in the storage, is_dir, size, mtime)
+    unreadable = []  # names in the zip of folders the storage would not list
     for n in dict.fromkeys(names):
         e = listed.get(n)
         if e is None:
@@ -1381,9 +1394,10 @@ def zip_plan(user, body):
             items.append((n, path, False, e["size"], e["mtime"]))
             continue
         items.append((n + "/", path, True, 0, e["mtime"]))
-        below = []
-        zip_walk(s, path, hidden, below, ZIP_MAX_FILES - len(items))
+        below, bad = [], []
+        zip_walk(s, path, hidden, below, ZIP_MAX_FILES - len(items), bad)
         items += [(n + "/" + c + ("/" if d else ""), path + "/" + c, d, size, mt) for c, d, size, mt in below]
+        unreadable += [n + "/" + b for b in bad]
     files = [i for i in items if not i[2]]
     if len(names) == 1 and items[0][2]:
         name = names[0]
@@ -1397,9 +1411,10 @@ def zip_plan(user, body):
             del ZIPS[t]
         while len(ZIPS) >= 50:
             del ZIPS[min(ZIPS, key=lambda t: ZIPS[t]["at"])]
-        ZIPS[token] = {"user": user, "sid": s["id"], "rel": rel, "items": items, "name": name + ".zip", "at": now}
+        ZIPS[token] = {"user": user, "sid": s["id"], "rel": rel, "items": items, "name": name + ".zip", "at": now,
+                       "names": list(dict.fromkeys(names)), "unreadable": unreadable}
     return {"token": token, "name": name + ".zip", "files": len(files), "folders": len(items) - len(files),
-            "bytes": sum(i[3] for i in files)}
+            "bytes": sum(i[3] for i in files), "unreadable": len(unreadable)}
 
 
 def zip_take(token, user):
@@ -1415,7 +1430,9 @@ def zip_time(t):
         d = datetime.datetime.fromtimestamp(t).timetuple()[:6]
     except (OverflowError, OSError, ValueError):
         d = (1980, 1, 1, 0, 0, 0)
-    return d if d[0] >= 1980 else (1980, 1, 1, 0, 0, 0)
+    if d[0] < 1980:
+        return (1980, 1, 1, 0, 0, 0)
+    return d if d[0] <= 2107 else (2107, 12, 31, 23, 59, 58)  # a zip date cannot go past 2107
 
 
 class ZipOut:
@@ -1424,12 +1441,14 @@ class ZipOut:
     browser as failed instead of as a complete, broken zip. After an error (dead) nothing more is sent."""
 
     def __init__(self, w):
-        self.w, self.buf, self.dead = w, bytearray(), False
+        self.w, self.buf, self.dead, self.sent = w, bytearray(), False, time.monotonic()
 
     def write(self, b):
         if not self.dead:
             self.buf += b
-            if len(self.buf) >= CHUNK:
+            # Also every few seconds: many small files over SFTP may take longer than the dashboard
+            # proxy's 60 s read timeout to fill a chunk.
+            if len(self.buf) >= CHUNK or time.monotonic() - self.sent > 5:
                 self.flush()
         return len(b)
 
@@ -1437,6 +1456,7 @@ class ZipOut:
         if self.buf and not self.dead:
             self.w.write(b"%x\r\n" % len(self.buf) + bytes(self.buf) + b"\r\n")
             self.buf.clear()
+            self.sent = time.monotonic()
 
     def finish(self):
         self.flush()
@@ -1444,35 +1464,58 @@ class ZipOut:
 
 
 def zip_source(s, rel, checked):
-    """An open stream of a planned file, re-checked now that it is read: still a regular file reached
-    without links. FileNotFoundError when it is gone or no longer passes."""
+    """An open stream of a planned file, re-checked as it is read: still a regular file reached without
+    links. Locally every component is opened relative to its folder with O_NOFOLLOW, so there is no gap
+    between check and use. Over SFTP every folder on the way is listed fresh (once per download, in
+    checked) and each component must be a real entry of the right kind, as for a single /file read.
+    FileNotFoundError when it is gone or no longer passes."""
+    parts = rel.split("/")
     if s["type"] == "local":
-        path = os.path.join(s["root"], rel)
-        root = os.path.realpath(s["root"])
-        if os.path.realpath(path) != os.path.join(root, rel):
-            raise FileNotFoundError(rel)
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(s["root"], os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            for part in parts[:-1]:
+                try:
+                    nfd = os.open(part, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow, dir_fd=fd)
+                except (FileNotFoundError, NotADirectoryError) as e:
+                    raise FileNotFoundError(rel) from e
+                except OSError as e:
+                    if denied(e):
+                        raise
+                    raise FileNotFoundError(rel) from e  # ELOOP: a link
+                os.close(fd)
+                fd = nfd
+            try:
+                ffd = os.open(parts[-1], os.O_RDONLY | nofollow, dir_fd=fd)
+            except OSError as e:
+                if denied(e):
+                    raise
+                raise FileNotFoundError(rel) from e
+        finally:
             os.close(fd)
+        if not stat.S_ISREG(os.fstat(ffd).st_mode):
+            os.close(ffd)
             raise FileNotFoundError(rel)
-        return os.fdopen(fd, "rb")
-    parent, name = posixpath.split(rel)
-    if parent not in checked:  # one fresh listing per folder, not per file
-        check_no_links(s, parent, want_dir=True)
-        checked[parent] = real_entries(s, parent, fresh=True)
-    if checked[parent].get(name) is not False:
-        raise FileNotFoundError(rel)
+        return os.fdopen(ffd, "rb")
+    for i, part in enumerate(parts):
+        here = "/".join(parts[:i])
+        if here not in checked:
+            checked[here] = real_entries(s, here, fresh=True)
+        if checked[here].get(part) is not (i < len(parts) - 1):
+            raise FileNotFoundError(rel)
     fs, path = remote(s, rel)
     try:
         return urllib.request.urlopen(f"{RC}/[{urllib.parse.quote(fs, safe='')}]/{urllib.parse.quote(path)}", timeout=60)
     except urllib.error.HTTPError as e:
         if e.code == 404:
             raise FileNotFoundError(rel) from None
-        raise IOError(f"rclone {e.code}") from None
+        if e.code == 403:
+            raise PermissionError(rel) from None
+        raise IOError(f"rclone {e.code}: {e.read(200).decode('utf-8', 'replace')}") from None  # denied() reads it
 
 
-def write_zip(sink, s, items):
-    missing, checked = [], {}
+def write_zip(sink, s, items, unreadable=()):
+    missing, denied_files, checked = [], list(unreadable), {}
     with zipfile.ZipFile(sink, "w", allowZip64=True) as zf:
         try:
             for arc, rel, is_dir, size, mtime in items:
@@ -1490,14 +1533,24 @@ def write_zip(sink, s, items):
                 except FileNotFoundError:
                     missing.append(arc)
                     continue
+                except OSError as e:
+                    if not denied(e):
+                        raise
+                    denied_files.append(arc)
+                    continue
                 with src, zf.open(zi, "w", force_zip64=size >= ZIP64_AT) as dst:
                     shutil.copyfileobj(src, dst, CHUNK)
-            if missing:
-                zf.writestr("_缺少的文件.txt", "打包时这些文件已经不在了（被删除、移走或改成了链接）：\n" + "\n".join(missing) + "\n")
+            if missing or denied_files:
+                note = ""
+                if missing:
+                    note += "打包时这些文件已经不在了（被删除、移走或改成了链接）：\n" + "\n".join(missing) + "\n\n"
+                if denied_files:
+                    note += "存储不让读取这些文件和文件夹（没有权限）：\n" + "\n".join(denied_files) + "\n"
+                zf.writestr("_缺少的文件.txt", note)
         except BaseException:
             sink.dead = True  # before zipfile closes the entry and the archive: a broken zip must not look whole
             raise
-    return missing
+    return missing + denied_files
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -1788,7 +1841,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def send_zip(self, z):
         s = STORAGES[z["sid"]]
         nfiles = sum(1 for i in z["items"] if not i[2])
-        self.audit("download", s["id"], z["rel"], "ok", detail=f"zip {z['name']}: {nfiles} 个文件")
+        picked = "、".join(z["names"])
+        self.audit("download", s["id"], z["rel"], "ok",
+                   detail=f"zip {z['name']}: {nfiles} 个文件；选中 {picked[:400]}{'…' if len(picked) > 400 else ''}")
         self.send_response(200)
         self.send_header("Content-Type", "application/zip")
         self.disposition(z["name"], True)
@@ -1797,13 +1852,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         sink = ZipOut(self.wfile)
         try:
-            missing = write_zip(sink, s, z["items"])
+            missing = write_zip(sink, s, z["items"], z["unreadable"])
             sink.finish()
         except Exception as e:  # noqa: BLE001 - mid-body: end without the last chunk; the browser marks it failed
             self.audit("download", s["id"], z["rel"], "failed", detail=f"zip {z['name']}: {str(e)[:200]}")
             return
         if missing:
-            self.audit("download", s["id"], z["rel"], "ok", detail=f"zip {z['name']}: {len(missing)} 个文件已不在")
+            self.audit("download", s["id"], z["rel"], "ok", detail=f"zip {z['name']}: {len(missing)} 项没打包（已不在或没有权限）")
 
     def send_file(self, s, rel, download):
         name = posixpath.basename(rel) or "file"
