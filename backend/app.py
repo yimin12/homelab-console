@@ -596,6 +596,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(400, b'{"error":"bad month"}')
             got = sources.CACHE.get("cards:" + m, 60, lambda: cards.load_month(m))
             return self.send(200 if got.get("ok") else 502, json.dumps(got, ensure_ascii=False).encode())
+        if path == "/api/cards/spend-alerts":  # 消费提醒: summary + the top open alerts (admin mode)
+            if not self.finance_admin():
+                return
+            code, out = cards.load_spend_alerts()
+            return self.send(code, json.dumps(out, ensure_ascii=False).encode())
         if path.startswith("/api/host/"):
             name = urllib.parse.unquote(path[len("/api/host/"):])
             if name not in resources.MACHINES:
@@ -954,6 +959,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             code, out = cards.record_usage(payload)
             if out.get("ok"):
                 HUB.poke("cards")
+            return self.send(code, json.dumps(out, ensure_ascii=False).encode())
+        if path.startswith("/api/cards/spend-alerts/") and path.endswith("/status"):
+            # 消费提醒: dismiss an alert or mark it not suspicious in Financial Brain (admin mode)
+            if not self.finance_admin():
+                return
+            try:
+                payload = json.loads(body or b"{}")
+            except ValueError:
+                return self.send(400, b'{"ok":false,"error":"bad body"}')
+            alert_id = path[len("/api/cards/spend-alerts/"):-len("/status")]
+            code, out = cards.set_spend_alert_status(alert_id, payload)
             return self.send(code, json.dumps(out, ensure_ascii=False).encode())
         if path == "/api/obsidian/open":
             if not self.files_admin():
