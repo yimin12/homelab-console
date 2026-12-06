@@ -24,11 +24,12 @@ RUN go get golang.org/x/net@v0.62.0 && \
 
 FROM python:3.13-alpine
 # The backend uses only the standard library: drop pip, setuptools and their vendored packages
-# (msgpack, urllib3, …), which only add CVEs to the image.
+# (msgpack, urllib3, …), which only add CVEs to the image. apk upgrade takes Alpine fixes published
+# after the base image was built (busybox and openssl HIGH CVEs blocked the 2026-12-06 deploy).
 RUN python3 -m pip uninstall -y -q pip setuptools wheel 2>/dev/null; \
     rm -rf /usr/local/lib/python3.*/ensurepip /usr/local/lib/python3.*/site-packages/pip* \
            /usr/local/lib/python3.*/site-packages/setuptools* /usr/local/bin/pip* && \
-    apk add --no-cache tzdata && \
+    apk upgrade --no-cache && apk add --no-cache tzdata && \
     adduser -D -u 10001 app
 WORKDIR /app
 COPY backend/ ./backend/
