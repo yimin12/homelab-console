@@ -359,6 +359,16 @@
    "icon": "/icons/qbittorrent.svg"
   },
   {
+   "id": "video-site",
+   "name": "示例视频站",
+   "group": "media",
+   "title": "示例视频站",
+   "desc": "示例网页播放器",
+   "href": "https://video.example.com/",
+   "ping": null,
+   "icon": "/icons/video-site.svg"
+  },
+  {
    "id": "syncthing",
    "name": "Syncthing",
    "group": "tools",
