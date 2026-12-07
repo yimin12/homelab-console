@@ -34,7 +34,9 @@ class Shape(unittest.TestCase):
         self.assertEqual((t["value"], t["cash"], t["day_change"]), (12000000, -1250000, -7500))
         self.assertIsNone(t["unrealized"])  # null stays null: the page shows "—", never 0
         self.assertEqual([a["broker"] for a in out["accounts"]], ["robinhood", "ibkr"])  # largest first
-        self.assertEqual(out["accounts"][0]["warnings"], 1)
+        self.assertEqual(out["accounts"][0]["warnings"], ["x"])
+        self.assertIsNone(t["cash_split"])  # this fixture's cash total is not its accounts' sum: no split shown
+        self.assertEqual(t["accounts_sum"], 1800000 + 8200000)
         self.assertEqual([h["symbol"] for h in out["holdings"]], ["DMOE", "DEMO  240621C00050000"])  # cash left out
         nvda, opt = out["holdings"]
         self.assertEqual(nvda["day_change"], 0)  # a real 0 stays 0
@@ -55,6 +57,33 @@ class Shape(unittest.TestCase):
             stocks.shape_portfolio({"error": "x"})
         with self.assertRaises(ValueError):
             stocks.shape_portfolio([])
+
+
+class Accounts(unittest.TestCase):
+    def test_account_detail(self):
+        d = json.loads(json.dumps(PORTFOLIO))
+        d["accounts"][1].update({"account_key": "robinhood:account:0057", "reported_value_cents": 8250000, "holdings": [
+            {"symbol": "DMOA", "description": "Demo Account Equity", "asset_class": "security", "quantity": 2, "last_price": 75.0,
+             "market_value_cents": 15000, "cost_basis_cents": 11000, "day_change_cents": None},
+            {"symbol": "USD", "description": None, "asset_class": "cash", "quantity": None, "last_price": None,
+             "market_value_cents": -1650000, "cost_basis_cents": None, "day_change_cents": None}]})
+        rh = stocks.shape_portfolio(d)["accounts"][0]
+        self.assertEqual((rh["key"], rh["reported"]), ("robinhood:account:0057", 8250000))
+        aapl, cash = rh["holdings"]
+        self.assertEqual(aapl["unrealized"], 4000)
+        self.assertIsNone(aapl["day_change"])  # not reported stays null
+        self.assertIsNone(cash["unrealized"])
+
+    def test_cash_and_margin_apart_only_when_exact(self):
+        d = json.loads(json.dumps(PORTFOLIO))
+        d["totals"]["cash_cents"] = 275000 - 1650000
+        self.assertEqual(stocks.shape_portfolio(d)["totals"]["cash_split"], {"held": 275000, "borrowed": -1650000})
+        d["totals"]["cash_cents"] += 1
+        self.assertIsNone(stocks.shape_portfolio(d)["totals"]["cash_split"])
+
+    def test_older_api_without_detail(self):
+        a = stocks.shape_portfolio(PORTFOLIO)["accounts"][1]
+        self.assertEqual((a["key"], a["reported"], a["holdings"]), ("ibkr:••0042", None, []))
 
 
 class Upstream(unittest.TestCase):

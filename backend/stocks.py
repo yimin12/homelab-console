@@ -35,6 +35,26 @@ def _int_or_none(v):
     return v if isinstance(v, int) and not isinstance(v, bool) else None
 
 
+def shape_holding(h):
+    cls = h.get("asset_class", "security")
+    cost, value = _int_or_none(h.get("cost_basis_cents")), h.get("market_value_cents") or 0
+    return {"symbol": (h.get("symbol") or "").strip(), "description": h.get("description") or "", "class": cls,
+            "option": option_of(h.get("symbol")) if cls == "option" else None, "quantity": h.get("quantity"),
+            "price": h.get("last_price"), "value": value, "cost_basis": cost,
+            "unrealized": None if cost is None or cls == "cash" else value - cost,
+            "day_change": _int_or_none(h.get("day_change_cents"))}
+
+
+def shape_account(a):
+    return {"broker": a.get("broker") or "", "label": a.get("account_label") or "", "source": a.get("source") or "",
+            "key": a.get("account_key") or f"{a.get('broker') or ''}:{a.get('account_label') or ''}",
+            "as_of": a.get("as_of"), "value": a.get("value_cents") or 0, "cash": a.get("cash_cents") or 0,
+            "reported": _int_or_none(a.get("reported_value_cents")),
+            "positions": a.get("position_count") or 0,
+            "warnings": [w for w in a.get("warnings") or [] if isinstance(w, str)],
+            "holdings": [shape_holding(h) for h in a.get("holdings") or []]}
+
+
 def shape_portfolio(d):
     if not isinstance(d, dict) or not isinstance(d.get("totals"), dict):
         raise ValueError("unexpected portfolio shape")
@@ -43,11 +63,16 @@ def shape_portfolio(d):
               "cost_basis": _int_or_none(t.get("cost_basis_cents")),
               "unrealized": _int_or_none(t.get("unrealized_cents")), "day_change": _int_or_none(t.get("day_change_cents")),
               "missing_cost": t.get("positions_missing_cost") or 0, "missing_day_change": t.get("positions_missing_day_change") or 0}
-    accounts = [{"broker": a.get("broker") or "", "label": a.get("account_label") or "", "source": a.get("source") or "",
-                 "as_of": a.get("as_of"), "value": a.get("value_cents") or 0, "cash": a.get("cash_cents") or 0,
-                 "positions": a.get("position_count") or 0, "warnings": len(a.get("warnings") or [])}
-                for a in d.get("accounts") or []]
+    accounts = [shape_account(a) for a in d.get("accounts") or []]
     accounts.sort(key=lambda a: -a["value"])
+    # Cash and margin debt apart, from the accounts' own cash (exact cents): a margin loan in one account
+    # is not "negative cash" in another. Only shown when the parts add back to the total exactly.
+    cash_held = sum(a["cash"] for a in accounts if a["cash"] > 0)
+    borrowed = sum(a["cash"] for a in accounts if a["cash"] < 0)
+    totals["cash_split"] = ({"held": cash_held, "borrowed": borrowed}
+                            if cash_held + borrowed == totals["cash"] else None)
+    # The accounts must add up to the total; the page says so plainly when they do not.
+    totals["accounts_sum"] = sum(a["value"] for a in accounts)
     holdings = []
     for h in d.get("holdings") or []:
         cls = h.get("asset_class", "security")

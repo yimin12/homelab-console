@@ -201,11 +201,21 @@ export type StockOption = { underlying: string; expiry: string; type: "call" | "
 export type StockHolding = { symbol: string; description: string; class: "security" | "option"; option: StockOption | null;
   quantity: number | null; price: number | null; value: number; cost_basis: number | null; unrealized: number | null;
   day_change: number | null; weight: number; brokers: string[] };
-export type StockAccount = { broker: string; label: string; source: string; as_of: string | null; value: number; cash: number; positions: number; warnings: number };
+export type StockAccountHolding = { symbol: string; description: string; class: "security" | "option" | "cash";
+  option: StockOption | null; quantity: number | null; price: number | null; value: number; cost_basis: number | null;
+  unrealized: number | null; day_change: number | null };
+// key: broker + crypto-or-not + last 4 of the number (one account, one entry). reported: the broker's own total
+// for the account, null when it reports none. holdings: every position, cash included; they add up to value.
+export type StockAccount = { broker: string; label: string; key: string; source: string; as_of: string | null;
+  value: number; cash: number; reported: number | null; positions: number; warnings: string[];
+  holdings: StockAccountHolding[] };
 export type StockSync = { provider: string; status: string; message: string | null; checked_at: string | null; credential_expires_on: string | null };
 export type StocksTopic = { ok: boolean; at: number; stale?: boolean; error?: string;
   totals: { value: number; cash: number; cost_basis: number | null; unrealized: number | null; day_change: number | null;
-    missing_cost: number; missing_day_change: number };
+    missing_cost: number; missing_day_change: number;
+    // Cash held and margin borrowed apart; null unless they add back to `cash` exactly.
+    cash_split: { held: number; borrowed: number } | null;
+    accounts_sum: number };
   accounts: StockAccount[]; holdings: StockHolding[]; sync: StockSync[] };
 
 // Topic "code" (backend/repos.py): the deploying repositories and every recent commit's stages.
