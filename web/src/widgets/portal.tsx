@@ -92,7 +92,7 @@ function Peek({ app, info, color, align }: { app: App; info?: AppInfo; color: st
         <div className="mt-2 flex flex-col">
           {info.items.slice(0, 3).map((it, i) => (
             <div key={it.title + i} className="flex h-7 min-w-0 items-center gap-2 border-t border-dashed border-line text-[12px]">
-              <span className="truncate text-ink">{it.title}</span>
+              <span className="max-w-[45%] shrink-0 truncate text-ink">{it.title}</span>
               {it.sub && <span className="truncate text-faint">{it.sub}</span>}
               {it.right && <span className="num ml-auto shrink-0 text-muted">{it.right}</span>}
             </div>
@@ -130,7 +130,9 @@ function Tile({ app, color, info, fill = false }: { app: App; color: string; inf
   const show = (el: HTMLElement, delay: number) => {
     const r = el.getBoundingClientRect(), mid = (r.left + r.right) / 2;
     const f = (el.closest("section") ?? document.body).getBoundingClientRect();
-    setAlign(mid - f.left < 180 ? "left" : f.right - mid < 180 ? "right" : "center");
+    // The narrow side column is no guide near the window's edge: there the window decides.
+    const vw = window.innerWidth;
+    setAlign(r.left + 340 > vw - 8 ? "right" : r.right - 340 < 8 ? "left" : mid - f.left < 180 ? "left" : f.right - mid < 180 ? "right" : "center");
     clearTimeout(timer.current);
     timer.current = window.setTimeout(() => setPeek(true), delay);
   };
