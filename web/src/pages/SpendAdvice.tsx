@@ -132,7 +132,7 @@ export default function SpendAdvice() {
           </Card>
           <Card id="advice-budgets" label="budget // 每月预算" className="lg:col-span-5">
             <div className="flex flex-col gap-3">
-              {r.budgets.map((b) => <BudgetRow key={b.category} b={b} trend={trends.get(b.category)} />)}
+              {r.budgets.map((b, i) => <BudgetRow key={i} b={b} trend={trends.get(b.category)} />)}
             </div>
           </Card>
           {(r.observations.length > 0 || r.questions.length > 0) && (
@@ -153,8 +153,8 @@ export default function SpendAdvice() {
       <Card id="advice-months" label={`spend // 每月消费 · ${d.coverage.months} 个月`} className="lg:col-span-12">
         {d.months.length ? <Months months={d.months} /> : <p className="text-[12px] text-faint">还没有交易数据。</p>}
         <div className="flex flex-col gap-1 text-[11.5px] text-faint">
-          {d.coverage.cards.map((c) => (
-            <div key={c.card} className="flex flex-wrap justify-between gap-x-3">
+          {d.coverage.cards.map((c, i) => (
+            <div key={i} className="flex flex-wrap justify-between gap-x-3">
               <span className="text-muted">{c.card}</span>
               <span className="num">
                 {c.statement_from && <>对账单 {c.statement_from} 起 · </>}
