@@ -282,3 +282,21 @@ export type ManjuTopic = {
 export type ContribDay = { d: string; n: number; r: Record<string, number> };
 export type ContribTopic = { ok: boolean; at: number; stale?: boolean; error?: string; tz: string; start: string; today: string;
   days: ContribDay[]; hours: number[]; errors?: string[]; repos: { id: string; label: string }[] };
+
+// GET /api/cards/spend-advice (backend/cards.py): Financial Brain's monthly spending advice (mch-brain
+// docs/spend-advice.md), written by homelab-agents with Claude. Money in cents. The report is null until
+// the first one is written; months/categories/coverage are live from the stored transactions.
+export type SpendAdviceCategory = "dining" | "groceries" | "shopping" | "travel" | "transport" | "housing_utilities" | "services"
+  | "health" | "entertainment" | "personal_care" | "education" | "gifts_donations" | "government" | "home" | "other";
+export type SpendAdviceCut = { title: string; merchant: string | null; category: SpendAdviceCategory;
+  action: "cancel" | "reduce" | "replace" | "avoid_fee" | "negotiate" | "switch_card"; current_monthly_cents: number;
+  monthly_savings_cents: number; confidence: "high" | "medium" | "low"; reason: string; how: string };
+export type SpendAdviceReport = { summary: string; current_monthly_cents: number; target_monthly_cents: number; cuts: SpendAdviceCut[];
+  budgets: { category: SpendAdviceCategory; current_monthly_cents: number; target_monthly_cents: number; note: string }[];
+  observations: string[]; questions: string[] };
+export type SpendAdvice = { ok: true; enabled: false } | { ok: true; enabled: true; report: SpendAdviceReport | null;
+  generated_at: string | null; model: string | null; period_from: string | null; period_to: string | null;
+  months: { month: string; spend_cents: number }[];
+  categories: { category: SpendAdviceCategory; last12_monthly_cents: number; prev12_monthly_cents: number }[];
+  coverage: { from: string | null; to: string | null; months: number;
+    cards: { card: string; plaid_from: string | null; statement_from: string | null; to: string | null; purchases: number }[] } };

@@ -34,7 +34,7 @@ the stream is down. Header badges such as "全部正常" or "共剩 X" only appe
 Every card renders inside an error boundary (`components/Boundary.tsx`), and so does every page, so
 one malformed snapshot breaks one card, not the app; the card retries on the next event.
 
-**Admin mode (financial pages).** 信用卡 and the home-page card summary (Financial Brain) are hidden
+**Admin mode (financial pages).** 信用卡, 消费建议 and the home-page card summary (Financial Brain) are hidden
 until an admin (Authentik group `homelab-admins`) unlocks admin mode with the admin password, from
 the sidebar or the `/` palette. The server enforces it: `POST /api/admin/unlock` sets an HttpOnly,
 `SameSite=Strict`, `Path=/api` cookie (HMAC over user and expiry, 12 h), and the `cards` topic and
@@ -125,7 +125,14 @@ python3 -m unittest discover -s backend -p "test_*.py"   # backend tests
 
 The 信用卡 page with made-up data: run `python3 scripts/mock-quant.py` (Financial Brain stand-in on
 :18940; `SPEND_ALERTS=empty` or `off` for the empty and not-enabled 消费提醒 states) and start the
-backend with `QUANT_API=http://127.0.0.1:18940`.
+backend with `QUANT_API=http://127.0.0.1:18940`. It also serves a made-up 消费建议 report
+(`SPEND_ADVICE=none` for the page before the first report).
+
+**消费建议** (`/spend`, admin mode): the monthly spending advice that homelab-agents has Claude write from
+up to three years of card spending (mch-brain `docs/spend-advice.md`): the headline numbers, every cut with
+its monthly saving (tap for the reason and the step), target budgets per category, observations and
+questions, spending per month and how far each card's data reaches back. `GET /api/cards/spend-advice`
+passes Financial Brain's `GET /api/v1/card-benefits/spend-advice` through (404 there = not deployed).
 
 ## CI/CD
 

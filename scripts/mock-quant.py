@@ -71,7 +71,7 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def do_GET(self):
+    def do_GET(self):  # noqa: C901 - one branch per mocked path
         path, _, query = self.path.partition("?")
         sub = path[len(BASE):] if path.startswith(BASE) else None
         if sub and sub.startswith("/spend-alerts") and MODE == "off":
@@ -83,6 +83,8 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, {"alerts": sorted((a for a in ALERTS if a["status"] == status), key=lambda a: a["occurred_on"], reverse=True)})
         if sub and re.fullmatch(r"/months/20\d\d-\d\d", sub):
             return self.reply(200, month(sub[len("/months/"):]))
+        if sub == "/spend-advice":
+            return self.reply(200, advice())
         if sub == "/postings":
             return self.reply(200, {"postings": [{"id": "p1"}]})
         return self.reply(404, {"title": "Not Found"})
@@ -99,6 +101,32 @@ class H(BaseHTTPRequestHandler):
                 a["status"], a["status_changed_at"] = body["status"], datetime.datetime.now(datetime.timezone.utc).isoformat()
                 return self.reply(200, a)
         return self.reply(404, {"title": "Unknown alert"})
+
+
+def advice():
+    """A made-up monthly spending advice (消费建议); SPEND_ADVICE=none for the state before the first report."""
+    months = [{"month": f"{2024 + (i + 11) // 12}-{(i + 11) % 12 + 1:02d}", "spend_cents": 250000 + (i * 7919) % 120000}
+              for i in range(36)]
+    base = {"months": months, "categories": [
+        {"category": "dining", "last12_monthly_cents": 85000, "prev12_monthly_cents": 70000},
+        {"category": "shopping", "last12_monthly_cents": 45000, "prev12_monthly_cents": 52000}],
+        "coverage": {"from": "2024-01-03", "to": day(1), "months": 36, "cards": [
+            {"card": "Amex Gold", "plaid_from": "2024-12-10", "statement_from": "2024-01-03", "to": day(1), "purchases": 310},
+            {"card": "Unlinked account", "plaid_from": "2024-12-09", "statement_from": None, "to": day(30), "purchases": 12}]}}
+    if os.environ.get("SPEND_ADVICE") == "none":
+        return dict(base, report=None, generated_at=None, model=None, period_from=None, period_to=None)
+    cut = {"title": "取消 Mock Stream", "merchant": "Mock Stream", "category": "entertainment", "action": "cancel",
+           "current_monthly_cents": 1599, "monthly_savings_cents": 1599, "confidence": "high",
+           "reason": "连续 14 个月每月 $15.99，同期还有另外两个流媒体。", "how": "到账户设置里取消自动续费。"}
+    report = {"summary": "近 12 个月每月平均约 $3,100，餐饮比前一年多了两成；订阅和外卖是最容易砍的。",
+              "current_monthly_cents": 310000, "target_monthly_cents": 240000,
+              "cuts": [dict(cut, title="外卖每周最多一次", merchant="Mock Delivery", category="dining", action="reduce",
+                            current_monthly_cents=42000, monthly_savings_cents=28000, confidence="medium",
+                            reason="每月 18 次外卖，平均每次 $23。", how="改成周末一次，其余自己做或自取。"), cut],
+              "budgets": [{"category": "dining", "current_monthly_cents": 85000, "target_monthly_cents": 55000, "note": "外卖减到每周一次。"},
+                          {"category": "shopping", "current_monthly_cents": 45000, "target_monthly_cents": 35000, "note": ""}],
+              "observations": ["每年 11 月购物明显偏高。"], "questions": ["Mock Outlet 是谁的消费？"]}
+    return dict(base, report=report, generated_at=f"{day(7)}T14:00:00Z", model="opus", period_from="2024-01-03", period_to=day(8))
 
 
 if __name__ == "__main__":

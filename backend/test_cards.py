@@ -199,6 +199,16 @@ class SpendAlerts(unittest.TestCase):
         (code, out), _ = self.run_with({("GET", "/spend-alerts/summary"): (200, SUMMARY)}, cards.load_spend_alerts)
         self.assertEqual((code, out["enabled"]), (200, False))
 
+    def test_spend_advice(self):
+        advice = {"report": {"summary": "s", "cuts": []}, "months": [{"month": "2026-11", "spend_cents": 1}]}
+        (code, out), seen = self.run_with({("GET", "/spend-advice"): (200, advice)}, cards.load_spend_advice)
+        self.assertEqual((code, out["ok"], out["enabled"], out["report"], out["months"]), (200, True, True, advice["report"], advice["months"]))
+        self.assertEqual([m for m, _, _ in seen], ["GET"])
+        (code, out), _ = self.run_with({}, cards.load_spend_advice)  # not deployed in Financial Brain yet
+        self.assertEqual((code, out), (200, {"ok": True, "enabled": False}))
+        (code, out), _ = self.run_with({("GET", "/spend-advice"): (500, {"title": "boom"})}, cards.load_spend_advice)
+        self.assertEqual((code, out["ok"]), (502, False))
+
     def test_upstream_errors(self):
         (code, out), _ = self.run_with({("GET", "/spend-alerts/summary"): (500, {"title": "boom"})}, cards.load_spend_alerts)
         self.assertEqual(code, 502)
