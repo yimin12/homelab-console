@@ -5,6 +5,7 @@
 // import or trade; for that, Financial Brain itself.
 import { useMemo, useState } from "react";
 import { Card } from "../components/Card";
+import { Allocation } from "./StockAllocation";
 import { useTopic } from "../lib/stream";
 import type { StockAccount, StockAccountHolding, StockHolding, StocksTopic, StockSync } from "../lib/types";
 
@@ -300,6 +301,11 @@ export default function Stocks() {
           <SyncLine sync={d.sync} />
         </div>
       </Card>
+      {(d.holdings ?? []).length > 0 && (
+        <Card id="stock-allocation" label="allocation // 持仓分布（按标的，正股和期权合并）" className="lg:col-span-12">
+          <Allocation holdings={d.holdings} net={t.value} />
+        </Card>
+      )}
       <Card id="stock-holdings" label={`holdings // ${stocks.length} 只`} className="lg:col-span-12"
         aside={
           <span className="flex items-center gap-1" role="group" aria-label="排序">
