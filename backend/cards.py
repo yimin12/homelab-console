@@ -206,6 +206,25 @@ def load_spend_alerts():
         return 502, {"ok": False, "error": "Financial Brain 连不上"}
 
 
+def load_spend_advice():
+    """-> (status, json): the newest monthly spending advice (mch-brain docs/spend-advice.md) with live totals.
+    Passed through as Financial Brain returns it (validated there); 404 means not deployed there yet."""
+    try:
+        _, d = call("GET", "/spend-advice", timeout=20)
+        if not isinstance(d, dict):
+            raise ValueError("not an object")
+        return 200, dict(d, ok=True, enabled=True)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return 200, {"ok": True, "enabled": False}
+        p = _problem(e)
+        print("spend advice error:", e.code, str(p.get("title") or "")[:200], flush=True)
+        return 502, {"ok": False, "error": f"Financial Brain 出错了（{e.code}）"}
+    except (OSError, ValueError) as err:  # URLError, refused, timeout, bad JSON
+        print("spend advice error:", type(err).__name__, str(err)[:200], flush=True)
+        return 502, {"ok": False, "error": "Financial Brain 连不上"}
+
+
 def set_spend_alert_status(alert_id, body):
     """POST {status} for one alert -> (status, json). open / dismissed / not_suspicious."""
     if not ALERT_ID_RE.fullmatch(alert_id or ""):

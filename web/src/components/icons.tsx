@@ -19,6 +19,10 @@ export const IconCard = ({ size, ...p }: P) => (
 export const IconChart = ({ size, ...p }: P) => (
   <svg {...base(size)} {...p}><path d="M3 20h18" /><path d="m4 15 5-5 4 3 7-7" /><path d="M15 6h5v5" /></svg>
 );
+// A piggy-bank-like coin with a downward arrow: spending to cut.
+export const IconSave = ({ size, ...p }: P) => (
+  <svg {...base(size)} {...p}><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5v7" /><path d="m8.8 11.6 3.2 3.2 3.2-3.2" /></svg>
+);
 export const IconFolder = ({ size, ...p }: P) => (
   <svg {...base(size)} {...p}><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2h8.5A1.5 1.5 0 0 1 21 9.5v8A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z" /></svg>
 );

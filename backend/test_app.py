@@ -835,6 +835,7 @@ class AdminMode(Base):
         self.assertEqual(self.req("GET", "/api/topic/cards")[0], 404)
         self.assertEqual(self.req("GET", "/api/cards/month/2026-11")[0], 403)
         self.assertEqual(self.req("POST", "/api/cards/usage", b"{}")[0], 403)
+        self.assertEqual(self.req("GET", "/api/cards/spend-advice")[0], 403)  # 消费建议: same gate
         self.assertEqual(self.req("GET", "/api/topic/stocks")[0], 404)  # 股票: same gate as 信用卡
         for t in ("code_admin", "codesum_admin", "contrib_admin"):  # Financial Brain's repository
             self.assertEqual(self.req("GET", f"/api/topic/{t}")[0], 404, t)

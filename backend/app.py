@@ -596,6 +596,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(400, b'{"error":"bad month"}')
             got = sources.CACHE.get("cards:" + m, 60, lambda: cards.load_month(m))
             return self.send(200 if got.get("ok") else 502, json.dumps(got, ensure_ascii=False).encode())
+        if path == "/api/cards/spend-advice":  # 消费建议: the monthly advice report (admin mode)
+            if not self.finance_admin():
+                return
+            code, out = cards.load_spend_advice()
+            return self.send(code, json.dumps(out, ensure_ascii=False).encode())
         if path == "/api/cards/spend-alerts":  # 消费提醒: summary + the top open alerts (admin mode)
             if not self.finance_admin():
                 return
