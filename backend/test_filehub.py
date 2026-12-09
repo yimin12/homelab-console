@@ -362,6 +362,37 @@ class Policy(unittest.TestCase):
             write(os.path.join(base, "Microsoft", full, "Start Menu", "Programs", "Startup", "evil.bat"), "x")
             self.assertTrue(F.subtree_has(nas, "x" + full + "/Microsoft", rest), full)
 
+    def test_subtree_checks_fail_closed_and_are_bounded(self):
+        """A listing that fails (timeout, SFTP down) is raised, not taken for an empty folder; a missing one
+        is "no"; and a tree of twins is refused after SUBTREE_MAX listings instead of walked."""
+        box = F.STORAGES["box"]
+        orig = F.rc
+        try:
+            def down(method, args, timeout=30):
+                raise TimeoutError("timed out")
+            F.rc = down
+            with self.assertRaises(OSError):
+                F.forms_write_blocked(box, "x/Library", "Library")
+            with self.assertRaises(OSError):
+                F.pth_inside(box, "pkgs")
+            def missing(method, args, timeout=30):
+                raise IOError("directory not found")
+            F.rc = missing
+            self.assertFalse(F.forms_write_blocked(box, "x/Library", "Library"))
+        finally:
+            F.rc = orig
+        root = self.tmp.name
+        nas = F.STORAGES["nas"]
+        for twin in ("appdata", "AppData", "APPDATA", "Appdata"):
+            os.makedirs(os.path.join(root, "t", twin, "Roaming", "Microsoft"), exist_ok=True)
+        orig_max = F.SUBTREE_MAX
+        try:
+            F.SUBTREE_MAX = 2
+            with self.assertRaises(F.Refused):
+                F.subtree_has(nas, "t", ("appdata", "roaming", "microsoft", "windows"))
+        finally:
+            F.SUBTREE_MAX = orig_max
+
     def test_clash_prefers_the_exact_name(self):
         """Twins the disk keeps apart (file.txt, fıle.txt): the exact one is the target, not the first twin."""
         root = self.tmp.name
@@ -754,8 +785,10 @@ class Transfers(unittest.TestCase):
             write(os.path.join(self.a, f), "x")
         [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "m"}], "dst": {"s": "b", "p": ""}}))
         self.assertEqual(job["state"], "done", job.get("error"))
-        # A folder whose name looks like a blocked file name hides nothing below it (blocked() agrees).
-        self.assertEqual(self.tree(os.path.join(self.b, "m")), ["added_tokens.json", "my.env.d/a.txt", "notes.md",
+        # A folder named like a blocked file hides what it holds, as blocked() does (2026-12-09, Fable: ".envs/",
+        # "kubeconfig/", "cookies/" held what their names say).
+        self.assertTrue(F.blocked("m/my.env.d/a.txt"))
+        self.assertEqual(self.tree(os.path.join(self.b, "m")), ["added_tokens.json", "notes.md",
                                                                  "special_tokens_map.json", "tokenized/train.json", "tokenizer.json"])
 
     def test_filter_agrees_with_blocked(self):
@@ -846,6 +879,22 @@ class Transfers(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_odd_names_and_folders_named_like_blocked_files_stay_behind(self):
+        """Not carried by a copy: names Windows resolves to another one (trailing dot or space, "~1"; ".git."
+        would land in .git on NTFS), control characters (rclone shows them as control pictures), and folders
+        named like a blocked file (.envs, kubeconfig/, cookies/), which blocked() hides as well."""
+        os.makedirs(os.path.join(self.b, "backup"))
+        names = ["WindowsPowerShell./profile.ps1", "WINDOW~1/x.ps1", "WindowsPowerShell /y.ps1", "ctl\nname/a.md",
+                 "id_rsa\n", "bell\x07.md", ".envs/.production/.postgres", "kubeconfig/prod.yaml", "cookies/site.json",
+                 ".env.d/db.conf", "notes.md", "sub/ok.py"]
+        for n in names:
+            write(os.path.join(self.a, "Documents", n), "x")
+        for n in [".envs/.production/.postgres", "kubeconfig/prod.yaml", "cookies/site.json", ".env.d/db.conf", "ctl\nname/a.md"]:
+            self.assertTrue(F.blocked("Documents/" + n), repr(n))
+        [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "Documents"}], "dst": {"s": "b", "p": "backup"}}))
+        self.assertEqual(job["state"], "done", job.get("error"))
+        self.assertEqual(self.tree(os.path.join(self.b, "backup", "Documents")), ["notes.md", "sub/ok.py"])
 
     def test_files_named_like_blocked_folders_stay_behind(self):
         """blocked() judges a file's own name by BLOCKED_DIRS too (".config/hub" is hub's token file, a

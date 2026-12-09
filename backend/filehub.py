@@ -256,7 +256,9 @@ def write_blocked(rel):
     return bool(parts) and bool(WRITE_BLOCKED_FILES.match(parts[-1]))
 
 
-CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+# Control characters, and the Unicode control pictures rclone shows them as (U+2400-241F, U+2421: its
+# default encoding, in SFTP listings and before filtering). Fable, 2026-12-09.
+CONTROL = re.compile("[\x00-\x1f\x7f\u2400-\u241f\u2421]")
 
 
 def blocked(rel, is_dir=False, home=False):
@@ -277,8 +279,10 @@ def blocked(rel, is_dir=False, home=False):
             return True
     if any(BLOCKED_COMPONENT.match(p) for p in parts):  # password managers and key stores, files or folders
         return True
-    for p in (orig if is_dir else orig[:-1]):  # folders: a credential word hides everything below them
-        if CRED_WORDS.match(p) or CRED_WORDS.match(fold(p)) or CAMEL_WORDS.match(p):
+    for p in (orig if is_dir else orig[:-1]):  # folders: a credential word hides everything below them,
+        # and so does a folder named like a blocked file (".envs", "kubeconfig/", "cookies/"; Fable 2026-12-09)
+        if CRED_WORDS.match(p) or CRED_WORDS.match(fold(p)) or CAMEL_WORDS.match(p) \
+                or BLOCKED_FILES.match(p) or BLOCKED_FILES.match(fold(p)):
             return True
     if is_dir is False and in_skill_dir(parts) and not skill_ext_ok(orig[-1]):  # skill folders: docs, code, media
         return True
@@ -580,22 +584,40 @@ class WriteBlocked(Refused):
     pass
 
 
-def subtree_has(s, base, rest):
-    """True when base/rest[0]/rest[1]/… exists, each component matched as a case-insensitive disk would
-    (fold()). Every such twin is followed, not only the first: a case-sensitive source can hold "WINDOWS"
-    next to "Windows", and NTFS merges both into one folder (code-review 2026-12-09)."""
-    if not rest:
-        return True
-    comp, more, last = rest[0], rest[1:], len(rest) == 1
+SUBTREE_MAX = 200  # folder listings one subtree_has() may take (twins at every level multiply them)
+
+
+def listing_or_none(s, rel, dirs_only):
+    """The names in the folder rel (folders only with dirs_only), or None when it is missing or not a
+    folder. Any other failure (a timeout, SFTP down) is raised: the checks that use this must not take an
+    unreadable folder for an empty one (Fable, 2026-12-09)."""
     try:
         if s["type"] == "local":
-            with os.scandir(os.path.join(s["root"], base)) as it:
-                names = [e.name for e in it if last or e.is_dir(follow_symlinks=False)]
-        else:
-            names = [n for n, d in real_entries(s, base, fresh=True).items() if last or d]
-    except (OSError, NotADirectoryError):
-        return False
-    return any(subtree_has(s, (base + "/" + n).lstrip("/"), more) for n in names if fold(n) == comp)
+            with os.scandir(os.path.join(s["root"], rel)) as it:
+                return [e.name for e in it if not dirs_only or e.is_dir(follow_symlinks=False)]
+        return [n for n, d in real_entries(s, rel, fresh=True).items() if not dirs_only or d]
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except IOError as e:
+        if s["type"] != "local" and re.search(r"not found|not a directory|is a file", str(e), re.I):
+            return None
+        raise
+
+
+def subtree_has(s, base, rest, _left=None):
+    """True when base/rest[0]/rest[1]/… exists, each component matched as a case-insensitive disk would
+    (fold()). Every such twin is followed, not only the first: a case-sensitive source can hold "WINDOWS"
+    next to "Windows", and NTFS merges both into one folder (code-review 2026-12-09). At most SUBTREE_MAX
+    listings, then Refused (so many twins are refused, not walked)."""
+    if not rest:
+        return True
+    left = _left if _left is not None else [SUBTREE_MAX]
+    left[0] -= 1
+    if left[0] < 0:
+        raise Refused("这个文件夹里大小写不同的同名文件夹太多，无法检查，已拒绝")
+    comp, more = rest[0], rest[1:]
+    names = listing_or_none(s, base, dirs_only=bool(more))
+    return any(subtree_has(s, (base + "/" + n).lstrip("/"), more, left) for n in names or [] if fold(n) == comp)
 
 
 EXPOSE_MSG = "这个文件夹里有受保护的凭据目录，不能改名，也不能以别的名字移动或复制"
@@ -620,16 +642,8 @@ def exposes_blocked(s_src, src, target):
 
 
 def pth_inside(s, rel):
-    """Any *.pth directly inside the folder rel."""
-    try:
-        if s["type"] == "local":
-            with os.scandir(os.path.join(s["root"], rel)) as it:
-                names = [e.name for e in it]
-        else:
-            names = list(real_entries(s, rel, fresh=True))
-    except (OSError, NotADirectoryError):
-        return False
-    return any(n.lower().endswith(".pth") for n in names)
+    """Any *.pth directly inside the folder rel (a listing failure is raised, not taken for "none")."""
+    return any(n.lower().endswith(".pth") for n in listing_or_none(s, rel, dirs_only=False) or [])
 
 
 def forms_write_blocked(s_src, src, target):
@@ -736,7 +750,7 @@ def rclone_filter(skill=False, src=""):
     def lit(path):  # a literal folder path as a case-insensitive regex (RE2 rejects escaped spaces)
         return "{{(?i)" + re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", path) + "}}"
     folders = [lit(d) for d in sorted(BLOCKED_DIRS)] + [lit("/".join(p)) for p in WRITE_BLOCKED_DIRS]
-    folders += [rx(BLOCKED_COMPONENT), rx(CRED_WORDS), rx(CAMEL_WORDS, "")]
+    folders += [rx(BLOCKED_COMPONENT), rx(CRED_WORDS), rx(CAMEL_WORDS, ""), rx(BLOCKED_FILES)]
     rules = ["- " + f + "/**" for f in folders]                      # 1. blocked folders, all they hold
     # ... and files named like a BLOCKED_DIRS entry: blocked() judges every component, a file's name too
     # (".config/hub" is hub's token file, a worktree's ".git" a file). code-review 2026-12-09.
@@ -748,7 +762,12 @@ def rclone_filter(skill=False, src=""):
     rest = sorted({"/".join(pat[k:]) for pat in [tuple(d.split("/")) for d in BLOCKED_DIRS] + WRITE_BLOCKED_DIRS
                    for k in range(1, len(pat)) if len(sparts) >= k and tuple(sparts[-k:]) == pat[:k]})
     rules = ["- /" + lit(r) + "/**" for r in rest] + ["- /" + lit(r) for r in rest] + rules
-    rules = ["- {{[^/]*[\\x00-\\x1f\\x7f][^/]*}}/**", "- {{[^/]*[\\x00-\\x1f\\x7f][^/]*}}"] + rules  # control characters (blocked())
+    # Names no copy carries, folders and files, ahead of everything: control characters (as rclone shows
+    # them: control pictures; blocked() hides both), and the names Windows resolves to another one (a
+    # trailing dot or space, an 8.3 "~1" alias, ":"), which resolve() refuses in requests: inside a copied
+    # tree they would land on the real folder on NTFS (".git." = ".git", "STARTM~1" = "Start Menu").
+    odd = ["[^/]*[\\x00-\\x1f\\x7f\\x{2400}-\\x{241f}\\x{2421}][^/]*", "[^/]*[. ]", "[^/]*~[0-9][^/]*", "[^/]*:[^/]*"]
+    rules = [r for o in odd for r in ("- {{" + o + "}}/**", "- {{" + o + "}}")] + rules
     if not skill:  # (in a skill folder none of these is a doc, code or media file)
         rules.append("+ " + rx(BLOCKED_ALLOW))                       # 2. model files by exact name
     rules += ["- " + rx(r) for r in (BLOCKED_COMPONENT, BLOCKED_FILES, WRITE_BLOCKED_FILES)]  # 3. exact names
