@@ -8,6 +8,8 @@ Topic "stocks" (load_stocks), fetched every EVERY seconds and put together from 
 - /api/v1/stock/net-value: today's net value, recorded once a minute; kept at one point per 5 minutes.
 - /api/v1/stock/sparklines: each held stock's price through its last session.
 Only the portfolio is needed; when one of the other three fails the page says so and shows the rest.
+Each broker connection carries late_minutes once broker-sync has not reported it for three of its
+intervals (SYNC_EVERY), so a sync that has stopped shows on the page instead of an old "ok".
 Money stays in integer cents; a null cost basis, P&L or day change stays null (the page shows "—",
 never 0). This module only ever sends GET: brokers are read only, and the dashboard triggers no sync,
 import or trade. Like cards.py it reaches Financial Brain only inside the cluster (it has no login of
@@ -16,6 +18,7 @@ its own).
 import json
 import os
 import re
+import time
 import urllib.request
 from datetime import datetime
 
@@ -27,6 +30,10 @@ SPARK_PATH = "/api/v1/stock/sparklines"
 EVERY = 300  # seconds between fetches
 BUCKET = 300  # the net-value curve keeps the newest point of each 5-minute slot
 QUOTED = {"live", "closed"}  # Financial Brain applied quotes; unconfigured / unavailable = statement prices
+# Seconds between broker-sync's reports of each provider, as mch-brain's deploy/k8s/broker-sync.yaml sets
+# them (BROKER_SYNC_INTERVAL_SECONDS, IBKR_FLEX_INTERVAL_SECONDS). Change both together.
+SYNC_EVERY = {"snaptrade": 300, "robinhood_mcp": 300, "ibkr_flex": 3600}
+LATE_AFTER = 3  # intervals without a report before a provider counts as late; one slow pass is normal
 # A standard OCC option symbol (padding optional), as mch-brain's parseOptionSymbol reads it.
 OCC_RE = re.compile(r"([A-Z][A-Z0-9.]*)\s*(\d{2})(\d{2})(\d{2})([CP])(\d{8})")
 
@@ -154,6 +161,18 @@ def _epoch(iso):
         return None
 
 
+def mark_late(sync, now):
+    """Sets late_minutes on each provider: minutes since its last report once that is overdue, else None.
+
+    A provider with an unknown interval or no report time is never called late.
+    """
+    for s in sync:
+        every, at = SYNC_EVERY.get(s.get("provider")), _epoch(s.get("checked_at"))
+        age = now - at if every and at is not None else None
+        s["late_minutes"] = int(age // 60) if age is not None and age > LATE_AFTER * every else None
+    return sync
+
+
 def shape_net_value(d):
     """Today's net value as [epoch seconds, cents], the newest point of each 5-minute slot."""
     if not isinstance(d, dict) or not isinstance(d.get("points"), list):
@@ -197,6 +216,7 @@ def _optional(path, shape, failed, name, timeout=10):
 
 def load_stocks():
     out = shape_portfolio(fetch(PATH))
+    mark_late(out["sync"], time.time())
     failed = []
     # Quotes come from Financial Brain's quote provider and may take a moment; the rest is its own database.
     live = _optional(LIVE_PATH, lambda d: d, failed, "live", timeout=20)

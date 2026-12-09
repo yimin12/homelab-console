@@ -34,6 +34,9 @@ const when = (iso: string | null) => {
   const p = (n: number) => String(n).padStart(2, "0");
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 };
+/** How long a broker sync has been silent: minutes, then hours, then days. */
+const silence = (minutes: number) =>
+  minutes < 120 ? `${minutes} 分钟` : minutes < 2880 ? `${Math.floor(minutes / 60)} 小时` : `${Math.floor(minutes / 1440)} 天`;
 const clock = (sec: number) => new Date(sec * 1000).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
 
 // What the prices on the page are: Financial Brain's quotes, or each broker's statement.
@@ -132,6 +135,7 @@ function SyncLine({ sync }: { sync: StockSync[] }) {
           <span key={s.provider} className="num whitespace-nowrap" title={s.message ?? undefined}>
             <span className="text-muted">{PROVIDER[s.provider] ?? s.provider}</span> <span className={cls}>{label}</span>
             <span className="text-faint"> · {when(s.checked_at)}</span>
+            {s.late_minutes != null && <span className="text-amber"> · 已 {silence(s.late_minutes)}没有同步</span>}
             {s.credential_expires_on && <span className="text-faint"> · 凭证到 {s.credential_expires_on}</span>}
           </span>
         );

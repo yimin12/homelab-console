@@ -1,6 +1,6 @@
 // Home page (admin mode): the stock portfolio in one line (topic "stocks", backend/stocks.py, every 5 minutes):
-// total value, today's change and unrealized P&L, quoted when Financial Brain has quotes. Hidden while
-// Financial Brain cannot be reached.
+// total value, today's change and unrealized P&L, quoted when Financial Brain has quotes, and a note when a
+// broker sync has gone quiet. Hidden while Financial Brain cannot be reached.
 import { Card } from "../components/Card";
 import { navigate } from "../lib/router";
 import { useTopic } from "../lib/stream";
@@ -12,6 +12,7 @@ export function StocksSummary() {
   if (!d?.ok || !d.totals) return null;
   const t = d.totals;
   const qs = quoteState(d.quotes);
+  const late = d.sync.filter((s) => s.late_minutes != null).length;
   return (
     <div className="lg:col-span-12">
       <Card id="home-stocks" label="股票 // portfolio"
@@ -20,7 +21,8 @@ export function StocksSummary() {
           <span>总市值 <span className="glow text-[18px] font-semibold text-violet">{usd(t.value)}</span></span>
           <span>今日 <span className={tone(t.day_change)}>{delta(t.day_change)}</span></span>
           <span>浮盈亏 <span className={tone(t.unrealized)}>{delta(t.unrealized)}</span></span>
-          <span className="text-[11.5px] text-faint">{d.accounts.length} 个账户 · {d.holdings.length} 个持仓 · <span className={qs.cls}>{qs.label}</span></span>
+          <span className="text-[11.5px] text-faint">{d.accounts.length} 个账户 · {d.holdings.length} 个持仓 · <span className={qs.cls}>{qs.label}</span>
+            {late > 0 && <> · <span className="text-amber">{late} 个券商同步停了</span></>}</span>
         </div>
       </Card>
     </div>
