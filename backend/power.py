@@ -13,9 +13,11 @@ Energy integrates hourly averages over the last 30 days (the Prometheus retentio
 of each hour the machine's exporter was up; a machine that is off draws nothing. Days are local days
 in DASH_TZ. mbp is left out: it is the user's laptop, charged wherever they are.
 
-Set POWER_PRICE (price per kWh) and POWER_CURRENCY to show the cost as well.
+POWER_TARIFF (JSON, see tariff()) adds the cost: the price per kWh, backed out of the latest electricity
+bill, and from it what the homelab costs a month and its share of that bill.
 """
 import datetime
+import json
 import os
 import time
 
@@ -65,11 +67,12 @@ def add(a, b):
     return a + b
 
 
-def hourly(query, hours, combine=max):
+def hourly(query, hours, end, combine=max):
     """{physical machine: {unix: value}}. Several series of one machine (two GPUs, two scrape jobs)
-    are combined: summed for GPU watts, the larger one otherwise."""
+    are combined: summed for GPU watts, the larger one otherwise. energy() joins the queries by sample
+    time, so all of them must share `end`."""
     out = {}
-    for r in prom_range(query, hours, 3600):
+    for r in prom_range(query, hours, 3600, end=end):
         name = physical(R.machine_of(r["metric"]) or "")
         if not name:
             continue
@@ -148,9 +151,79 @@ def tips(week, gpus, governors):
     return sorted(out, key=lambda t: -(t["save_kwh_year"] or 0))
 
 
-def load_history():
-    hours = 24 * 30
-    up, cpu, gpu = hourly(H_UP, hours), hourly(H_CPU, hours), hourly(H_GPU, hours, combine=add)
+def tariff(raw, today):
+    """POWER_TARIFF -> the topic's price block, or None when it is unset or unreadable.
+
+        {"per_kwh": 0.25, "fixed": 10, "currency": "$", "until": "2027-02-28", "note": "Example Electric Cooperative / Demo Residential Plan",
+         "bill": {"start": "2026-10-04", "end": "2026-11-07", "amount": 170.00, "kwh": 640}}
+
+    per_kwh is the marginal price (every per-kWh charge on the bill: delivery plus supply), the right one for
+    the homelab's share; fixed is what the bill charges regardless of use (customer charge, credits), which the
+    homelab does not change. With the bill's kWh given, the price is backed out of the bill: (amount - fixed) / kWh.
+    Without it the bill's kWh is backed out of per_kwh instead (kwh_estimated). until: the last day the price is
+    known to hold (a seasonal rate or a supply contract ending)."""
+    try:
+        t = json.loads(raw) if raw else None
+        if not isinstance(t, dict):
+            return None
+        fixed = float(t.get("fixed") or 0)
+        per_kwh = float(t["per_kwh"]) if t.get("per_kwh") is not None else None
+        out = {"per_kwh": per_kwh, "currency": str(t.get("currency") or "$"), "note": str(t.get("note") or ""),
+               "fixed": fixed, "source": "tariff", "until": t.get("until"), "expired": False, "bill": None}
+        if out["until"]:
+            out["expired"] = today > datetime.date.fromisoformat(out["until"])
+        b = t.get("bill")
+        if isinstance(b, dict):
+            start, end = datetime.date.fromisoformat(b["start"]), datetime.date.fromisoformat(b["end"])
+            amount, kwh = float(b["amount"]), b.get("kwh")
+            bill = {"start": b["start"], "end": b["end"], "days": (end - start).days, "amount": amount,
+                    "kwh": None, "kwh_estimated": kwh is None}
+            if kwh is not None and float(kwh) > 0:
+                bill["kwh"] = float(kwh)
+                out["per_kwh"], out["source"] = (amount - fixed) / bill["kwh"], "bill"
+            elif per_kwh:
+                bill["kwh"] = (amount - fixed) / per_kwh
+            if bill["kwh"]:
+                bill["kwh"] = round(bill["kwh"], 1)
+                bill["avg_per_kwh"] = round(amount / bill["kwh"], 4)  # with the customer charge spread in
+            out["bill"] = bill
+        if not out["per_kwh"] or out["per_kwh"] <= 0:
+            return None
+        out["per_kwh"] = round(out["per_kwh"], 4)
+        return out
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def estimate(days, today, price):
+    """What the homelab costs a month and its share of the bill, from the modelled kWh per local day.
+
+    The daily mean is over the last 7 whole days (today is not over yet). The share of the bill uses the
+    whole days inside the bill period that Prometheus still covers (its first day is cut off by retention),
+    scaled to the bill's length."""
+    whole = [d for d in sorted(days) if d < today.isoformat()]
+    week = [(today - datetime.timedelta(days=i)).isoformat() for i in range(1, 8)]
+    if not whole:
+        return None
+    day = sum(sum(days.get(d, {}).values()) for d in week) / 7
+    out = {"day_kwh": round(day, 2), "month_kwh": round(day * 30.4, 1),
+           "month_cost": round(day * 30.4 * price["per_kwh"], 2), "bill_share": None, "bill_days_covered": 0}
+    b = price.get("bill")
+    if b and b.get("kwh"):
+        covered = [d for d in whole[1:] if b["start"] <= d <= b["end"]]
+        if covered:
+            mean = sum(sum(days[d].values()) for d in covered) / len(covered)
+            out["bill_share"] = round(mean * b["days"] / b["kwh"], 3)
+            out["bill_days_covered"] = len(covered)
+    return out
+
+
+def load_history(now=None):
+    # One end for all three: with each query taking its own time.time(), a second ticking over between them
+    # shifted one series by 1 s, energy() found no CPU or GPU sample for any hour and counted idle watts
+    # only, so the same day read 4.0, 4.8 or 5.8 kWh from one refresh to the next.
+    hours, end = 24 * 30, int(time.time() if now is None else now)
+    up, cpu, gpu = hourly(H_UP, hours, end), hourly(H_CPU, hours, end), hourly(H_GPU, hours, end, combine=add)
     return {"up": up, "cpu": cpu, "gpu": gpu}
 
 
@@ -196,7 +269,7 @@ def load_power():
         if name:
             governors[name] = r["metric"].get("governor")
 
-    price = os.environ.get("POWER_PRICE")
+    price = tariff(os.environ.get("POWER_TARIFF"), today)
     return {
         "now": {"w": round(sum(m["w"] for m in machines), 1), "machines": machines},
         "kwh": {"today": round(total(today.strftime("%Y-%m-%d")), 2), "d7": round(total(since(7)), 2),
@@ -204,5 +277,6 @@ def load_power():
         "days": [{"date": d[5:], "kwh": round(sum(days.get(d, {}).values()), 2),
                   "by": {k: round(v, 3) for k, v in days.get(d, {}).items()}} for d in last],
         "tips": tips(week, gpus, governors),
-        "price": {"per_kwh": float(price), "currency": os.environ.get("POWER_CURRENCY", "$")} if price else None,
+        "price": price,
+        "estimate": estimate(days, today, price) if price else None,
     }

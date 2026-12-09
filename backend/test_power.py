@@ -1,5 +1,6 @@
 """电量 card (power.py): power model, hourly energy by local day, and the saving rules. No network."""
 import datetime
+import json
 import unittest
 
 import power as P
@@ -52,6 +53,74 @@ class Power(unittest.TestCase):
         # a machine whose GPU is working is not idle
         busy = P.tips(week, [{"host": "ubuntu-5090", "machine": "ubuntu-5090", "model": "x", "util": 0.4, "w": 200}], {})
         self.assertEqual(busy, [])
+
+    def test_history_queries_share_one_end(self):
+        """energy() joins up, CPU and GPU by sample time: all three range queries must end together."""
+        seen = []
+
+        def fake_range(query, hours, step, end=None):
+            seen.append(end)
+            t = (end or 0) - 3600
+            return [{"metric": {"job": "pve-hosts", "instance": "pve02"}, "values": [[t, "1"]]}]
+
+        real, P.prom_range = P.prom_range, fake_range
+        try:
+            P.load_history(now=DAY + 0.9)
+        finally:
+            P.prom_range = real
+        self.assertEqual(seen, [DAY] * 3)
+
+    def test_tariff_backs_kwh_out_of_the_price(self):
+        raw = json.dumps({"per_kwh": 0.25, "fixed": 10, "until": "2027-02-28", "note": "Demo Residential Plan",
+                          "bill": {"start": "2026-10-04", "end": "2026-11-07", "amount": 170.00}})
+        got = P.tariff(raw, datetime.date(2026, 11, 8))
+        self.assertEqual((got["per_kwh"], got["source"], got["currency"], got["expired"]), (0.25, "tariff", "$", False))
+        self.assertEqual(got["bill"]["days"], 34)
+        self.assertTrue(got["bill"]["kwh_estimated"])
+        self.assertAlmostEqual(got["bill"]["kwh"], round((170.00 - 10) / 0.25, 1))
+        self.assertAlmostEqual(got["bill"]["avg_per_kwh"], round(170.00 / got["bill"]["kwh"], 4))
+        self.assertTrue(P.tariff(raw, datetime.date(2027, 3, 1))["expired"])
+
+    def test_tariff_backs_the_price_out_of_the_bill(self):
+        raw = json.dumps({"per_kwh": 0.4, "fixed": 10, "bill": {"start": "2026-10-04", "end": "2026-11-07",
+                                                                 "amount": 170.00, "kwh": 640}})
+        got = P.tariff(raw, datetime.date(2026, 11, 8))
+        self.assertEqual(got["source"], "bill")
+        self.assertEqual(got["per_kwh"], round(160 / 640, 4))  # the bill wins over the tariff price
+        self.assertFalse(got["bill"]["kwh_estimated"])
+        self.assertIsNone(got["until"])
+
+    def test_tariff_unset_or_broken(self):
+        today = datetime.date(2026, 11, 8)
+        for raw in (None, "", "not json", "[1]", '{"currency": "$"}', '{"per_kwh": 0}', '{"per_kwh": "x"}',
+                    '{"per_kwh": 0.4, "until": "soon"}', '{"per_kwh": 0.4, "bill": {"start": "2026-10-04"}}'):
+            self.assertIsNone(P.tariff(raw, today), raw)
+        # no tariff price but a bill with kWh: still a price
+        self.assertEqual(P.tariff('{"bill": {"start": "2026-11-01", "end": "2026-12-01", "amount": 40, "kwh": 100}}',
+                                  today)["per_kwh"], 0.4)
+
+    def test_estimate(self):
+        today = datetime.date(2026, 11, 8)
+        price = P.tariff(json.dumps({"per_kwh": 0.25, "fixed": 10, "bill": {
+            "start": "2026-10-04", "end": "2026-11-07", "amount": 170}}), today)  # 640 kWh
+        days = {}
+        for i in range(0, 31):  # 2026-10-09 (cut off by retention) .. today
+            d = (today - datetime.timedelta(days=30 - i)).isoformat()
+            days[d] = {"pve01": 2.0, "pve02": 1.0}
+        days["2026-10-09"] = {"pve01": 0.1}   # the partial first day is left out of the share
+        days["2026-11-08"] = {"pve01": 0.2}   # today is not over: left out of the daily mean
+        got = P.estimate(days, today, price)
+        self.assertEqual(got["day_kwh"], 3.0)
+        self.assertEqual(got["month_kwh"], 91.2)
+        self.assertEqual(got["month_cost"], 22.8)
+        self.assertEqual(got["bill_days_covered"], 29)  # 10-10 .. 11-07
+        self.assertEqual(got["bill_share"], round(3.0 * 34 / 640, 3))
+        # a missing day counts as nothing used that day
+        del days["2026-11-07"]
+        self.assertEqual(P.estimate(days, today, price)["day_kwh"], round(18 / 7, 2))
+        self.assertIsNone(P.estimate({}, today, price))
+        no_bill = P.tariff('{"per_kwh": 0.5}', today)
+        self.assertIsNone(P.estimate(days, today, no_bill)["bill_share"])
 
 
 if __name__ == "__main__":

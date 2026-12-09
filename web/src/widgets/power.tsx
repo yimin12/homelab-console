@@ -16,6 +16,51 @@ function money(d: PowerTopic, k: number) {
   return `${d.price.currency}${v < 10 ? v.toFixed(2) : Math.round(v)}`;
 }
 
+const md = (iso: string) => `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`;
+
+// 预估: what the homelab costs a month at the last 7 days' pace, and its share of the household bill.
+function Estimate({ d }: { d: PowerTopic }) {
+  const e = d.estimate, p = d.price;
+  if (!e || !p) return null;
+  const b = p.bill;
+  return (
+    <div className="inner flex flex-col gap-1 px-3 py-2">
+      <div className="flex items-baseline justify-between gap-2 text-[12px]" title={`最近 7 天平均每天 ${kwh(e.day_kwh)}，按 30.4 天算`}>
+        <span className="text-faint">每月约</span>
+        <span className="num truncate text-ink">{kwh(e.month_kwh)}<span className="ml-2 text-violet">{money(d, e.month_kwh)}</span></span>
+      </div>
+      {b && e.bill_share != null && (
+        <div className="flex items-baseline justify-between gap-2 text-[12px]"
+          title={`账单 ${md(b.start)}–${md(b.end)}（${b.days} 天）${p.currency}${b.amount} ≈ ${kwh(b.kwh ?? 0)}${b.kwh_estimated ? "（按费率反推）" : ""}；`
+            + `homelab 按这期里 Prometheus 还有的 ${e.bill_days_covered} 天折算`}>
+          <span className="text-faint">占电费</span>
+          <span className="num truncate text-ink">约 {Math.round(e.bill_share * 100)}%
+            <span className="ml-2 text-faint">这期 {p.currency}{Math.round(e.bill_share * (b.amount - p.fixed))}/{p.currency}{Math.round(b.amount)}</span>
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PriceNote({ d }: { d: PowerTopic }) {
+  const p = d.price;
+  if (!p) return null;
+  const b = p.bill;
+  return (
+    <>
+      {" "}电价 {p.currency}{p.per_kwh.toFixed(3)}/kWh
+      {p.source === "bill" ? "（由账单反推：扣掉固定费后除以用电量）" : ""}{p.note ? `：${p.note}` : ""}
+      {p.until ? `，${p.expired ? "已过" : "有效到"} ${p.until}` : ""}。
+      {b && b.kwh != null && (
+        <>账单 {md(b.start)}–{md(b.end)} 共 {p.currency}{b.amount}，{b.kwh_estimated ? "反推约" : ""} {Math.round(b.kwh)} kWh
+          {p.fixed ? `（含 ${p.currency}${p.fixed} 固定费，平均 ${p.currency}${b.avg_per_kwh?.toFixed(3)}/kWh）` : ""}。</>
+      )}
+      费用只算用电部分，固定费不随 homelab 变化。
+    </>
+  );
+}
+
 function Machines({ d, color }: { d: PowerTopic; color: (n: string) => string }) {
   const max = Math.max(1, ...d.now.machines.map((m) => m.w));
   return (
@@ -92,7 +137,13 @@ export function PowerCard({ d }: { d: PowerTopic | undefined }) {
   const year = (k: number | null) => (k != null && d.price ? `一年约 ${money(d, k)}` : null);
   return (
     <Card id="res-power" label="电量 // 估算 + 显卡实测" className="lg:col-span-12"
-      aside={<span className="num text-[11px] text-faint">{d.price ? `${d.price.currency}${d.price.per_kwh}/kWh` : "未设电价"}{d.stale ? " · 数据过期" : ""}</span>}>
+      aside={
+        <span className="num text-[11px] text-faint" title={d.price?.note || undefined}>
+          {d.price ? `${d.price.currency}${d.price.per_kwh.toFixed(3)}/kWh` : "未设电价"}
+          {d.price?.expired && <span className="text-amber"> · 电价已过期</span>}
+          {d.stale ? " · 数据过期" : ""}
+        </span>
+      }>
       <div className="grid grid-cols-1 gap-5 md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.3fr)_minmax(0,1.3fr)]">
         <div className="flex min-w-0 flex-col gap-2">
           <div className="text-[11px] text-faint">现在约</div>
@@ -105,6 +156,7 @@ export function PowerCard({ d }: { d: PowerTopic | undefined }) {
               </div>
             ))}
           </div>
+          <Estimate d={d} />
         </div>
         <Machines d={d} color={color} />
         <Days d={d} color={color} />
@@ -125,7 +177,7 @@ export function PowerCard({ d }: { d: PowerTopic | undefined }) {
       )}
       <div className="mt-3 text-[10px] leading-relaxed text-faint">
         没有电表：整机功率 = 空载功率 + 满载增量 × CPU 占用（按硬件估算，不是实测），加上 nvidia-smi 实测的显卡功率；
-        关机的时间不计。不含路由器、交换机和 TrueNAS 的 USB 硬盘，也不含随身用的 MacBook。
+        关机的时间不计。不含路由器、交换机和 TrueNAS 的 USB 硬盘，也不含随身用的 MacBook。<PriceNote d={d} />
       </div>
     </Card>
   );
