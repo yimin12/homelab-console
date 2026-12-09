@@ -90,18 +90,20 @@ class Policy(unittest.TestCase):
         # folders named for credential files are hidden; ordinary folders that only look like a blocked file are not
         for p in [".envs/.production/.postgres", "kubeconfig/prod.yaml", "cookies/site.json", "my.env.d/a.txt", ".env.d/db.conf"]:
             self.assertTrue(F.blocked(p), p)
-        for p in ["price_history/AAPL.csv", "chat_history/2026.md", ".env/lib/site.py", "web data/index.html",
-                  "web/node_modules/cookie/index.js", "web/src/cookie/consent.tsx", "web/src/use-cookies.ts"]:
+        for p in ["price_history/AAPL.csv", "chat_history/2026.md", "web/node_modules/cookie/index.js",
+                  "web/src/cookie/consent.tsx", "web/src/use-cookies.ts", "Recipes/christmas-cookies.txt"]:
             self.assertFalse(F.blocked(p), p)
-        for p in ["Library/Cookies/HSTS.plist", "Library/Cookies/Cookies.binarycookies", "Downloads/youtube.com_cookies.txt",
-                  "proj/cookies.json", "Downloads/x.binarycookies"]:
+        for p in ["Library/Cookies/HSTS.plist", "Library/Cookies/Cookies.binarycookies", "Downloads/www.youtube.com_cookies.txt",
+                  "proj/cookies.json", "Downloads/x.binarycookies", "Downloads/site.cookies.json",
+                  # folders named like a credential file hide what they hold (only *_history folders are ordinary)
+                  ".env/lib/site.py", "proj/.env/production", "svc/.env.production/db", "deploy/.environments/prod.yaml",
+                  "backup/id_rsa/part1", "vpn/office.ovpn/ca.crt", "web data/index.html"]:
             self.assertTrue(F.blocked(p), p)
-        # a folder's own name is judged by the folder rules (as copies judge it); its credential files are not shown
-        for p in ["Documents/price_history", "proj/.env", "Library/Application Support/Google/Chrome/Default/Web Data"]:
+        # a folder's own name is judged by the folder rules (as copies judge it)
+        for p in ["Documents/price_history", "Documents/chat_history"]:
             self.assertFalse(F.blocked(p, True), p)
             self.assertTrue(F.blocked(p, None), p)
-        self.assertTrue(F.blocked("proj/.env", False))
-        for p in ["proj/cookies", "proj/kubeconfig", "proj/.envs", "proj/tokens"]:
+        for p in ["proj/cookies", "proj/kubeconfig", "proj/.envs", "proj/tokens", "proj/.env", "a/Web Data"]:
             self.assertTrue(F.blocked(p, True), p)
         # a skills pool (nas-skills: <source>/<skill>/…): the skill-folder file rule two folders down
         self.assertTrue(F.blocked("claude/nb/data/browser_state/state.json", pool=True))
@@ -455,11 +457,13 @@ class Policy(unittest.TestCase):
         write(os.path.join(root, "fn", ".env", "lib", "site.py"), "x")
         write(os.path.join(root, "fn", "secret.env"), "x")
         nas = F.STORAGES["nas"]
+        write(os.path.join(root, "fn", "id_rsa"), "k")
+        write(os.path.join(root, "fn", "plain", ".env"), "TOKEN=1")
         names = [e["name"] for e in F.list_dir(nas, "fn", True)]
-        self.assertEqual(sorted(names), [".env", "price_history"])
+        self.assertEqual(sorted(names), ["plain", "price_history"])
         self.assertEqual(F.resolve("nas", "fn/price_history")[1], "fn/price_history")
-        self.assertEqual(F.resolve("nas", "fn/.env")[1], "fn/.env")
-        for p in ["fn/secret.env", "fn/gone.env", "fn/price_history/.env"]:
+        # existing files and the .env folder: still refused (only a folder passes the kind check)
+        for p in ["fn/secret.env", "fn/gone.env", "fn/price_history/.env", "fn/.env", "fn/id_rsa", "fn/plain/.env"]:
             with self.assertRaises(F.Blocked, msg=p):
                 F.resolve("nas", p)
         batch = F.trash_batch()
@@ -493,22 +497,80 @@ class Policy(unittest.TestCase):
         finally:
             F.real_entries = real
 
+    def test_pool_storages_hide_skill_state_everywhere(self):
+        root = self.tmp.name
+        F.STORAGES["pool"] = {"id": "pool", "type": "local", "root": root, "skills": True}
+        for n in ["SKILL.md", "scripts/run.sh", "data/state.json", "NOTES"]:
+            write(os.path.join(root, "claude", "nb", n), "x")
+        pool = F.STORAGES["pool"]
+        self.assertEqual(sorted(e["name"] for e in F.list_dir(pool, "claude/nb", True)), ["SKILL.md", "data", "scripts"])
+        self.assertEqual(F.list_dir(pool, "claude/nb/data", True), [])
+        out, unreadable = [], []
+        F.zip_walk(pool, "claude", True, out, 1000, unreadable)
+        self.assertEqual(sorted(e[0] for e in out if not e[1]), ["nb/SKILL.md", "nb/scripts/run.sh"])
+        rules = F.index_rules(pool)
+        self.assertTrue(rules("claude/nb/data/state.json") and rules("claude/nb/NOTES"))
+        self.assertFalse(rules("claude/nb/SKILL.md"))
+        with self.assertRaises(FileNotFoundError):  # check_no_links reports protected paths as missing
+            F.check_no_links(pool, "claude/nb/data/state.json", want_dir=False)
+        F.check_no_links(pool, "claude/nb/SKILL.md", want_dir=False)
+        F.STORAGES["nas"]["readonly"] = False
+        with self.assertRaises(F.Blocked):
+            F.plan_transfer("t", {"op": "copy", "items": [{"s": "pool", "p": "claude/nb/data/state.json"}], "dst": {"s": "nas", "p": ""}})
+
     def test_case_only_rename_over_sftp_goes_through_a_temporary_name(self):
         """rclone would take the twin for an up-to-date copy and delete the only one (case-insensitive disk)."""
         calls = []
         rc, forget = F.rc, F.forget
-        F.rc = lambda method, args, timeout=30: calls.append((method, args.get("srcRemote"), args.get("dstRemote"))) or {}
+        F.rc = lambda method, args, timeout=30: calls.append((method, args.get("srcRemote") or args.get("srcFs"),
+                                                              args.get("dstRemote") or args.get("dstFs"))) or {}
         F.forget = lambda sid: None
+        box = {"id": "x", "type": "sftp", "root": "/home/u"}
+        kind, exposes = F.kind_of, F.exposes_blocked
+        F.kind_of = lambda s, rel: None
+        F.exposes_blocked = lambda s, a, b: False
         try:
-            F.same_storage_rename({"id": "x", "type": "sftp", "root": "/home/u"}, "d/Report.pdf", "d/report.pdf", False)
-            F.same_storage_rename({"id": "x", "type": "sftp", "root": "/home/u"}, "d/a.pdf", "d/b.pdf", False)
+            F.same_storage_rename(box, "d/Report.pdf", "d/report.pdf", False)
+            F.same_storage_rename(box, "d/a.pdf", "d/b.pdf", False)
+            F.same_storage_rename(box, "e/Photos", "e/photos", True)  # a folder too
         finally:
-            F.rc, F.forget = rc, forget
-        self.assertEqual([c[0] for c in calls], ["operations/movefile"] * 3)
+            F.rc, F.forget, F.kind_of, F.exposes_blocked = rc, forget, kind, exposes
+        self.assertEqual([c[0] for c in calls], ["operations/movefile"] * 3 + ["sync/move"] * 2)
         self.assertEqual(calls[0][1], "Report.pdf")
-        self.assertTrue(calls[0][2].startswith(".filehub-rename-"))
+        self.assertTrue(calls[0][2].startswith("filehub-rename-"))
         self.assertEqual((calls[1][1], calls[1][2]), (calls[0][2], "report.pdf"))
         self.assertEqual(calls[2][1:], ("a.pdf", "b.pdf"))
+        self.assertIn("filehub-rename-", calls[3][2])
+        self.assertTrue(calls[4][2].endswith("e/photos"))
+
+    def test_case_only_rename_failures_put_it_back_or_say_where_it_is(self):
+        box = {"id": "x", "type": "sftp", "root": "/home/u"}
+        rc, forget, kind, exposes = F.rc, F.forget, F.kind_of, F.exposes_blocked
+        calls, fail = [], {"n": 0}
+
+        def fake(method, args, timeout=30):
+            calls.append((args.get("srcRemote"), args.get("dstRemote")))
+            if len(calls) in fail["at"]:
+                raise IOError("connection lost")
+            return {}
+        F.rc, F.forget = fake, (lambda sid: None)
+        F.kind_of = lambda s, rel: "file" if "filehub-rename-" in rel else None
+        try:
+            fail["at"] = {2}  # the second step fails: put back
+            with self.assertRaisesRegex(IOError, "名字没有变"):
+                F.same_storage_rename(box, "d/Report.pdf", "d/report.pdf", False)
+            self.assertEqual((calls[2][0], calls[2][1]), (calls[0][1], "Report.pdf"))
+            calls.clear()
+            fail["at"] = {2, 3}  # and putting back fails too: say where it is
+            with self.assertRaisesRegex(IOError, "现在叫 filehub-rename-"):
+                F.same_storage_rename(box, "d/Report.pdf", "d/report.pdf", False)
+            F.exposes_blocked = lambda s, a, b: True  # ".config" -> tmp would expose ".config/gh"
+            calls.clear()
+            with self.assertRaises(F.Refused):
+                F.same_storage_rename(box, ".config", ".Config", True)
+            self.assertEqual(calls, [])
+        finally:
+            F.rc, F.forget, F.kind_of, F.exposes_blocked = rc, forget, kind, exposes
 
     def test_clash_prefers_the_exact_name(self):
         """Twins the disk keeps apart (file.txt, fıle.txt): the exact one is the target, not the first twin."""
@@ -771,7 +833,7 @@ class SkillReads(unittest.TestCase):
         F.STORAGES.clear()
         F.STORAGES.update({"a": {"id": "a", "type": "local", "root": self.a, "readonly": False, "kind": "host", "home": True}})
         F.open_db(os.path.join(self.tmp, "state", "fh.db"))
-        for n in ["SKILL.md", "cookies.txt"]:
+        for n in ["SKILL.md", "cookies.txt", "data/state.json"]:
             write(os.path.join(self.a, ".claude", "skills", "x", n), "x")
         write(os.path.join(self.a, ".trash", "b1", "notes.md"), "n")
         write(os.path.join(self.a, "proj", "environment", "notes.md"), "n")
@@ -795,6 +857,10 @@ class SkillReads(unittest.TestCase):
         return r.status, r.getheader("X-Write-Blocked")
 
     def test_state_file_is_403_and_audited(self):
+        self.assertEqual(self.get(".claude/skills/x/data/state.json"), (403, None))  # only the skill rule hides it
+        row = F.audit_view()[0]
+        self.assertEqual((row["action"], row["path"], row["result"]), ("file", ".claude/skills/x/data/state.json", "blocked"))
+        self.assertEqual(self.get(".claude/skills/x/data"), (400, None))  # a folder: not a file, not a block
         self.assertEqual(self.get(".claude/skills/x/cookies.txt"), (403, None))
         row = F.audit_view()[0]
         self.assertEqual((row["action"], row["path"], row["result"]), ("file", ".claude/skills/x/cookies.txt", "blocked"))
@@ -899,6 +965,26 @@ class Transfers(unittest.TestCase):
     def tree(self, root):
         return sorted(os.path.relpath(os.path.join(dp, f), root) for dp, _, fs in os.walk(root) for f in fs)
 
+    def test_copies_out_of_a_skills_pool_carry_docs_and_code_only(self):
+        F.STORAGES["a"]["skills"] = True
+        try:
+            for n in ["SKILL.md", "scripts/run.sh", "data/state.json", "NOTES"]:
+                write(os.path.join(self.a, "claude", "nb", n), "x")
+            for src in ["claude/nb", "claude"]:
+                os.makedirs(os.path.join(self.b, src.replace("/", "_")))
+                [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": src}], "dst": {"s": "b", "p": src.replace("/", "_")}}))
+                self.assertEqual(job["state"], "done", job.get("error"))
+                got = self.tree(os.path.join(self.b, src.replace("/", "_")))
+                self.assertEqual(sorted(g.split("nb/")[-1] for g in got), ["SKILL.md", "scripts/run.sh"], got)
+        finally:
+            F.STORAGES["a"].pop("skills")
+
+    def test_copy_of_a_folder_named_like_a_history_file(self):
+        write(os.path.join(self.a, "Documents", "price_history", "AAPL.csv"), "1")
+        [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "Documents/price_history"}], "dst": {"s": "b", "p": ""}}))
+        self.assertEqual(job["state"], "done", job.get("error"))
+        self.assertEqual(self.tree(os.path.join(self.b, "price_history")), ["AAPL.csv"])
+
     def test_copy_dir_skips_credentials(self):
         write(os.path.join(self.a, "proj", "readme.md"), "hi")
         write(os.path.join(self.a, "proj", "sub", "data.csv"), "1,2")
@@ -912,6 +998,7 @@ class Transfers(unittest.TestCase):
         self.assertEqual(job["state"], "done", job.get("error"))
         self.assertEqual(self.tree(os.path.join(self.b, "proj")), ["readme.md", "sub/data.csv"])
         self.assertEqual(job["left_out"], 4)  # .git/config, .ENV, id_rsa, server.pem: the job says so
+        self.assertEqual(next(j for j in F.jobs_view() if j["id"] == job["id"])["left_out"], 4)  # and the page gets it
         self.assertIn("4 个文件没有复制", F.audit_view()[0]["detail"])
         self.assertTrue(os.path.isdir(os.path.join(self.b, "proj", "empty")))
         self.assertTrue(os.path.exists(os.path.join(self.a, "proj", "readme.md")))  # a copy keeps the source
@@ -1043,7 +1130,7 @@ class Transfers(unittest.TestCase):
         for n in [".envs/.production/.postgres", "kubeconfig/prod.yaml", "cookies/site.json", ".env.d/db.conf", "ctl\nname/a.md"]:
             self.assertTrue(F.blocked("Documents/" + n), repr(n))
         ordinary = ["app-2026-12-09T10:30:00.log", "foo_1.2-1~22.04_amd64.deb", "photo~2.jpg", "Acme Ltd./x.md",
-                    "a\\b.txt", "..\\..\\Startup\\evil.bat", "price_history/AAPL.csv", ".env/lib/site.py"]
+                    "a\\b.txt", "..\\..\\Startup\\evil.bat", "price_history/AAPL.csv"]
         for n in ordinary:
             write(os.path.join(self.a, "Documents", n), "x")
         # Into a Windows storage the aliases stay behind too; anywhere else they are ordinary names.
@@ -1054,7 +1141,7 @@ class Transfers(unittest.TestCase):
             F.STORAGES["b"].pop("windows")
         self.assertEqual(job["state"], "done", job.get("error"))
         self.assertEqual(self.tree(os.path.join(self.b, "backup", "Documents")),
-                         [".env/lib/site.py", "foo_1.2-1~22.04_amd64.deb", "notes.md", "price_history/AAPL.csv", "sub/ok.py"])
+                         ["foo_1.2-1~22.04_amd64.deb", "notes.md", "price_history/AAPL.csv", "sub/ok.py"])
         os.makedirs(os.path.join(self.b, "plain"))
         [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "Documents"}], "dst": {"s": "b", "p": "plain"}}))
         self.assertEqual(job["state"], "done", job.get("error"))

@@ -113,7 +113,7 @@ BLOCKED_FILES = re.compile(
     r"^(\.homelab.*|\.env(\..*)?|\.credentials\.json|\.claude\.json|\.netrc|\.git-credentials|\.npmrc|\.pypirc|"
     r"\.vault-token|\.pgpass|\.my\.cnf|id_(rsa|dsa|ecdsa|ed25519)(-cert)?(\.pub)?|.*\.(pem|key|p12|pfx|kdbx|keychain-db)|"
     r"auth\.json|credentials(\.json)?|secrets?\.(json|ya?ml|toml)|kubeconfig|.*\.tfstate(\.backup)?|"
-    r"terraform\.tfvars|.*\.ovpn|wg\d*\.conf|.*_history|\.(bash|zsh)rc|\.profile|\.zshenv|\.zprofile|\.bash_profile|\.bash_login|login data|cookies(\.sqlite)?|.*\.binarycookies|(.*[._-])?cookies\.(txt|json|db)|web data|key[34]\.db|logins\.json|"
+    r"terraform\.tfvars|.*\.ovpn|wg\d*\.conf|.*_history|\.(bash|zsh)rc|\.profile|\.zshenv|\.zprofile|\.bash_profile|\.bash_login|login data|cookies(\.sqlite)?|.*\.binarycookies|(.*_)?cookies\.(txt|json|db)|.*\.cookies\.json|web data|key[34]\.db|logins\.json|"
     # Exact file names and kinds (ignoring case): env files with any suffix (.env*, .envrc*, *.env, *.env.*),
     # key and key-store files, .terraformrc, .claude.json* and .credentials.json* (backups too), wallets.
     r"\.env.*|.*\.env|.*\.env[._-].*|.*\.(keyring|jks|keystore|gpg|age|asc|kdb|1pux|ppk|wallet)|\.s3cfg|\.boto|\.dockercfg|\.htpasswd|"
@@ -122,6 +122,12 @@ BLOCKED_FILES = re.compile(
 # "env.d", a "kubeconfig/" or "cookies/" folder such as ~/Library/Cookies): hidden with all they hold. Only
 # these: all of BLOCKED_FILES as folder names hid "price_history/", "chat_history/" and a virtualenv called
 # ".env" (Fable 2026-12-09), and the singular "cookie" is an npm package (node_modules/cookie, code-review).
+# Folders named like a credential file (".env.production/", ".environments/", "id_rsa/", "office.ovpn/", a
+# ".env/" holding env files): hidden with all they hold, as at the start of this branch, except "*_history"
+# ("price_history/", "chat_history/": ordinary data; code-review 2026-12-09). A virtualenv called ".env" is
+# hidden with them (it does not move to another machine anyway; a copy says what it left out; Fable).
+BLOCKED_FILE_FOLDERS = re.compile(BLOCKED_FILES.pattern.replace("|.*_history|", "|"), re.I)
+assert BLOCKED_FILE_FOLDERS.pattern != BLOCKED_FILES.pattern
 BLOCKED_FOLDER_NAMES = re.compile(r"^(\.envs|\.?env\.d|.+\.env\.d|kubeconfigs?|cookies)$", re.I)
 # Credential words, in any path component (folders too), after QA rounds 2 and 3 (2026-11-07). Names are
 # matched whole and ignoring case, and "." "-" "_" and space all separate words, so dotted macOS bundle
@@ -302,8 +308,7 @@ def blocked(rel, is_dir=False, home=False, pool=False):
     home: the storage is a host's home (is_home), where .claude / .codex skill folders are readable; the
     default keeps them blocked. pool: a skills pool (is_pool), where every file two folders down is a
     skill's (nas-skills: <source>/<skill>/…). A folder's own name gets the folder rules only (rclone's file
-    rules do not match folders): "price_history/" or a virtualenv ".env/" show, their credential files do
-    not. Components are fold()ed: on APFS ".ſſh" is ".ssh" (QA 2026-12-09)."""
+    rules do not match folders), BLOCKED_FILE_FOLDERS among them: "price_history/" shows, ".env/" does not. Components are fold()ed: on APFS ".ſſh" is ".ssh" (QA 2026-12-09)."""
     orig = [p for p in rel.split("/") if p]
     if CONTROL.search(rel):  # names with control characters: Python's "$" and RE2 (rclone) disagree on them
         return True
@@ -319,7 +324,8 @@ def blocked(rel, is_dir=False, home=False, pool=False):
     for p in (orig if is_dir else orig[:-1]):  # folders: a credential word hides everything below them,
         # and so does a folder named for credentials kept as files (BLOCKED_FOLDER_NAMES; Fable 2026-12-09)
         if CRED_WORDS.match(p) or CRED_WORDS.match(fold(p)) or CAMEL_WORDS.match(p) \
-                or BLOCKED_FOLDER_NAMES.match(p) or BLOCKED_FOLDER_NAMES.match(fold(p)):
+                or BLOCKED_FOLDER_NAMES.match(p) or BLOCKED_FOLDER_NAMES.match(fold(p)) \
+                or BLOCKED_FILE_FOLDERS.match(p) or BLOCKED_FILE_FOLDERS.match(fold(p)):
             return True
     if is_dir is False and (in_skill_dir(parts, anywhere=True) or (pool and len(parts) > 2)) \
             and not skill_ext_ok(orig[-1]):  # skill folders: docs, code, media
@@ -356,7 +362,7 @@ def resolve(sid, path):
             raise ValueError("bad path")
     if blocked(rel, is_dir=None, home=is_home(s), pool=is_pool(s)):  # a folder or a file: the read checks again with the kind
         # The file rules hid the last name; a folder of that name is judged by the folder rules, as listings
-        # and copies judge it ("price_history/", a virtualenv ".env/"; code-review 2026-12-09).
+        # and copies judge it ("price_history/"; code-review 2026-12-09).
         if blocked(rel, is_dir=True, home=is_home(s), pool=is_pool(s)) or kind_or_none(s, rel) != "dir":
             raise Blocked("blocked path")
     return s, rel
@@ -814,7 +820,7 @@ def rclone_filter(skill=False, src="", windows=False):
     def lit(path):  # a literal folder path as a case-insensitive regex (RE2 rejects escaped spaces)
         return "{{(?i)" + re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", path) + "}}"
     folders = [lit(d) for d in sorted(BLOCKED_DIRS)] + [lit("/".join(p)) for p in WRITE_BLOCKED_DIRS]
-    folders += [rx(BLOCKED_COMPONENT), rx(CRED_WORDS), rx(CAMEL_WORDS, ""), rx(BLOCKED_FOLDER_NAMES)]
+    folders += [rx(BLOCKED_COMPONENT), rx(CRED_WORDS), rx(CAMEL_WORDS, ""), rx(BLOCKED_FOLDER_NAMES), rx(BLOCKED_FILE_FOLDERS)]
     rules = ["- " + f + "/**" for f in folders]                      # 1. blocked folders, all they hold
     # ... and files named like a BLOCKED_DIRS entry: blocked() judges every component, a file's name too
     # (".config/hub" is hub's token file, a worktree's ".git" a file). code-review 2026-12-09.
@@ -866,6 +872,10 @@ def open_db(path):
                " path TEXT, dst_storage TEXT, dst_path TEXT, result TEXT, detail TEXT)")
     DB.execute("CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, created INTEGER, user TEXT, op TEXT, spec TEXT,"
                " state TEXT, phase TEXT, error TEXT, bytes INTEGER, total INTEGER, started INTEGER, finished INTEGER)")
+    try:
+        DB.execute("ALTER TABLE jobs ADD COLUMN left_out INTEGER")  # databases from before the column
+    except sqlite3.OperationalError:
+        pass
 
 
 def audit(user, action, sid, rel, result, dst_sid=None, dst_rel=None, detail=None):
@@ -907,9 +917,9 @@ def notify():
 
 def save_job(job):
     with DB_LOCK:
-        DB.execute("UPDATE jobs SET state=?, phase=?, error=?, bytes=?, total=?, started=?, finished=? WHERE id=?",
+        DB.execute("UPDATE jobs SET state=?, phase=?, error=?, bytes=?, total=?, started=?, finished=?, left_out=? WHERE id=?",
                    (job["state"], job.get("phase"), job.get("error"), job.get("bytes", 0), job.get("total", 0),
-                    job.get("started"), job.get("finished"), job["id"]))
+                    job.get("started"), job.get("finished"), job.get("left_out"), job["id"]))
     notify()
 
 
@@ -929,10 +939,11 @@ def new_job(user, op, spec):
 def load_jobs():
     """On start: show the last jobs, and queue again what a restart interrupted (rclone skips finished files)."""
     with DB_LOCK:
-        rows = DB.execute("SELECT id,created,user,op,spec,state,phase,error,bytes,total,started,finished FROM jobs"
+        rows = DB.execute("SELECT id,created,user,op,spec,state,phase,error,bytes,total,started,finished,left_out FROM jobs"
                           " ORDER BY id DESC LIMIT 50").fetchall()
     for r in reversed(rows):
-        job = dict(zip(("id", "created", "user", "op", "spec", "state", "phase", "error", "bytes", "total", "started", "finished"), r))
+        job = dict(zip(("id", "created", "user", "op", "spec", "state", "phase", "error", "bytes", "total", "started", "finished",
+                        "left_out"), r))
         job["spec"] = json.loads(job["spec"])
         JOBS[job["id"]] = job
         if job["state"] in ("queued", "running"):
@@ -950,7 +961,7 @@ def jobs_view(now=None):
                         or (j.get("finished") or j.get("created") or 0) >= cutoff),
                        key=lambda j: j["id"], reverse=True)[:40]
         return [{k: j.get(k) for k in ("id", "created", "user", "op", "state", "phase", "error", "bytes", "total", "speed",
-                                       "eta", "current", "started", "finished", "spec")} for j in items]
+                                       "eta", "current", "started", "finished", "spec", "left_out")} for j in items]
 
 
 def job_worker():
@@ -1093,13 +1104,22 @@ def same_storage_rename(s, src, dst, is_dir):
             and disk_key(posixpath.basename(src)) == disk_key(posixpath.basename(dst)):
         # Only the case (or normalisation) changes. On a case-insensitive disk rclone finds src when it looks
         # for dst, takes it for an up-to-date copy and deletes src: the only copy (code-review 2026-12-09).
-        tmp = (posixpath.dirname(src) + "/.filehub-rename-" + secrets.token_hex(6)).lstrip("/")
-        same_storage_rename(s, src, tmp, is_dir)
-        forget(s["id"])
+        tmp = (posixpath.dirname(src) + "/filehub-rename-" + secrets.token_hex(6)).lstrip("/")
+        if is_dir and exposes_blocked(s, src, tmp):  # ".config" -> tmp would turn ".config/gh" into "tmp/gh" (Fable)
+            raise Refused("只改大小写的改名要经过一个临时名，会让这个文件夹里受保护的内容露出来：请在主机上改")
         try:
+            same_storage_rename(s, src, tmp, is_dir)
+            forget(s["id"])
             same_storage_rename(s, tmp, dst, is_dir)
-        except Exception as e:  # noqa: BLE001 - say where the item is now
-            raise IOError(f"改名只完成了一半：现在叫 {posixpath.basename(tmp)}（{str(e)[:200]}）") from None
+        except Exception as e:  # noqa: BLE001 - put it back, or say where it is
+            forget(s["id"])
+            if kind_or_none(s, tmp) is None:  # nothing under the temporary name
+                raise
+            try:
+                same_storage_rename(s, tmp, src, is_dir)
+            except Exception:  # noqa: BLE001
+                raise IOError(f"改名只完成了一半：现在叫 {posixpath.basename(tmp)}（{str(e)[:200]}）") from None
+            raise IOError(f"改名没有完成，名字没有变（{str(e)[:200]}）") from None
         return
     if s["type"] == "local":
         a, b = os.path.join(s["root"], src), os.path.join(s["root"], dst)
