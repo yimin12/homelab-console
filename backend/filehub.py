@@ -118,6 +118,10 @@ BLOCKED_FILES = re.compile(
     # key and key-store files, .terraformrc, .claude.json* and .credentials.json* (backups too), wallets.
     r"\.env.*|.*\.env|.*\.env[._-].*|.*\.(keyring|jks|keystore|gpg|age|asc|kdb|1pux|ppk|wallet)|\.s3cfg|\.boto|\.dockercfg|\.htpasswd|"
     r"\.git-credentials.*|\.terraformrc|terraform\.rc|\.claude\.json.*|\.credentials\.json.*|wallet\.dat)$", re.I)
+# Folders named for the credential files they hold (cookiecutter's ".envs/.production/.postgres", an
+# "env.d", a "kubeconfig/" or "cookies/" folder): hidden with all they hold. Only these: all of BLOCKED_FILES
+# as folder names hid "price_history/", "chat_history/" and a virtualenv called ".env" (Fable 2026-12-09).
+BLOCKED_FOLDER_NAMES = re.compile(r"^(\.envs|\.?env\.d|.+\.env\.d|kubeconfigs?|cookies?)$", re.I)
 # Credential words, in any path component (folders too), after QA rounds 2 and 3 (2026-11-07). Names are
 # matched whole and ignoring case, and "." "-" "_" and space all separate words, so dotted macOS bundle
 # names count: com.apple.Passwords, com.apple.PlatformSSOToken, com.apple.CryptoTokenKit.
@@ -199,7 +203,12 @@ def in_skill_dir(parts, any_case=False, anywhere=False):
 
 def is_windows(s):
     """A Windows host's storage ("windows": true, or a drive-letter root such as "/C:/Users/…")."""
-    return s.get("windows") is True or bool(re.match(r"/?[A-Za-z]:(/|$)", s.get("root") or ""))
+    return s.get("windows") is True or bool(re.match(r"/?[A-Za-z]:([/\\]|$)", s.get("root") or ""))
+
+
+def same_key(s):
+    """How the storage's disk compares two names: NTFS upper-cases ("ı" is "I"), APFS / ext4 do not."""
+    return fold if is_windows(s) else disk_key
 
 
 def is_home(s):
@@ -295,9 +304,9 @@ def blocked(rel, is_dir=False, home=False):
     if any(BLOCKED_COMPONENT.match(p) or BLOCKED_COMPONENT.match(o.lower()) for p, o in zip(parts, orig)):  # password managers, key stores
         return True
     for p in (orig if is_dir else orig[:-1]):  # folders: a credential word hides everything below them,
-        # and so does a folder named like a blocked file (".envs", "kubeconfig/", "cookies/"; Fable 2026-12-09)
+        # and so does a folder named for credentials kept as files (BLOCKED_FOLDER_NAMES; Fable 2026-12-09)
         if CRED_WORDS.match(p) or CRED_WORDS.match(fold(p)) or CAMEL_WORDS.match(p) \
-                or BLOCKED_FILES.match(p) or BLOCKED_FILES.match(fold(p)):
+                or BLOCKED_FOLDER_NAMES.match(p) or BLOCKED_FOLDER_NAMES.match(fold(p)):
             return True
     if is_dir is False and in_skill_dir(parts, anywhere=True) and not skill_ext_ok(orig[-1]):  # skill folders: docs, code, media
         return True
@@ -386,7 +395,8 @@ def check_no_links(s, rel, want_dir):
             # every request.
             if CAMEL_HINT.search(fold(part)):
                 entries = os.listdir(cur)
-                real = part if part in entries else next((n for n in entries if disk_key(n) == disk_key(part)), None)
+                key = same_key(s)
+                real = part if part in entries else next((n for n in entries if key(n) == key(part)), None)
                 if real is None:
                     raise FileNotFoundError
                 real_rel = "/".join(real_parts + [real])
@@ -716,8 +726,9 @@ def clash_entry(s, rel, allow=None):
         names = dict(real_entries(s, parent, fresh=True))
         for n in sftp_links(s, parent):  # rclone's listing leaves links out: put them back as links
             names.setdefault(n, None)
+    key = same_key(s)
     for n, d in sorted(names.items(), key=lambda x: x[0] != name):  # the exact name first, then twins
-        if disk_key(n) == disk_key(name) and n != allow:  # the same "same name" as the disk's (case, NFKC)
+        if key(n) == key(name) and n != allow:  # the same "same name" as the disk's (case, NFKC; NTFS: upper)
             if d is None:
                 raise Refused("目标是符号链接")
             if n != name and blocked((parent + "/" + n).lstrip("/"), is_dir=bool(d)):
@@ -766,7 +777,7 @@ def rclone_filter(skill=False, src="", windows=False):
     def lit(path):  # a literal folder path as a case-insensitive regex (RE2 rejects escaped spaces)
         return "{{(?i)" + re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", path) + "}}"
     folders = [lit(d) for d in sorted(BLOCKED_DIRS)] + [lit("/".join(p)) for p in WRITE_BLOCKED_DIRS]
-    folders += [rx(BLOCKED_COMPONENT), rx(CRED_WORDS), rx(CAMEL_WORDS, ""), rx(BLOCKED_FILES)]
+    folders += [rx(BLOCKED_COMPONENT), rx(CRED_WORDS), rx(CAMEL_WORDS, ""), rx(BLOCKED_FOLDER_NAMES)]
     rules = ["- " + f + "/**" for f in folders]                      # 1. blocked folders, all they hold
     # ... and files named like a BLOCKED_DIRS entry: blocked() judges every component, a file's name too
     # (".config/hub" is hub's token file, a worktree's ".git" a file). code-review 2026-12-09.
@@ -781,11 +792,12 @@ def rclone_filter(skill=False, src="", windows=False):
     # Names no copy carries, folders and files, ahead of everything: control characters (as rclone shows
     # them: control pictures; blocked() hides both). Into a Windows storage also the names NTFS resolves to
     # another one, which resolve() refuses in requests: a trailing dot or space, an 8.3 short name
-    # ("STARTM~1"), ":". Inside a copied tree they would land on the real folder (".git." = ".git"). Only
+    # ("STARTM~1"), ":", and a backslash (Fable 2026-12-09). Inside a copied tree they would land on the real folder (".git." = ".git"). Only
     # there: elsewhere "10:30.log" or "pkg~22.04.deb" are ordinary names (code-review 2026-12-09).
     odd = ["[^/]*[\\x00-\\x1f\\x7f\\x{2400}-\\x{241f}\\x{2421}][^/]*"]
     if windows:
-        odd += ["[^/]*[. ]", "[^/.~]{1,6}~[0-9]{1,6}(\\.[^/.]{1,3})?", "[^/]*:[^/]*"]
+        odd += ["[^/]*[. ]", "[^/.~]{1,6}~[0-9]{1,6}(\\.[^/.]{1,3})?", "[^/]*:[^/]*",
+                "[^/]*\\\\[^/]*"]  # a backslash: a separator on Windows ("..\\Startup\\x.bat" is one name on ext4)
     rules = [r for o in odd for r in ("- {{" + o + "}}/**", "- {{" + o + "}}")] + rules
     if not skill:  # (in a skill folder none of these is a doc, code or media file)
         rules.append("+ " + rx(BLOCKED_ALLOW))                       # 2. model files by exact name

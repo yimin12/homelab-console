@@ -87,6 +87,11 @@ class Policy(unittest.TestCase):
         self.assertFalse(F.blocked("data/history.jsonl"))  # only inside skill folders
         for p in ["a\nb.md", "id_rsa\n", "notes/x\ty.py", "dir\x7f/a.md"]:  # control characters: Python and RE2 disagree
             self.assertTrue(F.blocked(p), repr(p))
+        # folders named for credential files are hidden; ordinary folders that only look like a blocked file are not
+        for p in [".envs/.production/.postgres", "kubeconfig/prod.yaml", "cookies/site.json", "my.env.d/a.txt", ".env.d/db.conf"]:
+            self.assertTrue(F.blocked(p), p)
+        for p in ["price_history/AAPL.csv", "chat_history/2026.md", ".env/lib/site.py", "web data/index.html"]:
+            self.assertFalse(F.blocked(p), p)
         # a project's own skills get the same file rule; a combining accent does not unhide a password manager
         self.assertTrue(F.blocked("project/foo/.agents/skills/nb/data/browser_state/state.json"))
         self.assertFalse(F.blocked("project/foo/.agents/skills/nb/SKILL.md"))
@@ -397,6 +402,33 @@ class Policy(unittest.TestCase):
                 F.subtree_has(nas, "t", ("appdata", "roaming", "microsoft", "windows"))
         finally:
             F.SUBTREE_MAX = orig_max
+
+    def test_windows_storages(self):
+        """The deployed Windows storages are recognised (flag and drive-letter root), and on them a dotless ı
+        is the same letter as i (NTFS upper-cases), so a twin is a clash."""
+        for root in ["/C:/Users/demo-user", "/Y:", "C:\\Users\\x"]:
+            self.assertTrue(F.is_windows({"root": root}), root)
+        self.assertFalse(F.is_windows({"root": "/home/debian"}))
+        lines = open(os.path.join(os.path.dirname(os.path.abspath(F.__file__)), "..", "deploy", "filehub.yaml"), encoding="utf-8").read().split("\n")
+        i = next(n for n, l in enumerate(lines) if l.strip() == "storages.json: |")
+        ind = len(lines[i + 1]) - len(lines[i + 1].lstrip())
+        body = []
+        for l in lines[i + 1:]:
+            if l.strip() and len(l) - len(l.lstrip()) < ind:
+                break
+            body.append(l[ind:])
+        st = {x["id"]: x for x in json.loads("\n".join(body))}
+        self.assertEqual(sorted(k for k, v in st.items() if F.is_windows(v)), ["win-station-home", "win-station-y"])
+        self.assertEqual(sorted(k for k, v in st.items() if F.is_home(v)),
+                         sorted(k for k in st if k.endswith("-home")))
+        root = self.tmp.name
+        write(os.path.join(root, "w", "file.txt"), "a")
+        F.STORAGES["nas"]["windows"] = True
+        try:
+            self.assertEqual(F.clash_entry(F.STORAGES["nas"], "w/fıle.txt"), ("file", "file.txt"))
+        finally:
+            F.STORAGES["nas"].pop("windows")
+        self.assertEqual(F.clash_entry(F.STORAGES["nas"], "w/fıle.txt"), (None, None))
 
     def test_clash_prefers_the_exact_name(self):
         """Twins the disk keeps apart (file.txt, fıle.txt): the exact one is the target, not the first twin."""
@@ -923,7 +955,8 @@ class Transfers(unittest.TestCase):
             write(os.path.join(self.a, "Documents", n), "x")
         for n in [".envs/.production/.postgres", "kubeconfig/prod.yaml", "cookies/site.json", ".env.d/db.conf", "ctl\nname/a.md"]:
             self.assertTrue(F.blocked("Documents/" + n), repr(n))
-        ordinary = ["app-2026-12-09T10:30:00.log", "foo_1.2-1~22.04_amd64.deb", "photo~2.jpg", "Acme Ltd./x.md"]
+        ordinary = ["app-2026-12-09T10:30:00.log", "foo_1.2-1~22.04_amd64.deb", "photo~2.jpg", "Acme Ltd./x.md",
+                    "a\\b.txt", "..\\..\\Startup\\evil.bat", "price_history/AAPL.csv", ".env/lib/site.py"]
         for n in ordinary:
             write(os.path.join(self.a, "Documents", n), "x")
         # Into a Windows storage the aliases stay behind too; anywhere else they are ordinary names.
@@ -933,14 +966,16 @@ class Transfers(unittest.TestCase):
         finally:
             F.STORAGES["b"].pop("windows")
         self.assertEqual(job["state"], "done", job.get("error"))
-        self.assertEqual(self.tree(os.path.join(self.b, "backup", "Documents")), ["foo_1.2-1~22.04_amd64.deb", "notes.md", "sub/ok.py"])
+        self.assertEqual(self.tree(os.path.join(self.b, "backup", "Documents")),
+                         [".env/lib/site.py", "foo_1.2-1~22.04_amd64.deb", "notes.md", "price_history/AAPL.csv", "sub/ok.py"])
         os.makedirs(os.path.join(self.b, "plain"))
         [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "Documents"}], "dst": {"s": "b", "p": "plain"}}))
         self.assertEqual(job["state"], "done", job.get("error"))
         got = self.tree(os.path.join(self.b, "plain", "Documents"))
         for n in ordinary + ["WindowsPowerShell./profile.ps1", "WINDOW~1/x.ps1", "WindowsPowerShell /y.ps1"]:
             self.assertIn(n, got)
-        self.assertEqual([g for g in got if "\n" in g or "\x07" in g or "env" in g or "kube" in g or "cookies" in g], [])
+        self.assertEqual([g for g in got if F.blocked("Documents/" + g)], [])
+        self.assertEqual([g for g in got if "\n" in g or "\x07" in g or ".envs" in g or "env.d" in g or "kube" in g or "cookies" in g], [])
 
     def test_files_named_like_blocked_folders_stay_behind(self):
         """blocked() judges a file's own name by BLOCKED_DIRS too (".config/hub" is hub's token file, a

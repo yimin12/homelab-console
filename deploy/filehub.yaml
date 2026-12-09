@@ -187,6 +187,7 @@ data:
       },
       {
         "id": "win-station-home",
+        "windows": true,
         "home": true,
         "label": "win-station ~",
         "group": "win-station",
@@ -199,6 +200,7 @@ data:
       },
       {
         "id": "win-station-y",
+        "windows": true,
         "label": "win-station Y:",
         "group": "win-station",
         "type": "sftp",
