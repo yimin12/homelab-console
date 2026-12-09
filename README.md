@@ -14,6 +14,7 @@ repo (`k3s/platform/84-dashboard.yaml`, develop.md section 23).
 | `backend/repos.py` | 代码 page topics `code`, `codesum`: the five deploying repositories, each recent commit through 提交 → 检查 → 镜像 → 扫描 → 部署 → 运行 (Forgejo commits, Actions tasks, PRs; Argo CD sync/history), who works on them (ailive sessions, agent tasks). Read only, cached 45 s |
 | `backend/contrib.py` | Topic `contrib`: ambient contribution graph, commits per local day (DASH_TZ, default America/New_York) on the five deploying repositories over 53 weeks, plus commits by hour of the last 30 days. CI's `Deploy sha-…` commits are left out. Cached 10 min |
 | `backend/infra.py` | Infra page topics `pve`, `nas`, `storage`, `health` (TrueNAS heatmaps, free space everywhere, PVCs, Scrutiny, Kuma) |
+| `backend/stocks.py` | 股票 page (`/stocks`) and the home summary, topic `stocks` (admin mode): every 5 minutes, four read-only GETs to Financial Brain (`/api/v1/stock/portfolio`, `/live`, `/net-value`, `/sparklines`) put together: holdings and totals at Financial Brain's quoted prices, accounts as each broker stated them, today's net value (one point per 5 minutes) and each stock's session sparkline. Without quotes or charts the page says so and shows the statement |
 | `backend/apps.json` | App catalogue: groups, links, health URLs, icons |
 | `web/src/lib` | Event-stream store, spring presets, router, types |
 | `web/src/components` | Shell (sidebar, tabs, status line, keys), Card (expandable), Num/Digits, Segmented, ⌘K palette |
@@ -123,10 +124,11 @@ cd web && pnpm install && pnpm dev                       # Vite on :5173, proxie
 python3 -m unittest discover -s backend -p "test_*.py"   # backend tests
 ```
 
-The 信用卡 page with made-up data: run `python3 scripts/mock-quant.py` (Financial Brain stand-in on
+The 信用卡 and 股票 pages with made-up data: run `python3 scripts/mock-quant.py` (Financial Brain stand-in on
 :18940; `SPEND_ALERTS=empty` or `off` for the empty and not-enabled 消费提醒 states) and start the
 backend with `QUANT_API=http://127.0.0.1:18940`. It also serves a made-up 消费建议 report
-(`SPEND_ADVICE=none` for the page before the first report).
+(`SPEND_ADVICE=none` for the page before the first report). For 股票, `STOCK_QUOTES=closed`, `unavailable` or `down` shows the page
+after hours, without quotes, and with Financial Brain's quotes unreachable.
 
 **消费建议** (`/spend`, admin mode): the monthly spending advice that homelab-agents has Claude write from
 up to three years of card spending (mch-brain `docs/spend-advice.md`): the headline numbers, every cut with

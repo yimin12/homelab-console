@@ -197,12 +197,15 @@ export type SpendAlert = { id: string; kind: SpendAlertKind; rule: string; sever
 export type SpendAlerts = { ok: true; enabled: false } | { ok: true; enabled: true; monthly_savings: number; one_time: number;
   open: Record<SpendAlertKind, number>; open_total: number; last_synced_at: string | null; alerts: SpendAlert[] };
 
-// Topic "stocks" (backend/stocks.py): the Financial Brain stock portfolio, read only. Money in cents;
-// null = not reported (shown as "—", never 0).
+// Topic "stocks" (backend/stocks.py): the Financial Brain stock portfolio, read only, fetched every 5 minutes.
+// Money in cents; null = not reported (shown as "—", never 0). Holdings and totals carry Financial Brain's
+// quoted figures when quotes.status is live or closed; accounts are always as stated by each broker.
 export type StockOption = { underlying: string; expiry: string; type: "call" | "put"; strike: number };
 export type StockHolding = { symbol: string; description: string; class: "security" | "option"; option: StockOption | null;
   quantity: number | null; price: number | null; value: number; cost_basis: number | null; unrealized: number | null;
-  day_change: number | null; weight: number; brokers: string[] };
+  day_change: number | null; weight: number; brokers: string[];
+  // quoted: priced from a market quote (false = the statement price). price_time: when that quote was made.
+  quoted: boolean; price_time: string | null; underlying_price: number | null };
 export type StockAccountHolding = { symbol: string; description: string; class: "security" | "option" | "cash";
   option: StockOption | null; quantity: number | null; price: number | null; value: number; cost_basis: number | null;
   unrealized: number | null; day_change: number | null };
@@ -217,8 +220,18 @@ export type StocksTopic = { ok: boolean; at: number; stale?: boolean; error?: st
     missing_cost: number; missing_day_change: number;
     // Cash held and margin borrowed apart; null unless they add back to `cash` exactly.
     cash_split: { held: number; borrowed: number } | null;
-    accounts_sum: number };
-  accounts: StockAccount[]; holdings: StockHolding[]; sync: StockSync[] };
+    // statement_value: the statements' own total, which accounts_sum is checked against (value is quoted).
+    accounts_sum: number; statement_value: number };
+  accounts: StockAccount[]; holdings: StockHolding[]; sync: StockSync[];
+  // live: regular hours; closed: the last session's prices; unconfigured / unavailable: statement prices only;
+  // unreachable: Financial Brain's quotes could not be read at all. Missing on a cache from an older build.
+  quotes?: { status: "live" | "closed" | "unconfigured" | "unavailable" | "unreachable"; message?: string | null;
+    checked_at?: string | null; session?: string | null; not_quoted?: number };
+  // Today's net value, [epoch seconds, cents], one point per 5 minutes; null when it could not be read.
+  intraday?: { session: string | null; previous_close: number | null; points: [number, number][] } | null;
+  // Each held stock's prices through its last session, oldest first; null when they could not be read.
+  sparklines?: { session: string | null; series: Record<string, number[]> } | null;
+  failed?: string[]; every?: number };
 
 // Topic "code" (backend/repos.py): the deploying repositories and every recent commit's stages.
 export type CodeStageState = "done" | "skipped" | "running" | "waiting" | "failed" | "cancelled" | "unknown" | "na" | null;

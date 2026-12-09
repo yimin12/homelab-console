@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
-"""Development stand-in for Financial Brain's card-benefits API (no real data), for trying the 信用卡
-page locally. Serves this month's benefits, the unmatched postings count and the spend alerts.
+"""Development stand-in for Financial Brain's card-benefits and stock APIs (no real data), for trying the
+信用卡 and 股票 pages locally. Serves this month's benefits, the unmatched postings count, the spend
+alerts, and a made-up stock portfolio with quotes, today's net value and sparklines.
 
     python3 scripts/mock-quant.py [port]           # default 18940; SPEND_ALERTS=on|empty|off
     cd backend && DEV_NO_AUTH=1 PORT=18931 QUANT_API=http://127.0.0.1:18940 python3 app.py
 
 SPEND_ALERTS=off answers 404 for the spend-alert paths, like a Financial Brain without the feature.
+STOCK_QUOTES=live|closed|unavailable|down picks what /api/v1/stock/live answers (down: HTTP 503).
 """
 import datetime
 import json
+import math
 import os
 import re
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODE = os.environ.get("SPEND_ALERTS", "on")
+QUOTES = os.environ.get("STOCK_QUOTES", "live")
 BASE = "/api/v1/card-benefits"
 TODAY = datetime.date.today()
 
@@ -62,6 +66,108 @@ def month(m):
             "cards": [{"id": "c1", "issuer": "Amex", "name": "Gold", "annual_fee_cents": 32500, "benefits": [b]}]}
 
 
+# 股票: two made-up accounts. Quoted prices move 1-2% from the statement's.
+HOLD = [  # symbol, class, broker, account, quantity, statement price, cost, quoted price
+    ("MOCKA", "security", "robinhood", "Individual", 120, 210.0, 1800000, 214.3),
+    ("MOCKB", "security", "fidelity", "Brokerage ••1001", 300, 55.5, 1500000, 54.9),
+    ("MOCKC", "security", "robinhood", "Individual", 40, 410.0, None, 418.2),
+    ("MOCKA 270115C00250000", "option", "robinhood", "Individual", -1, 6.2, -80000, 7.1),
+]
+CASH = {("robinhood", "Individual"): -500000, ("fidelity", "Brokerage ••1001"): 250000}
+
+
+def stock_portfolio():
+    holdings, accounts = [], {}
+    for sym, cls, broker, acct, q, price, cost, _ in HOLD:
+        mult = 100 if cls == "option" else 1
+        value = round(q * mult * price * 100)
+        pos = {"broker": broker, "account_label": acct, "account": None, "quantity": q, "market_value_cents": value}
+        holdings.append({"symbol": sym, "description": f"Mock {sym.split()[0]}", "asset_class": cls, "quantity": q, "last_price": price,
+                         "market_value_cents": value, "cost_basis_cents": cost, "unrealized_cents": None if cost is None else value - cost,
+                         "day_change_cents": None, "weight": 0, "positions": [pos]})
+        a = accounts.setdefault((broker, acct), [])
+        a.append({"symbol": sym, "description": f"Mock {sym.split()[0]}", "asset_class": cls, "quantity": q, "last_price": price,
+                  "market_value_cents": value, "cost_basis_cents": cost, "day_change_cents": None})
+    accts = []
+    for (broker, acct), hs in accounts.items():
+        cash = CASH[(broker, acct)]
+        hs = hs + [{"symbol": "USD", "description": None, "asset_class": "cash", "quantity": None, "last_price": None,
+                    "market_value_cents": cash, "cost_basis_cents": None, "day_change_cents": None}]
+        accts.append({"import_id": "00000000-0000-4000-8000-000000000001", "broker": broker, "account_label": acct, "source": "api",
+                      "as_of": day(0), "value_cents": sum(h["market_value_cents"] for h in hs), "cash_cents": cash,
+                      "position_count": len(hs), "warnings": [], "reported_value_cents": None, "holdings": hs})
+    total = sum(a["value_cents"] for a in accts)
+    for h in holdings:
+        h["weight"] = h["market_value_cents"] / total
+    cost = [h for h in holdings if h["cost_basis_cents"] is not None]
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    return {"totals": {"value_cents": total, "cash_cents": sum(CASH.values()),
+                       "cost_basis_cents": sum(h["cost_basis_cents"] for h in cost),
+                       "unrealized_cents": sum(h["unrealized_cents"] for h in cost), "day_change_cents": None,
+                       "positions_missing_cost": len(holdings) - len(cost), "positions_missing_day_change": len(holdings)},
+            "accounts": accts, "holdings": holdings,
+            "sync": [{"provider": "robinhood_mcp", "status": "ok", "message": None, "credential_expires_on": None, "checked_at": now},
+                     {"provider": "snaptrade", "status": "attention", "message": "Mock: one account needs a look.",
+                      "credential_expires_on": None, "checked_at": now}]}
+
+
+def stock_live():
+    p = stock_portfolio()
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    if QUOTES == "unavailable":
+        status, quoted = "unavailable", False
+    else:
+        status, quoted = QUOTES, True
+    out = []
+    for (sym, cls, _, _, q, price, cost, live), h in zip(HOLD, p["holdings"]):
+        mult = 100 if cls == "option" else 1
+        use = live if quoted and cls == "security" else price  # the option has no quote: statement price
+        value = round(q * mult * use * 100)
+        out.append({"symbol": sym, "asset_class": cls, "price": use, "price_time": now if use != price else None,
+                    "quoted": use != price, "market_value_cents": value,
+                    "day_change_cents": round(q * mult * (use - price) * 100) if use != price else None,
+                    "unrealized_cents": None if cost is None else value - cost,
+                    "underlying_price": 214.3 if cls == "option" else None})
+    value = p["totals"]["cash_cents"] + sum(h["market_value_cents"] for h in out)
+    for h in out:
+        h["weight"] = h["market_value_cents"] / value
+    out.sort(key=lambda h: -h["market_value_cents"])
+    withcost = [h for h in out if h["unrealized_cents"] is not None]
+    withday = [h for h in out if h["day_change_cents"] is not None]
+    return {"status": status, "message": "Quotes could not be read." if status == "unavailable" else None, "checked_at": now,
+            "last_session": day(0) if status != "unavailable" else None,
+            "totals": {"value_cents": value, "cash_cents": p["totals"]["cash_cents"],
+                       "unrealized_cents": sum(h["unrealized_cents"] for h in withcost),
+                       "day_change_cents": sum(h["day_change_cents"] for h in withday) if withday else None,
+                       "holdings_missing_day_change": len(out) - len(withday),
+                       "holdings_not_quoted": sum(not h["quoted"] for h in out)},
+            "holdings": out}
+
+
+def session_minutes():
+    """One point a minute from 9:30 New York (14:30 UTC in winter) until now or 16:00."""
+    open_ = datetime.datetime.combine(TODAY, datetime.time(14, 30), datetime.timezone.utc)
+    n = int(min(390, max(60, (datetime.datetime.now(datetime.timezone.utc) - open_).total_seconds() // 60)))
+    return [(open_ + datetime.timedelta(minutes=i)) for i in range(n + 1)]
+
+
+def stock_net_value():
+    end = stock_live()["totals"]["value_cents"]
+    mins = session_minutes()
+    pts = [{"at": t.isoformat().replace("+00:00", "Z"), "value_cents": round(end * (1 + 0.004 * math.sin(i / 37) - 0.003 * (1 - i / len(mins))))}
+           for i, t in enumerate(mins)]
+    return {"session": day(0), "previous_close_cents": round(end * 0.995), "points": pts}
+
+
+def stock_sparklines():
+    mins = session_minutes()[::5]
+    series = [{"symbol": sym, "points": [{"at": t.isoformat().replace("+00:00", "Z"), "price": round(price + (live - price) * i / (len(mins) - 1)
+                                                                                                         + price * 0.003 * math.sin(i / 3), 4)}
+                                         for i, t in enumerate(mins)]}
+              for sym, cls, _, _, _, price, _, live in HOLD if cls == "security"]
+    return {"session": day(0), "series": series}
+
+
 class H(BaseHTTPRequestHandler):
     def reply(self, code, body):
         raw = json.dumps(body).encode()
@@ -73,6 +179,14 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: C901 - one branch per mocked path
         path, _, query = self.path.partition("?")
+        if path == "/api/v1/stock/portfolio":
+            return self.reply(200, stock_portfolio())
+        if path == "/api/v1/stock/live":
+            return self.reply(503, {"title": "Unavailable"}) if QUOTES == "down" else self.reply(200, stock_live())
+        if path == "/api/v1/stock/net-value":
+            return self.reply(200, stock_net_value())
+        if path == "/api/v1/stock/sparklines":
+            return self.reply(200, stock_sparklines())
         sub = path[len(BASE):] if path.startswith(BASE) else None
         if sub and sub.startswith("/spend-alerts") and MODE == "off":
             return self.reply(404, {"title": "Not Found"})
