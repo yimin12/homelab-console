@@ -16,6 +16,13 @@ export const IconServer = ({ size, ...p }: P) => (
 export const IconCard = ({ size, ...p }: P) => (
   <svg {...base(size)} {...p}><rect x="3" y="5.5" width="18" height="13" rx="2.5" /><path d="M3 10h18M7 15h3" /></svg>
 );
+// A wallet: the 财富 section in the sidebar (信用卡, 消费建议, 股票).
+export const IconWallet = ({ size, ...p }: P) => (
+  <svg {...base(size)} {...p}><path d="M19 7V5.5A1.5 1.5 0 0 0 17.5 4H5.5A2.5 2.5 0 0 0 3 6.5v11A2.5 2.5 0 0 0 5.5 20h13a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2H5.5A2.5 2.5 0 0 1 3 6.5" /><path d="M16.5 13.5h.01" /></svg>
+);
+export const IconChevron = ({ size, ...p }: P) => (
+  <svg {...base(size)} {...p}><path d="m9 6 6 6-6 6" /></svg>
+);
 export const IconChart = ({ size, ...p }: P) => (
   <svg {...base(size)} {...p}><path d="M3 20h18" /><path d="m4 15 5-5 4 3 7-7" /><path d="M15 6h5v5" /></svg>
 );

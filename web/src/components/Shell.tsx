@@ -2,21 +2,146 @@
 // desktop (pages, search, connection state, user), a tmux-style status line along the bottom, and a
 // bottom tab bar on phones. The active-page pill slides between items.
 //
-// Keyboard: 1–8 open a page, [ and ] step through pages, / opens search (⌘K works too).
+// Keyboard: 1–9 open a page, [ and ] step through pages, / opens search (⌘K works too). Pages of a
+// section (财富: 信用卡, 消费建议, 股票) sit under one entry that opens on click; their keys stay the same.
 //
 // Smoothness: the bars are opaque (a backdrop blur is recomputed every frame something moves behind
 // it), and collapsing the sidebar changes width at once instead of animating layout every frame.
 import { useEffect, useState, type ReactNode } from "react";
 import { motion } from "motion/react";
 import { spring } from "../lib/motion";
-import { navigate, usePage, useVisiblePages, type Page } from "../lib/router";
+import { navigate, SECTIONS, useNavPages, usePage, type Page, type SectionId } from "../lib/router";
 import { cacheAge, lastEventAt, useStreamStatus } from "../lib/stream";
 import { useWhoami } from "../lib/whoami";
 import { showPalette } from "./CommandPalette";
 import { AdminButton } from "./AdminDialog";
-import { IconCard, IconChart, IconCode, IconFilm, IconFolder, IconGauge, IconHome, IconSave, IconSearch, IconServer, IconSidebar, IconSpark } from "./icons";
+import { IconCard, IconChart, IconChevron, IconCode, IconFilm, IconFolder, IconGauge, IconHome, IconSave, IconSearch, IconServer, IconSidebar, IconSpark, IconWallet } from "./icons";
 
 const ICONS: Record<Page["id"], typeof IconHome> = { home: IconHome, res: IconGauge, files: IconFolder, cards: IconCard, spend: IconSave, stocks: IconChart, infra: IconServer, ai: IconSpark, manju: IconFilm, code: IconCode };
+
+const SECTION_ICONS: Record<SectionId, typeof IconHome> = { wealth: IconWallet };
+
+// The navigation as entries: a page on its own, or a section holding its pages (kept in page order,
+// so n stays the page's number key).
+type Item = { page: Page; n: number };
+type Entry = ({ kind: "page" } & Item) | { kind: "section"; id: SectionId; items: Item[] };
+function entries(pages: Page[]): Entry[] {
+  const out: Entry[] = [];
+  pages.forEach((page, i) => {
+    const last = out[out.length - 1];
+    if (!page.section) out.push({ kind: "page", page, n: i + 1 });
+    else if (last?.kind === "section" && last.id === page.section) last.items.push({ page, n: i + 1 });
+    else out.push({ kind: "section", id: page.section, items: [{ page, n: i + 1 }] });
+  });
+  return out;
+}
+
+// A section remembers whether it is open, and opens by itself when one of its pages is shown.
+function useSectionOpen(id: SectionId, holdsActive: boolean): [boolean, () => void] {
+  const key = `nav-${id}`;
+  const [open, setOpen] = useState(() => {
+    try {
+      return localStorage.getItem(key) === "open";
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    if (holdsActive) setOpen(true);
+  }, [holdsActive]);
+  const toggle = () =>
+    setOpen((v) => {
+      try {
+        localStorage.setItem(key, v ? "closed" : "open");
+      } catch {
+        /* storage may be unavailable */
+      }
+      return !v;
+    });
+  return [open, toggle];
+}
+
+function NavPill() {
+  return (
+    <motion.span layoutId="nav-pill" transition={spring.snappy}
+      className="absolute inset-0 rounded-md border border-violet/30 bg-gradient-to-r from-violet/25 to-blue/10">
+      <span className="absolute top-2 bottom-2 left-0 w-[2px] rounded-full bg-violet shadow-[0_0_8px_var(--color-violet)]" />
+    </motion.span>
+  );
+}
+
+function NavItem({ page: p, n, active, collapsed, child }: Item & { active: boolean; collapsed: boolean; child?: boolean }) {
+  const Icon = ICONS[p.id];
+  return (
+    <button onClick={() => navigate(p.path)} title={`${p.label}（${n}）`} aria-current={active ? "page" : undefined}
+      className={`relative flex items-center gap-3 overflow-hidden rounded-md px-3 transition-colors ${child ? "h-10 text-[13.5px]" : "h-11 text-[14px]"} ${child && collapsed ? "bg-white/[0.03]" : ""} ${active ? "text-ink" : "text-muted hover:text-ink"}`}>
+      {active && <NavPill />}
+      <Icon size={child ? 17 : 19} className="relative shrink-0" />
+      {!collapsed && <span className="relative whitespace-nowrap">{p.label}</span>}
+      {!collapsed && <kbd className="key relative ml-auto">{n}</kbd>}
+    </button>
+  );
+}
+
+// A section in the sidebar: its name with a chevron; a click shows or hides its pages underneath.
+// While it is closed and one of its pages is shown, the section itself carries the active pill.
+function NavSection({ id, items, current, collapsed }: { id: SectionId; items: Item[]; current: Page; collapsed: boolean }) {
+  const holdsActive = items.some((it) => it.page.id === current.id);
+  const [open, toggle] = useSectionOpen(id, holdsActive);
+  const Icon = SECTION_ICONS[id];
+  const { label } = SECTIONS[id];
+  return (
+    <div className="flex flex-col gap-1">
+      <button onClick={toggle} aria-expanded={open} title={label}
+        className={`relative flex h-11 items-center gap-3 overflow-hidden rounded-md px-3 text-[14px] transition-colors ${holdsActive ? "text-ink" : "text-muted hover:text-ink"}`}>
+        {holdsActive && !open && <NavPill />}
+        <Icon size={19} className="relative shrink-0" />
+        {!collapsed && <span className="relative whitespace-nowrap">{label}</span>}
+        {!collapsed && <IconChevron size={15} className={`relative ml-auto shrink-0 text-faint transition-transform ${open ? "rotate-90" : ""}`} />}
+      </button>
+      {open && (
+        <div className={`flex flex-col gap-1 ${collapsed ? "" : "ml-[21px] border-l border-line pl-2"}`}>
+          {items.map((it) => <NavItem key={it.page.id} {...it} active={it.page.id === current.id} collapsed={collapsed} child />)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// The phone tab bar's section tab: a tap opens a small menu of its pages above the bar.
+function TabSection({ id, items, current }: { id: SectionId; items: Item[]; current: Page }) {
+  const [open, setOpen] = useState(false);
+  const active = items.some((it) => it.page.id === current.id);
+  const Icon = SECTION_ICONS[id];
+  return (
+    <>
+      <button onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-current={active ? "page" : undefined}
+        className={`relative flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-xl py-2 text-[10px] tracking-tighter ${active ? "text-ink" : "text-faint"}`}>
+        {active && <motion.span layoutId="tab-pill" transition={spring.snappy} className="absolute inset-0 rounded-xl bg-violet/20" />}
+        <Icon size={19} className="relative" />
+        <span className="relative max-w-full truncate whitespace-nowrap">{SECTIONS[id].label}</span>
+      </button>
+      {open && (
+        <>
+          <button aria-label="关闭" className="fixed inset-0 -z-10 cursor-default" onClick={() => setOpen(false)} />
+          <div role="menu" className="absolute right-0 bottom-[calc(100%+8px)] left-0 flex gap-1 rounded-2xl border border-line bg-[#0c0919] p-1.5 shadow-[0_-8px_24px_-8px_rgb(0_0_0/0.7)]">
+            {items.map(({ page: p }) => {
+              const PIcon = ICONS[p.id];
+              const on = p.id === current.id;
+              return (
+                <button key={p.id} role="menuitem" onClick={() => { setOpen(false); navigate(p.path); }}
+                  className={`flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-xl py-2 text-[11px] ${on ? "bg-violet/20 text-ink" : "text-muted"}`}>
+                  <PIcon size={18} />
+                  <span className="max-w-full truncate">{p.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
+    </>
+  );
+}
 
 function useCollapsed(): [boolean, () => void] {
   const [c, setC] = useState(() => {
@@ -70,7 +195,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const page = usePage();
   const status = useStreamStatus();
   const user = useWhoami();
-  const PAGES = useVisiblePages();
+  const PAGES = useNavPages();
   const [collapsed, toggle] = useCollapsed();
   const width = collapsed ? 76 : 232;
   useKeys(page, PAGES);
@@ -101,24 +226,11 @@ export function Shell({ children }: { children: ReactNode }) {
         </button>
 
         <nav aria-label="页面" className="flex flex-col gap-1">
-          {PAGES.map((p, i) => {
-            const Icon = ICONS[p.id];
-            const active = p.id === page.id;
-            return (
-              <button key={p.id} onClick={() => navigate(p.path)} title={`${p.label}（${i + 1}）`} aria-current={active ? "page" : undefined}
-                className={`relative flex h-11 items-center gap-3 overflow-hidden rounded-md px-3 text-[14px] transition-colors ${active ? "text-ink" : "text-muted hover:text-ink"}`}>
-                {active && (
-                  <motion.span layoutId="nav-pill" transition={spring.snappy}
-                    className="absolute inset-0 rounded-md border border-violet/30 bg-gradient-to-r from-violet/25 to-blue/10">
-                    <span className="absolute top-2 bottom-2 left-0 w-[2px] rounded-full bg-violet shadow-[0_0_8px_var(--color-violet)]" />
-                  </motion.span>
-                )}
-                <Icon size={19} className="relative shrink-0" />
-                {!collapsed && <span className="relative whitespace-nowrap">{p.label}</span>}
-                {!collapsed && <kbd className="key relative ml-auto">{i + 1}</kbd>}
-              </button>
-            );
-          })}
+          {entries(PAGES).map((e) =>
+            e.kind === "page"
+              ? <NavItem key={e.page.id} page={e.page} n={e.n} active={e.page.id === page.id} collapsed={collapsed} />
+              : <NavSection key={e.id} id={e.id} items={e.items} current={page} collapsed={collapsed} />,
+          )}
         </nav>
 
         <div className="mt-auto flex flex-col gap-2">
@@ -147,7 +259,9 @@ export function Shell({ children }: { children: ReactNode }) {
 
       {/* Mobile bottom tabs */}
       <nav className="fixed right-3 bottom-[max(12px,env(safe-area-inset-bottom))] left-3 z-30 flex gap-1 rounded-2xl border border-line bg-[#0c0919] p-1.5 shadow-[0_-8px_24px_-8px_rgb(0_0_0/0.7)] md:hidden">
-        {PAGES.map((p) => {
+        {entries(PAGES).map((e) => {
+          if (e.kind === "section") return <TabSection key={e.id} id={e.id} items={e.items} current={page} />;
+          const p = e.page;
           const Icon = ICONS[p.id];
           const active = p.id === page.id;
           return (

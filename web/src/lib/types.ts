@@ -2,6 +2,8 @@ export type AppStatus = { up: boolean; ms: number | null; code: number | null; h
 export type App = {
   id: string; name: string; group: string; title: string; desc: string;
   href: string; ping: string | null; icon: string; status: AppStatus | null;
+  // "group": shown only to the admins group (a tile for a group page such as AI 漫剧).
+  audience?: "group";
 };
 export type Group = { id: string; name: string; color: string };
 export type AppsTopic = { ok: boolean; at: number; checked: number; up: number; groups: Group[]; apps: App[] };
