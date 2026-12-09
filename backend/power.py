@@ -158,9 +158,10 @@ def tariff(raw, today):
          "bill": {"start": "2026-10-04", "end": "2026-11-07", "amount": 170.00, "kwh": 640}}
 
     per_kwh is the marginal price (every per-kWh charge on the bill: delivery plus supply), the right one for
-    the homelab's share; fixed is the per-bill customer charge, which the homelab does not change. With the
-    bill's kWh given, the price is backed out of the bill: (amount - fixed) / kWh. Without it the bill's kWh
-    is backed out of the tariff price instead (kwh_estimated). until: the last day the supply price holds."""
+    the homelab's share; fixed is what the bill charges regardless of use (customer charge, credits), which the
+    homelab does not change. With the bill's kWh given, the price is backed out of the bill: (amount - fixed) / kWh.
+    Without it the bill's kWh is backed out of per_kwh instead (kwh_estimated). until: the last day the price is
+    known to hold (a seasonal rate or a supply contract ending)."""
     try:
         t = json.loads(raw) if raw else None
         if not isinstance(t, dict):
