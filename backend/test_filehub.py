@@ -90,8 +90,25 @@ class Policy(unittest.TestCase):
         # folders named for credential files are hidden; ordinary folders that only look like a blocked file are not
         for p in [".envs/.production/.postgres", "kubeconfig/prod.yaml", "cookies/site.json", "my.env.d/a.txt", ".env.d/db.conf"]:
             self.assertTrue(F.blocked(p), p)
-        for p in ["price_history/AAPL.csv", "chat_history/2026.md", ".env/lib/site.py", "web data/index.html"]:
+        for p in ["price_history/AAPL.csv", "chat_history/2026.md", ".env/lib/site.py", "web data/index.html",
+                  "web/node_modules/cookie/index.js", "web/src/cookie/consent.tsx", "web/src/use-cookies.ts"]:
             self.assertFalse(F.blocked(p), p)
+        for p in ["Library/Cookies/HSTS.plist", "Library/Cookies/Cookies.binarycookies", "Downloads/youtube.com_cookies.txt",
+                  "proj/cookies.json", "Downloads/x.binarycookies"]:
+            self.assertTrue(F.blocked(p), p)
+        # a folder's own name is judged by the folder rules (as copies judge it); its credential files are not shown
+        for p in ["Documents/price_history", "proj/.env", "Library/Application Support/Google/Chrome/Default/Web Data"]:
+            self.assertFalse(F.blocked(p, True), p)
+            self.assertTrue(F.blocked(p, None), p)
+        self.assertTrue(F.blocked("proj/.env", False))
+        for p in ["proj/cookies", "proj/kubeconfig", "proj/.envs", "proj/tokens"]:
+            self.assertTrue(F.blocked(p, True), p)
+        # a skills pool (nas-skills: <source>/<skill>/…): the skill-folder file rule two folders down
+        self.assertTrue(F.blocked("claude/nb/data/browser_state/state.json", pool=True))
+        self.assertTrue(F.blocked("plugin/p/nb/session.json", pool=True))
+        for p in ["claude/nb/SKILL.md", "claude/nb/scripts/run.sh", "index.json", "claude/README.txt"]:
+            self.assertFalse(F.blocked(p, pool=True), p)
+        self.assertFalse(F.blocked("claude/nb/data/browser_state/state.json"))
         # a project's own skills get the same file rule; a combining accent does not unhide a password manager
         self.assertTrue(F.blocked("project/foo/.agents/skills/nb/data/browser_state/state.json"))
         self.assertFalse(F.blocked("project/foo/.agents/skills/nb/SKILL.md"))
@@ -419,16 +436,79 @@ class Policy(unittest.TestCase):
             body.append(l[ind:])
         st = {x["id"]: x for x in json.loads("\n".join(body))}
         self.assertEqual(sorted(k for k, v in st.items() if F.is_windows(v)), ["win-station-home", "win-station-y"])
+        self.assertEqual(sorted(k for k, v in st.items() if v.get("windows") is True), ["win-station-home", "win-station-y"])
         self.assertEqual(sorted(k for k, v in st.items() if F.is_home(v)),
                          sorted(k for k in st if k.endswith("-home")))
         root = self.tmp.name
         write(os.path.join(root, "w", "file.txt"), "a")
+        # NTFS keeps a dotless ı apart from I as well ($UpCase maps U+0131 to itself): no clash there either
         F.STORAGES["nas"]["windows"] = True
         try:
-            self.assertEqual(F.clash_entry(F.STORAGES["nas"], "w/fıle.txt"), ("file", "file.txt"))
+            self.assertEqual(F.clash_entry(F.STORAGES["nas"], "w/fıle.txt"), (None, None))
         finally:
             F.STORAGES["nas"].pop("windows")
-        self.assertEqual(F.clash_entry(F.STORAGES["nas"], "w/fıle.txt"), (None, None))
+        self.assertEqual([k for k, v in st.items() if F.is_pool(v)], ["nas-skills"])
+
+    def test_folders_named_like_blocked_files_can_be_opened(self):
+        root = self.tmp.name
+        write(os.path.join(root, "fn", "price_history", "AAPL.csv"), "1")
+        write(os.path.join(root, "fn", ".env", "lib", "site.py"), "x")
+        write(os.path.join(root, "fn", "secret.env"), "x")
+        nas = F.STORAGES["nas"]
+        names = [e["name"] for e in F.list_dir(nas, "fn", True)]
+        self.assertEqual(sorted(names), [".env", "price_history"])
+        self.assertEqual(F.resolve("nas", "fn/price_history")[1], "fn/price_history")
+        self.assertEqual(F.resolve("nas", "fn/.env")[1], "fn/.env")
+        for p in ["fn/secret.env", "fn/gone.env", "fn/price_history/.env"]:
+            with self.assertRaises(F.Blocked, msg=p):
+                F.resolve("nas", p)
+        batch = F.trash_batch()
+        F.move_to_trash(nas, "fn/price_history", batch)
+        self.assertFalse(os.path.exists(os.path.join(root, "fn", "price_history")))
+
+    def test_trashed_protected_items_can_be_restored(self):
+        write(os.path.join(self.tmp.name, ".trash", "b1", "claude-config", "CLAUDE.md"), "x")
+        F.STORAGES["nas"]["readonly"] = False
+        self.assertEqual(F.resolve_write("nas", ".trash/b1/claude-config/CLAUDE.md", allow_trash=True)[1],
+                         ".trash/b1/claude-config/CLAUDE.md")
+        with self.assertRaises(F.WriteBlocked):
+            F.resolve_write("nas", "claude-config/CLAUDE.md")
+
+    def test_listing_errors_are_judged_by_rclones_own_words(self):
+        sftp = {"id": "x", "type": "sftp", "root": "/home/u"}
+        real = F.real_entries
+        try:
+            for err, want in [(F.RcError('error listing "404 Not Found_files/.config": connection lost', 500), "raise"),
+                              (F.RcError("directory not found", 404), None),
+                              (F.RcError('error listing "a": directory not found', 500), None),
+                              (F.RcError("connection lost", 500), "raise")]:
+                def boom(*a, **k):
+                    raise err
+                F.real_entries = boom
+                if want == "raise":
+                    with self.assertRaises(IOError):
+                        F.listing_or_none(sftp, "a", False)
+                else:
+                    self.assertIsNone(F.listing_or_none(sftp, "a", False))
+        finally:
+            F.real_entries = real
+
+    def test_case_only_rename_over_sftp_goes_through_a_temporary_name(self):
+        """rclone would take the twin for an up-to-date copy and delete the only one (case-insensitive disk)."""
+        calls = []
+        rc, forget = F.rc, F.forget
+        F.rc = lambda method, args, timeout=30: calls.append((method, args.get("srcRemote"), args.get("dstRemote"))) or {}
+        F.forget = lambda sid: None
+        try:
+            F.same_storage_rename({"id": "x", "type": "sftp", "root": "/home/u"}, "d/Report.pdf", "d/report.pdf", False)
+            F.same_storage_rename({"id": "x", "type": "sftp", "root": "/home/u"}, "d/a.pdf", "d/b.pdf", False)
+        finally:
+            F.rc, F.forget = rc, forget
+        self.assertEqual([c[0] for c in calls], ["operations/movefile"] * 3)
+        self.assertEqual(calls[0][1], "Report.pdf")
+        self.assertTrue(calls[0][2].startswith(".filehub-rename-"))
+        self.assertEqual((calls[1][1], calls[1][2]), (calls[0][2], "report.pdf"))
+        self.assertEqual(calls[2][1:], ("a.pdf", "b.pdf"))
 
     def test_clash_prefers_the_exact_name(self):
         """Twins the disk keeps apart (file.txt, fıle.txt): the exact one is the target, not the first twin."""
@@ -748,6 +828,11 @@ class SkillReads(unittest.TestCase):
         for p in [".claude/skills/x/cookies.txt", ".claude/skills/x/gone.txt"]:
             with self.assertRaises(F.Blocked, msg=p):
                 F.plan_transfer("alice", {"op": "copy", "items": [{"s": "a", "p": p}], "dst": {"s": "a", "p": "proj"}})
+        # the answer is the same, but the audit names only real credential blocks
+        self.assertEqual(self.post("/transfer", {"op": "copy", "dst": {"s": "a", "p": "proj"},
+                                                 "items": [{"s": "a", "p": "notes/tokens.md"}]}), 403)
+        row = F.audit_view()[0]
+        self.assertEqual((row["path"], row["result"]), ("notes/tokens.md", "refused"))
         with self.assertRaises(FileNotFoundError):
             F.plan_transfer("alice", {"op": "copy", "items": [{"s": "a", "p": "gone.md"}], "dst": {"s": "a", "p": "proj"}})
 
@@ -826,6 +911,8 @@ class Transfers(unittest.TestCase):
         [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "proj"}], "dst": {"s": "b", "p": ""}}))
         self.assertEqual(job["state"], "done", job.get("error"))
         self.assertEqual(self.tree(os.path.join(self.b, "proj")), ["readme.md", "sub/data.csv"])
+        self.assertEqual(job["left_out"], 4)  # .git/config, .ENV, id_rsa, server.pem: the job says so
+        self.assertIn("4 个文件没有复制", F.audit_view()[0]["detail"])
         self.assertTrue(os.path.isdir(os.path.join(self.b, "proj", "empty")))
         self.assertTrue(os.path.exists(os.path.join(self.a, "proj", "readme.md")))  # a copy keeps the source
 

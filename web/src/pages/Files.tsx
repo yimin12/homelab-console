@@ -174,8 +174,8 @@ type Actions = {
   download: (dir: FileRef, names: string[], hidden: boolean, entries: FileEntry[]) => void;
 };
 
-function Pane({ pane, index, side, storages, active, other, desktop, onFocus, onPreview, act }: {
-  pane: Pane; index: number; side: string; storages: FileStorage[]; active: boolean; other: FileStorage | null; desktop: boolean; onFocus: () => void;
+function Pane({ pane, index, side, storages, active, other, otherPath, desktop, onFocus, onPreview, act }: {
+  pane: Pane; index: number; side: string; storages: FileStorage[]; active: boolean; other: FileStorage | null; otherPath: string; desktop: boolean; onFocus: () => void;
   onPreview: (s: string, p: string) => void; act: Actions;
 }) {
   const { st, open, toggleHidden, sel, toggle } = pane;
@@ -184,17 +184,22 @@ function Pane({ pane, index, side, storages, active, other, desktop, onFocus, on
   const fileInput = useRef<HTMLInputElement>(null);
   const lockedHere = noWriteHere(st.path);
   const writable = Boolean(s && !s.readonly) && !lockedHere;
+  // A drop target or a selected row inside a read-only folder (claude-config, .agents, a skill folder): the
+  // server refuses those writes, so the pane does not offer them.
+  const canWriteIn = (dir: string) => Boolean(s && !s.readonly) && !noWriteHere(dir);
   const picked = [...sel].map((n) => ({ s: st.storage!, p: join(st.path, n) }));
+  const pickedWritable = writable && !picked.some((x) => noWriteHere(x.p));
+  const otherWritable = Boolean(other && !other.readonly) && !noWriteHere(otherPath);
   const dragOver = (target: string) => (e: React.DragEvent) => {
     const t = e.dataTransfer.types;
-    if (!writable || !(t.includes(DRAG) || (t.includes("Files") && !t.includes(DRAG)))) return;
+    if (!canWriteIn(target ? join(st.path, target) : st.path) || !(t.includes(DRAG) || (t.includes("Files") && !t.includes(DRAG)))) return;
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = t.includes(DRAG) && MOVE_KEYS(e) ? "move" : "copy";
     setOver(target);
   };
   const dropOn = (target: string) => (e: React.DragEvent) => {
-    if (!writable || !st.storage) return;
+    if (!canWriteIn(target ? join(st.path, target) : st.path) || !st.storage) return;
     e.preventDefault();
     e.stopPropagation();
     setOver(null);
@@ -228,12 +233,12 @@ function Pane({ pane, index, side, storages, active, other, desktop, onFocus, on
                 <span className="ml-1 text-faint">已选 {sel.size}</span>
                 <button type="button" className="btn" onClick={() => act.download({ s: s.id, p: st.path }, [...sel], st.hidden, st.entries ?? [])}
                   title={sel.size > 1 || st.entries?.find((e) => sel.has(e.name))?.dir ? "打包成一个 zip 下载（包括文件夹里的内容，凭据文件除外）" : "下载这个文件"}>下载</button>
-                {writable && sel.size === 1 && <button type="button" className="btn" onClick={() => act.rename(picked[0])}>重命名</button>}
-                {writable && <button type="button" className="btn text-red" onClick={() => act.trash(picked)}>删除</button>}
-                {other && !other.readonly && (
+                {pickedWritable && sel.size === 1 && <button type="button" className="btn" onClick={() => act.rename(picked[0])}>重命名</button>}
+                {pickedWritable && <button type="button" className="btn text-red" onClick={() => act.trash(picked)}>删除</button>}
+                {other && otherWritable && (
                   <>
                     <button type="button" className="btn" onClick={() => act.send("copy", picked, index)} title={`复制到另一栏（${other.label}）`}>复制到另一栏</button>
-                    {writable && <button type="button" className="btn" onClick={() => act.send("move", picked, index)} title={`移动到另一栏（${other.label}）`}>移动到另一栏</button>}
+                    {pickedWritable && <button type="button" className="btn" onClick={() => act.send("move", picked, index)} title={`移动到另一栏（${other.label}）`}>移动到另一栏</button>}
                   </>
                 )}
                 <button type="button" className="btn text-faint" onClick={pane.clearSel}>取消选择</button>
@@ -313,7 +318,7 @@ function Preview({ target, back, onClose }: { target: { s: string; p: string } |
 
 const OPS: Record<string, string> = { copy: "复制", move: "移动", mkdir: "新建文件夹", rename: "重命名", trash: "删除", upload: "上传",
   download: "下载", purge: "清理回收站", list: "浏览", file: "读取" };
-const PHASE: Record<string, string> = { copy: "传输", verify: "校验", cleanup: "删除源文件", rename: "改名" };
+const PHASE: Record<string, string> = { count: "统计", copy: "传输", verify: "校验", cleanup: "删除源文件", rename: "改名" };
 const STATE: Record<string, string> = { queued: "排队", running: "进行中", done: "完成", failed: "失败", cancelled: "已取消" };
 
 type Upload = { id: number; name: string; loaded: number; total: number; state: "running" | "done" | "failed"; error?: string };
@@ -641,7 +646,7 @@ export default function Files() {
           {panes.map((p, i) => (
             <div key={i} className={i === 1 ? "hidden xl:block" : ""}>
               <Pane pane={p} index={i} side={i === 0 ? "左栏" : "右栏"} storages={storages ?? []} active={wide && active === i} desktop={desktop}
-                other={wide ? storages?.find((s) => s.id === panes[1 - i].st.storage) ?? null : null}
+                other={wide ? storages?.find((s) => s.id === panes[1 - i].st.storage) ?? null : null} otherPath={panes[1 - i].st.path}
                 onFocus={() => setActive(i)} onPreview={(s, path) => {
                   if (canRead(s, path)) return openReader(s, path); // every viewer is the reader panel
                   previewBack.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -674,6 +679,7 @@ export default function Files() {
                   {OPS[j.op]} {base(j.spec.src.p)}{j.spec.dir ? "/" : ""} <span className="text-faint">{label(j.spec.src.s)} → {label(j.spec.dst.s)}{j.spec.dst.p ? `/${j.spec.dst.p}` : ""}</span>
                   {j.state === "running" && j.phase ? <span className="text-faint"> · {PHASE[j.phase] ?? j.phase}{j.speed ? ` ${bytes(j.speed, 1)}/s` : ""}{j.current ? ` · ${base(j.current)}` : ""}</span> : null}
                   {j.error ? <span className="text-red"> · {j.error}</span> : null}
+                  {j.state === "done" && j.left_out ? <span className="text-amber" title="凭据文件、skill 的状态文件，或目标系统存不下的名字（如复制到 Windows 时带冒号的文件名）"> · {j.left_out} 个文件{j.op === "move" ? "留在原处" : "没有复制"}（受保护，或目标不支持的名字）</span> : null}
                 </span>
                 <div className="h-1.5 overflow-hidden rounded bg-white/[0.06]"><div className={`h-full origin-left transition-transform ${j.state === "failed" ? "bg-red" : j.state === "done" ? "bg-green" : "bg-violet"}`} style={{ transform: `scaleX(${pct / 100})` }} /></div>
                 <span className="num flex items-center justify-end gap-1 text-faint">

@@ -78,6 +78,7 @@ data:
       },
       {
         "id": "nas-skills",
+        "skills": true,
         "label": "sync/skills",
         "group": "TrueNAS",
         "type": "local",
