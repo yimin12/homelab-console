@@ -1,12 +1,14 @@
 // 资源: every machine in one place (homelab develop.md 18). One card per physical host; its VMs and
 // LXCs sit inside it as tiles. Click any machine for its seven-day curves, disks, NICs, temperatures,
-// top processes and what runs on it. Topic "resources" (backend/resources.py).
+// top processes and what runs on it. Topic "resources" (backend/resources.py); the 电量 card under the
+// summary is topic "power" (backend/power.py).
 import { useState } from "react";
 import { Card } from "../components/Card";
 import { Num } from "../components/Num";
 import { useTopic } from "../lib/stream";
-import type { ResMachine, ResourcesTopic } from "../lib/types";
+import type { PowerTopic, ResMachine, ResourcesTopic } from "../lib/types";
 import { bytes } from "../widgets/infra/kit";
+import { PowerCard } from "../widgets/power";
 import { HostSheet, MachineTile } from "../widgets/resources";
 
 function Summary({ d }: { d: ResourcesTopic }) {
@@ -48,6 +50,7 @@ function HostGroup({ host, children, onOpen }: { host: ResMachine; children: Res
 
 export default function Resources() {
   const d = useTopic<ResourcesTopic>("resources");
+  const power = useTopic<PowerTopic>("power");
   const [open, setOpen] = useState<string | null>(null);
   if (!d) return <div className="rise grid gap-4"><div className="card h-[420px] animate-pulse" /></div>;
   if (!d.ok || !d.machines) {
@@ -60,6 +63,7 @@ export default function Resources() {
   return (
     <div className="rise grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-12">
       <Summary d={d} />
+      <PowerCard d={power} />
       {ordered.map((h) => <HostGroup key={h.name} host={h} children={kids(h.name)} onOpen={setOpen} />)}
       <HostSheet m={d.machines.find((m) => m.name === open) ?? null} onClose={() => setOpen(null)} />
     </div>

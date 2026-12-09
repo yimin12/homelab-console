@@ -46,6 +46,7 @@ import infra
 import integrations
 import manju
 import repos
+import power
 import resources
 import sources
 import stocks
@@ -398,6 +399,8 @@ TOPICS = {
     # fetched every stocks.EVERY (5 min). The 15 s interval only checks the cache, so a fetch is at most 15 s late.
     "stocks": (15, lambda: sources.CACHE.get("stocks", stocks.EVERY, stocks.load_stocks)),
     "resources": (20, lambda: sources.CACHE.get("resources", 15, resources.load_resources)),
+    # 资源 page 电量 card (power.py): modelled watts per machine, kWh by day, saving tips. History cached 10 min.
+    "power": (60, lambda: sources.CACHE.get("power", 50, power.load_power)),
     # Key information from inside each app, for the launcher's info cards (integrations.py).
     "appinfo": (60, lambda: {"ok": True, "at": int(time.time()), **integrations.load_appinfo()}),
     # 基础设施 page (infra.py): Proxmox + PBS, TrueNAS, Kubernetes storage, disk/DNS/uptime health.
