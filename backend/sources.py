@@ -72,6 +72,11 @@ class Cache:
             self.data[key] = (time.time(), value)
         return value
 
+    def forget(self, key):
+        """Drops a key, so its next get loads afresh (after a change the TTL would hide)."""
+        with self.lock:
+            self.data.pop(key, None)
+
 
 CACHE = Cache()
 

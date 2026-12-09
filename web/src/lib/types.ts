@@ -236,6 +236,12 @@ export type StockSync = { provider: string; status: string; message: string | nu
   // Minutes since broker-sync last reported this provider, once three of its intervals have passed; else null.
   // Missing on a cache from an older build.
   late_minutes?: number | null };
+// GET /api/brokers/status (backend/brokers.py, from broker-sync's login port): what can be logged in to again.
+export type BrokerLoginStatus = {
+  snaptrade: { configured: boolean; connections?: { broker: string; disabled: boolean }[]; error?: string };
+  robinhood: { logged_in: boolean; refresh_token: boolean; mode: "redirect" | "paste" };
+  ibkr_flex: { configured: boolean; expires_on: string | null };
+};
 export type StocksTopic = { ok: boolean; at: number; stale?: boolean; error?: string;
   totals: { value: number; cash: number; cost_basis: number | null; unrealized: number | null; day_change: number | null;
     missing_cost: number; missing_day_change: number;

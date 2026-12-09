@@ -15,6 +15,7 @@ repo (`k3s/platform/84-dashboard.yaml`, develop.md section 23).
 | `backend/contrib.py` | Topic `contrib`: ambient contribution graph, commits per local day (DASH_TZ, default America/New_York) on the five deploying repositories over 53 weeks, plus commits by hour of the last 30 days. CI's `Deploy sha-…` commits are left out. Cached 10 min |
 | `backend/infra.py` | Infra page topics `pve`, `nas`, `storage`, `health` (TrueNAS heatmaps, free space everywhere, PVCs, Scrutiny, Kuma) |
 | `backend/stocks.py` | 股票 page (`/stocks`) and the home summary, topic `stocks` (admin mode): every 5 minutes, four read-only GETs to Financial Brain (`/api/v1/stock/portfolio`, `/live`, `/net-value`, `/sparklines`) put together: holdings and totals at Financial Brain's quoted prices, accounts as each broker stated them, today's net value (one point per 5 minutes) and each stock's session sparkline. Without quotes or charts the page says so and shows the statement; a broker sync silent for three of its intervals (5 minutes, IBKR Flex hourly) shows as late on the page and the home summary |
+| `backend/brokers.py` | 股票 page 券商登录 (admin mode): one button per broker to log in again on the broker's own page. Asks mch-brain's broker-sync login port (`BROKER_SYNC_URL`, default `http://broker-sync.quant.svc:8090`, reachable only from the dashboard) for the link, sends the browser there, and takes the broker's return at `/api/brokers/robinhood/callback` and `/api/brokers/snaptrade/return`. Fidelity and E*TRADE only while their SnapTrade connection is disabled; Robinhood always (paste box if Robinhood refuses the return address); IBKR links to Client Portal. No password, token or key passes through. |
 | `backend/power.py` | 资源 page 电量 card (topic `power`): watts per physical machine, modelled as idle + span × CPU use (per-machine estimates in `PROFILES`) plus the GPU power nvidia-smi measures; kWh per local day over 30 days; rule-based saving tips (idle GPU, idle roaming machine, `performance` governor). `POWER_TARIFF` (JSON in `deploy/dashboard.yaml`: marginal price per kWh, per-bill fixed charge, the latest electricity bill) adds the cost: price backed out of the bill, monthly cost at the last 7 days' pace, the homelab's share of the bill |
 | `backend/apps.json` | App catalogue: groups, links, health URLs, icons |
 | `web/src/lib` | Event-stream store, spring presets, router, types |
@@ -130,7 +131,9 @@ The 信用卡 and 股票 pages with made-up data: run `python3 scripts/mock-quan
 backend with `QUANT_API=http://127.0.0.1:18940`. It also serves a made-up 消费建议 report
 (`SPEND_ADVICE=none` for the page before the first report). For 股票, `STOCK_QUOTES=closed`, `unavailable` or `down` shows the page
 after hours, without quotes, and with Financial Brain's quotes unreachable; `STOCK_SYNC=late` shows a broker sync
-that has stopped.
+that has stopped. The same mock stands in for broker-sync's login port: also start the backend with
+`BROKER_SYNC_URL=http://127.0.0.1:18940`; `BROKER_LOGIN=broken` shows a disabled Fidelity connection and
+`paste` the Robinhood paste box. Its login links point at `login.mock.invalid`, which a browser test answers.
 
 **消费建议** (`/spend`, admin mode): the monthly spending advice that homelab-agents has Claude write from
 up to three years of card spending (mch-brain `docs/spend-advice.md`): the headline numbers, every cut with

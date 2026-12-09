@@ -9,6 +9,7 @@ import { useMemo, useState } from "react";
 import { Card } from "../components/Card";
 import { Allocation } from "./StockAllocation";
 import { MiniSpark, NetValue } from "./StockCharts";
+import { BrokerLogins } from "./StockLogins";
 import { useTopic } from "../lib/stream";
 import type { StockAccount, StockAccountHolding, StockHolding, StocksTopic, StockSync } from "../lib/types";
 
@@ -350,6 +351,7 @@ export default function Stocks() {
           <span className="text-faint">同步状态</span>
           <SyncLine sync={d.sync} />
         </div>
+        <BrokerLogins sync={d.sync} />
       </Card>
       {(d.holdings ?? []).length > 0 && (
         <Card id="stock-allocation" label="allocation // 持仓分布（按标的，正股和期权合并）" className="lg:col-span-12">
