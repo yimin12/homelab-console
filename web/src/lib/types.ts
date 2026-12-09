@@ -147,6 +147,17 @@ export type ResMachine = {
 };
 export type ResourcesTopic = { ok: boolean; at: number; stale?: boolean; machines: ResMachine[];
   summary: { online: number; total: number; cores: number; mem_used: number; mem_total: number; gpus: number } };
+// Topic "power" (backend/power.py): modelled watts per physical machine, kWh by local day, saving tips.
+export type PowerMachine = { name: string; state: "online" | "offline"; note: string; cpu: number | null; est_w: number; gpu_w: number; w: number };
+export type PowerTip = { machine: string; kind: "gpu" | "governor" | "idle"; save_kwh_year: number | null; text: string };
+export type PowerTopic = {
+  ok: boolean; at: number; stale?: boolean; error?: string;
+  now: { w: number; machines: PowerMachine[] };
+  kwh: { today: number; d7: number; d30: number; by_machine_30d: Record<string, number> };
+  days: { date: string; kwh: number; by: Record<string, number> }[];
+  tips: PowerTip[];
+  price: { per_kwh: number; currency: string } | null;
+};
 export type HostDetail = {
   ok: boolean; name: string; kind: string; parent: string | null;
   week: { cpu: (number | null)[]; mem: (number | null)[]; net: (number | null)[] };
