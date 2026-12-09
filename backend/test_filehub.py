@@ -7,6 +7,7 @@ import http.client
 import io
 import json
 import os
+import posixpath
 import shutil
 import socket
 import tempfile
@@ -63,14 +64,26 @@ class Policy(unittest.TestCase):
                   ".claude/skills/x/.env", ".claude/skills/x/.git/config", ".claude/skills/x/secrets/a.md",
                   ".claude/skills/x/api_token.txt", ".claude/skills/.ssh/id_ed25519", ".claude/skills/x/.claude/settings.json",
                   ".claude/plugins/cache/.ssh/p/1.0/skills/s/SKILL.md", ".claude/plugins/synced/id/.aws/skills/s/SKILL.md",
-                  ".codex/skills/x/credentials.json"]:
+                  ".codex/skills/x/credentials.json",
+                  # names an agent could leave in a skill folder: session logs, MCP and settings files
+                  ".claude/skills/x/.mcp.json", ".claude/skills/x/settings.local.json", ".claude/skills/x/history.jsonl",
+                  ".codex/skills/x/a.JSONL", ".claude/plugins/synced/a/b/skills/c/settings.json"]:
             self.assertTrue(F.blocked(p), p)
+        self.assertFalse(F.blocked("data/history.jsonl"))  # only inside skill folders
         with self.assertRaises(F.Blocked):
             F.resolve("box", ".claude/skills/../settings.json")
         with self.assertRaises(F.Blocked):
             F.resolve("box", ".codex/skills/../auth.json")
-        for p in [".CLAUDE/SKILLS/x", ".claude/skills", ".codex/skills/new", ".claude/plugins/synced/a/b/skills/c/x.py"]:
+        for p in [".CLAUDE/SKILLS/x", ".claude/skills", ".codex/skills/new", ".claude/plugins/synced/a/b/skills/c/x.py",
+                  # where the skills linked from ~/.claude/skills really live (Codex reads it too): readable, not writable
+                  ".agents/skills", ".agents/skills/linear/SKILL.md", "proj/.agents/skills/x/run.sh"]:
             self.assertTrue(F.write_blocked(p), p)
+        self.assertFalse(F.blocked(".agents/skills/linear/SKILL.md"))
+        self.assertFalse(F.write_blocked(".agents/notes.md"))
+        with self.assertRaisesRegex(F.WriteBlocked, "上下文"):
+            F.resolve_write("box", ".agents/skills/linear/SKILL.md")
+        with self.assertRaisesRegex(F.WriteBlocked, "开机自启动"):
+            F.resolve_write("box", ".gitconfig")
 
     def test_resolve(self):
         self.assertEqual(F.resolve("nas", "/a/../b/")[1], "b")
@@ -619,6 +632,34 @@ class Transfers(unittest.TestCase):
         [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "t"}], "dst": {"s": "b", "p": ""}}))
         self.assertEqual(job["state"], "done", job.get("error"))
         self.assertEqual(self.tree(os.path.join(self.b, "t")), sorted(n for n in names if not F.blocked("t/" + n)))
+
+    def test_copy_out_of_a_skill_folder(self):
+        """A skill folder copies out without credential files, nor the logs and MCP/settings files an agent
+        could leave there (SKILL_FILES), exactly as blocked() decides."""
+        names = ["SKILL.md", "scripts/run.py", "references/api.md", ".mcp.json", "settings.local.json", "logs/s.jsonl",
+                 ".env", "api_token.txt", "data/notes.json"]
+        for n in names:
+            write(os.path.join(self.a, ".claude", "skills", "x", n), "x")
+        [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": ".claude/skills/x"}], "dst": {"s": "b", "p": ""}}))
+        self.assertEqual(job["state"], "done", job.get("error"))
+        got = self.tree(os.path.join(self.b, "x"))
+        self.assertEqual(got, sorted(n for n in names if not F.blocked(".claude/skills/x/" + n)))
+        self.assertEqual(got, ["SKILL.md", "data/notes.json", "references/api.md", "scripts/run.py"])
+
+    def test_copy_of_a_folder_named_like_a_blocked_prefix(self):
+        """QA 2026-12-09: copying ".config" by itself carried "gh/hosts.yml" (rclone's paths start below the
+        folder, so the rule ".config/gh" never matched). Now the copy matches blocked() file by file."""
+        os.makedirs(os.path.join(self.b, "backup"))
+        for src, names in ((".config", ["gh/hosts.yml", "GCloud/creds.db", "foo/a.txt", "x/gh/keep.txt"]),
+                           (".local", ["share/keyrings/login.keyring", "share/applications/a.desktop"]),
+                           ("AppData/Roaming/Microsoft", ["Credentials/abc", "Word/doc.txt"])):
+            for n in names:
+                write(os.path.join(self.a, src, n), "x")
+            [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": src}], "dst": {"s": "b", "p": "backup"}}))
+            self.assertEqual(job["state"], "done", job.get("error"))
+            got = self.tree(os.path.join(self.b, "backup", posixpath.basename(src)))
+            self.assertEqual(got, sorted(n for n in names if not F.blocked(f"{src}/{n}")), src)
+        self.assertNotIn("gh/hosts.yml", self.tree(os.path.join(self.b, "backup", ".config")))
 
     def test_checkpoints_are_copied(self):
         """.pth is a PyTorch checkpoint unless it sits in site-packages: a model folder copies whole."""

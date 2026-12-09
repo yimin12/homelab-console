@@ -14,6 +14,7 @@ import type { FileAudit, FileEntry, FileJob, FileRef, FileStorage } from "../lib
 import { bytes } from "../widgets/infra/kit";
 import { FileSearch, SpacePanel } from "../widgets/files-find";
 import { canRead, openReader, ReaderPanel } from "../widgets/reader/panel";
+import { FILES_OPEN } from "../lib/router";
 
 const api = (path: string, q: Record<string, string>) => `/api/files${path}?${new URLSearchParams(q)}`;
 const fileUrl = (s: string, p: string, dl = false) => api("/file", { s, p, ...(dl ? { dl: "1" } : {}) });
@@ -377,14 +378,18 @@ function AuditLog({ open, onClose, label }: { open: boolean; onClose: () => void
   );
 }
 
-// A link into this page: /files?s=<storage>&p=<folder>&f=<file> opens the folder in the left pane and the file
-// in the reader (the AI page's 上下文 list links skills here). Read once; the query is then dropped from the
-// address so a reload or a later visit starts as usual.
-type DeepLink = { s: string; p: string; f: string | null };
+// A link into this page: /files?s=<storage>&p=<folder>&f=<file> opens the folder in the left pane (the AI
+// page's 上下文 list links skills here). The file opens in the reader only when this app made the link
+// (FILES_OPEN, set just before navigating), so a link from outside cannot make the browser fetch and render a
+// file without a click. Read once; the query is then dropped from the address.
+type DeepLink = { s: string; p: string; f: string | null; open: boolean };
 function readDeepLink(): DeepLink | null {
   const q = new URLSearchParams(location.search);
   const s = q.get("s");
-  return s ? { s, p: q.get("p") ?? "", f: q.get("f") } : null;
+  if (!s) return null;
+  let open = false;
+  try { open = sessionStorage.getItem(FILES_OPEN) === location.pathname + location.search; } catch { /* storage off */ }
+  return { s, p: q.get("p") ?? "", f: q.get("f"), open };
 }
 
 export default function Files() {
@@ -428,7 +433,8 @@ export default function Files() {
   useEffect(() => {
     if (!deep) return;
     history.replaceState(history.state, "", location.pathname + location.hash);
-    if (!deep.f) return;
+    try { sessionStorage.removeItem(FILES_OPEN); } catch { /* storage off */ }
+    if (!deep.f || !deep.open) return;
     const path = join(deep.p, deep.f);
     if (canRead(deep.s, path)) openReader(deep.s, path);
     else setPreview({ s: deep.s, p: path });

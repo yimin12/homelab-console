@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Card } from "../../components/Card";
 import { Segmented } from "../../components/Segmented";
-import { navigate } from "../../lib/router";
+import { FILES_OPEN, navigate } from "../../lib/router";
 import { ago, tok } from "./format";
 
 type Kind = "instructions" | "memory_index" | "memory" | "skill" | "agent" | "prompt";
@@ -214,7 +214,12 @@ function Editor({ id, onChanged }: { id: number; onChanged: () => void }) {
         <span className="min-w-0 break-all">{d.host}:{d.path}{d.real_path ? ` → ${d.real_path}` : ""}{d.mtime ? ` · 改于 ${ago(d.mtime)}` : ""}</span>
         {link && (
           // A plain link (new tab, copy address) that stays in the app on an ordinary click.
-          <a href={link} onClick={(e) => { if (e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) { e.preventDefault(); navigate(link); } }}
+          <a href={link} onClick={(e) => {
+            if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            e.preventDefault();
+            try { sessionStorage.setItem(FILES_OPEN, link); } catch { /* storage off: the folder still opens */ }
+            navigate(link);
+          }}
             className="ml-auto shrink-0 rounded-full border border-line px-2.5 py-0.5 text-muted hover:text-ink">在文件中打开</a>
         )}
       </div>

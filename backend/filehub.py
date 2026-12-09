@@ -162,18 +162,19 @@ class Blocked(PermissionError):
 # here. Read-only: write_blocked() refuses every path below them, so nothing can be put there for an agent
 # to run. Anchored at the storage root (the home folders) and spelled exactly, so a case or Unicode variant
 # of the path stays blocked. "*" is one folder name of any spelling, still judged by every other rule; only
-# the ".claude" / ".codex" components themselves are exempt from BLOCKED_DIRS.
+# the first component (".claude" / ".codex") is exempt from BLOCKED_DIRS.
 SKILL_DIRS = [tuple(p.split("/")) for p in (".claude/skills", ".codex/skills", ".claude/plugins/cache/*/*/*/skills",
                                              ".claude/plugins/synced/*/*/skills")]
+# Inside them, also these names: an agent could leave a session log or an MCP / settings file with tokens
+# in a skill folder, and those folders are readable now. Directory copies out of one exclude them too.
+SKILL_FILES = re.compile(r"^(\.mcp\.json|settings.*\.json|.*\.jsonl)$", re.I)
+SKILL_WRITE_MSG = "skill 目录在文件页只读：要改内容，请到 AI 页的上下文分区编辑"
 
 
-def skill_fixed(parts, any_case=False):
-    """For a path (list of components) at or below a skill folder of SKILL_DIRS: the indexes of its fixed
-    components (".claude", "skills", ...). Otherwise empty."""
-    for pat in SKILL_DIRS:
-        if len(parts) >= len(pat) and all(q == "*" or q == (p.lower() if any_case else p) for q, p in zip(pat, parts)):
-            return {i for i, q in enumerate(pat) if q != "*"}
-    return set()
+def in_skill_dir(parts, any_case=False):
+    """True for a path (list of components) at or below a skill folder of SKILL_DIRS."""
+    return any(len(parts) >= len(pat) and all(q == "*" or q == (p.lower() if any_case else p) for q, p in zip(pat, parts))
+               for pat in SKILL_DIRS)
 
 
 def load_storages():
@@ -190,6 +191,7 @@ STORAGES = {}  # loaded in main(); tests set it directly
 # may be read (unless blocked above) but never written, created, renamed, moved, trashed or copied into, at
 # any depth; directory copies exclude them too. Components, matched case-insensitively.
 WRITE_BLOCKED_DIRS = [tuple(p.split("/")) for p in (
+    ".agents/skills",  # shared agent skills (npx skills, Codex): an agent runs what is put there
     "library/launchagents", "library/launchdaemons", "library/startupitems", "library/loginitems",
     ".config/systemd", ".config/autostart", ".config/environment.d", ".config/fish", ".config/git", ".config/nvim",
     ".config/upstart", ".local/bin", ".vim", ".oh-my-zsh", ".bashrc.d", ".profile.d", ".cargo", ".ipython",
@@ -205,11 +207,17 @@ WRITE_BLOCKED_FILES = re.compile(
 PTH_DIRS = ("site-packages", "dist-packages")
 
 
+def skill_write(rel):
+    """write_blocked because of a skill folder (SKILL_DIRS, or .agents/skills at any depth)."""
+    parts = [p for p in rel.lower().split("/") if p]
+    return in_skill_dir(parts, any_case=True) or any(parts[i:i + 2] == [".agents", "skills"] for i in range(len(parts)))
+
+
 def write_blocked(rel):
     """True when writing at rel would touch an auto-start / auto-executed location (WRITE_BLOCKED_*), or a
     skill folder (SKILL_DIRS: readable, never writable)."""
     parts = [p for p in rel.lower().split("/") if p]
-    if skill_fixed(parts, any_case=True):
+    if in_skill_dir(parts, any_case=True):
         return True
     for pat in WRITE_BLOCKED_DIRS:
         n = len(pat)
@@ -224,15 +232,17 @@ def blocked(rel, is_dir=False):
     """True when a storage-relative path is, or lies inside, a credential path. With is_dir the last
     component is a folder and gets the folder rules (no code/media exception), like rclone's."""
     parts = [p for p in rel.lower().split("/") if p]
-    exempt = skill_fixed([p for p in rel.split("/") if p])  # the ".claude" of ".claude/skills/…" (SKILL_DIRS)
+    skill = in_skill_dir([p for p in rel.split("/") if p])
     for i in range(len(parts)):  # every 1- to 4-component window ending at i, at any depth
-        if i in exempt:
+        if i == 0 and skill:  # the ".claude" / ".codex" of a skill folder (SKILL_DIRS)
             continue
         if any("/".join(parts[j:i + 1]) in BLOCKED_DIRS for j in range(max(0, i - 3), i + 1)):
             return True
     if any(BLOCKED_COMPONENT.match(p) for p in parts):  # password managers and key stores, files or folders
         return True
     orig = [p for p in rel.split("/") if p]
+    if skill and SKILL_FILES.match(orig[-1]):
+        return True
     for p in (orig if is_dir else orig[:-1]):  # folders: a credential word hides everything below them
         if CRED_WORDS.match(p) or CAMEL_WORDS.match(p):
             return True
@@ -523,7 +533,7 @@ def resolve_write(sid, path, what="目标", allow_trash=False):
     if in_trash(rel) and not (allow_trash and rel != TRASH):
         raise Refused(f"{what}不能在回收站里")
     if write_blocked(rel):
-        raise WriteBlocked(WRITE_BLOCKED_MSG)
+        raise WriteBlocked(SKILL_WRITE_MSG if skill_write(rel) else WRITE_BLOCKED_MSG)
     return s, rel
 
 
@@ -675,9 +685,10 @@ def forget(sid):
         LISTING.pop(k, None)
 
 
-def rclone_filter():
+def rclone_filter(skill=False, src=""):
     """Exclude credential and auto-start paths at any depth from a directory copy/move/check, in the same
-    order blocked() decides. Every rule carries its own case flag (no global IgnoreCase: the camelCase rule
+    order blocked() decides (skill: the source is in a skill folder, so SKILL_FILES too). src: the folder
+    being copied, which is the root of rclone's relative paths. Every rule carries its own case flag (no global IgnoreCase: the camelCase rule
     must stay case-sensitive). Name rules are made path-segment-only: rclone anchors {{re}} as (^|/)re$."""
     def rx(r, flags="(?i)"):
         body = r.pattern.removeprefix("^").removesuffix("$")
@@ -690,9 +701,18 @@ def rclone_filter():
     folders = [lit(d) for d in sorted(BLOCKED_DIRS)] + [lit("/".join(p)) for p in WRITE_BLOCKED_DIRS]
     folders += [rx(BLOCKED_COMPONENT), rx(CRED_WORDS), rx(CAMEL_WORDS, "")]
     rules = ["- " + f + "/**" for f in folders]                      # 1. blocked folders, all they hold
+    # 0. A folder copied by itself is the root of rclone's paths, so an entry that starts in the folder's own
+    # name never matches below it (copying ".config" would carry "gh/hosts.yml"): exclude the rest of every
+    # such entry, anchored at the root. QA 2026-12-09 (second review of the skill-folder change).
+    sparts = [p for p in src.lower().split("/") if p]
+    rest = sorted({"/".join(pat[k:]) for pat in [tuple(d.split("/")) for d in BLOCKED_DIRS] + WRITE_BLOCKED_DIRS
+                   for k in range(1, len(pat)) if len(sparts) >= k and tuple(sparts[-k:]) == pat[:k]})
+    rules = ["- /" + lit(r) + "/**" for r in rest] + rules
     rules.append("+ " + rx(BLOCKED_ALLOW))                           # 2. model files by exact name
     rules += ["- " + rx(r) for r in (BLOCKED_COMPONENT, BLOCKED_FILES, WRITE_BLOCKED_FILES)]  # 3. exact names
     rules += ["- {{(?i)(" + "|".join(PTH_DIRS) + ")/[^/]*\\.pth}}"]
+    if skill:
+        rules.append("- " + rx(SKILL_FILES))
     rules.append("+ " + rx(SAFE_EXT))                                # 4. code and media files
     rules += ["- " + rx(CRED_WORDS), "- " + rx(CAMEL_WORDS, "")]     # 5. credential words
     return {"FilterRule": rules}
@@ -1001,7 +1021,7 @@ def run_transfer(job):
     if sp.get("overwrite"):  # whatever an overwrite replaces goes to the trash, at its own path
         cfg["BackupDir"] = fs_of(s2, f"{TRASH}/{batch}/{dst if is_dir else dst_dir}".rstrip("/"))
     if is_dir:
-        flt = rclone_filter()
+        flt = rclone_filter(skill=in_skill_dir([p for p in src.split("/") if p]), src=src)
         rc_job(job, "copy", "sync/copy", {"srcFs": fs_of(s1, src), "dstFs": fs_of(s2, dst), "createEmptySrcDirs": True,
                                           "_filter": flt, "_config": cfg})
         out = rc_job(job, "verify", "operations/check", {"srcFs": fs_of(s1, src), "dstFs": fs_of(s2, dst), "oneWay": True,
