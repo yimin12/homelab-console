@@ -40,15 +40,18 @@ const FILTERS: { value: Filter; label: string; kinds: Kind[] }[] = [
   { value: "prompt", label: "集群 prompt", kinds: ["prompt"] },
 ];
 const HOST_ORDER = ["mbp", "orca01", "orca02", "cluster"];
-// Each host's home folder in the 文件 page (filehub storages). There, .claude and .codex stay blocked
-// except their skill folders (read-only), and a path through a link is never followed: so the link goes to
-// where the file really lives (real_path), and only for files the page can show.
+// Each host's home folder in the 文件 page (filehub storages). There, a .claude or .codex folder at any depth
+// stays blocked except the skill folders at the home's top (backend/filehub.py SKILL_DIRS, read-only), and a
+// path through a link is never followed: so the link goes to where the file really lives (real_path), and
+// only for files the page can show. Never for an item withheld as credential-like (status blocked): the
+// file page would show what the index kept on the host.
 const HOME_STORAGE: Record<string, string> = { mbp: "mbp-home", orca01: "orca01-home", orca02: "orca02-home" };
+const SKILL_HOME = /^~\/(\.claude\/skills|\.codex\/skills|\.claude\/plugins\/cache\/[^/]+\/[^/]+\/[^/]+\/skills|\.claude\/plugins\/synced\/[^/]+\/[^/]+\/skills)\//;
 function filesLink(it: Item): string | null {
   const storage = HOME_STORAGE[it.host];
   const path = it.real_path || it.path;
-  if (!storage || !path.startsWith("~/")) return null;
-  if (it.kind !== "skill" && /^~\/\.(claude|codex)\//.test(path)) return null;
+  if (!storage || it.status !== "ok" || !path.startsWith("~/")) return null;
+  if (path.split("/").some((c) => /^\.(claude|codex)$/i.test(c)) && !SKILL_HOME.test(path)) return null;
   const parts = path.slice(2).split("/");
   const q = new URLSearchParams({ s: storage, p: parts.slice(0, -1).join("/"), f: parts[parts.length - 1] });
   return `/files?${q}`;
@@ -212,7 +215,8 @@ function Editor({ id, onChanged }: { id: number; onChanged: () => void }) {
       </div>
       <div className="num flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-faint">
         <span className="min-w-0 break-all">{d.host}:{d.path}{d.real_path ? ` → ${d.real_path}` : ""}{d.mtime ? ` · 改于 ${ago(d.mtime)}` : ""}</span>
-        {link && (
+        {link && dirty && <span className="ml-auto shrink-0 rounded-full border border-line px-2.5 py-0.5 text-faint" title="有未保存的修改：先保存或还原">在文件中打开</span>}
+        {link && !dirty && (
           // A plain link (new tab, copy address) that stays in the app on an ordinary click.
           <a href={link} onClick={(e) => {
             if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;

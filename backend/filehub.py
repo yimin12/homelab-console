@@ -157,24 +157,34 @@ class Blocked(PermissionError):
     """A credential path (BLOCKED_DIRS / BLOCKED_FILES)."""
 
 
-# Agent skills (homelab develop.md 30): .claude and .codex stay blocked (login tokens, session logs, prompt
-# history), but the skill folders inside them may be read, so the AI page's 上下文 list can open a skill
-# here. Read-only: write_blocked() refuses every path below them, so nothing can be put there for an agent
-# to run. Anchored at the storage root (the home folders) and spelled exactly, so a case or Unicode variant
-# of the path stays blocked. "*" is one folder name of any spelling, still judged by every other rule; only
-# the first component (".claude" / ".codex") is exempt from BLOCKED_DIRS.
+# Agent skills (homelab develop.md 30), anchored at the storage root (the home folders). "*" is one folder
+# name of any spelling, still judged by every other rule.
+#  - .claude and .codex stay blocked (login tokens, session logs, prompt history), but their skill folders
+#    may be read, so the AI page's 上下文 list can open a skill here. Only when spelled exactly (a case or
+#    Unicode variant stays blocked), and only the first component (".claude" / ".codex") is exempt.
+#  - .agents/skills and claude-config/skills are where most of the skills linked from ~/.claude/skills
+#    really live (npx skills; claude-config/install.sh).
+# In all of them, matched ignoring case: files are shown only if they are docs, code or media (SKILL_EXT),
+# so the state a skill keeps beside SKILL.md (browser state, cookies, session logs, .mcp.json) stays hidden;
+# directory copies out of them do the same (rclone_filter). None is writable (write_blocked): nothing can be
+# put there for an agent to run.
 SKILL_DIRS = [tuple(p.split("/")) for p in (".claude/skills", ".codex/skills", ".claude/plugins/cache/*/*/*/skills",
-                                             ".claude/plugins/synced/*/*/skills")]
-# Inside them, also these names: an agent could leave a session log or an MCP / settings file with tokens
-# in a skill folder, and those folders are readable now. Directory copies out of one exclude them too.
-SKILL_FILES = re.compile(r"^(\.mcp\.json|settings.*\.json|.*\.jsonl)$", re.I)
-SKILL_WRITE_MSG = "skill 目录在文件页只读：要改内容，请到 AI 页的上下文分区编辑"
+                                             ".claude/plugins/synced/*/*/skills", ".agents/skills", "claude-config/skills")]
+SKILL_EXEMPT = (".claude", ".codex")
+SKILL_SH = ("sh", "bash", "zsh")  # scripts, beside SAFE_EXT; their names still get the credential-word rules
+SKILL_WRITE_MSG = "skill 和 Claude 配置在文件页只读：请到 AI 页的上下文分区，或在主机上修改"
 
 
 def in_skill_dir(parts, any_case=False):
-    """True for a path (list of components) at or below a skill folder of SKILL_DIRS."""
-    return any(len(parts) >= len(pat) and all(q == "*" or q == (p.lower() if any_case else p) for q, p in zip(pat, parts))
-               for pat in SKILL_DIRS)
+    """True for a path (list of components) at or below a skill folder of SKILL_DIRS; any_case compares
+    fold()ed components (what a case-insensitive disk treats as the same folder)."""
+    if any_case:
+        parts = [fold(p) for p in parts]
+    return any(len(parts) >= len(pat) and all(q == "*" or q == p for q, p in zip(pat, parts)) for pat in SKILL_DIRS)
+
+
+def skill_ext_ok(name):
+    return bool(SAFE_EXT.match(name) or re.match(r"^.*\.(" + "|".join(SKILL_SH) + ")$", name, re.I))
 
 
 def load_storages():
@@ -192,6 +202,10 @@ STORAGES = {}  # loaded in main(); tests set it directly
 # any depth; directory copies exclude them too. Components, matched case-insensitively.
 WRITE_BLOCKED_DIRS = [tuple(p.split("/")) for p in (
     ".agents/skills",  # shared agent skills (npx skills, Codex): an agent runs what is put there
+    # Claude Code's own config, linked from ~/.claude (skills, agents, CLAUDE.md, settings.json whose hooks
+    # run commands). Edited through the 上下文 list or on the host. "claude-config/skills" as well, so a copy
+    # of claude-config itself leaves its skills out (rclone_filter's root rule).
+    "claude-config", "claude-config/skills",
     "library/launchagents", "library/launchdaemons", "library/startupitems", "library/loginitems",
     ".config/systemd", ".config/autostart", ".config/environment.d", ".config/fish", ".config/git", ".config/nvim",
     ".config/upstart", ".local/bin", ".vim", ".oh-my-zsh", ".bashrc.d", ".profile.d", ".cargo", ".ipython",
@@ -208,16 +222,18 @@ PTH_DIRS = ("site-packages", "dist-packages")
 
 
 def skill_write(rel):
-    """write_blocked because of a skill folder (SKILL_DIRS, or .agents/skills at any depth)."""
-    parts = [p for p in rel.lower().split("/") if p]
-    return in_skill_dir(parts, any_case=True) or any(parts[i:i + 2] == [".agents", "skills"] for i in range(len(parts)))
+    """write_blocked because of a skill folder or Claude's config (for the message)."""
+    parts = [fold(p) for p in rel.split("/") if p]
+    return (in_skill_dir(parts) or "claude-config" in parts
+            or any(parts[i:i + 2] == [".agents", "skills"] for i in range(len(parts))))
 
 
 def write_blocked(rel):
     """True when writing at rel would touch an auto-start / auto-executed location (WRITE_BLOCKED_*), or a
-    skill folder (SKILL_DIRS: readable, never writable)."""
-    parts = [p for p in rel.lower().split("/") if p]
-    if in_skill_dir(parts, any_case=True):
+    skill folder (SKILL_DIRS: readable, never writable). Components are fold()ed: on APFS "ſkills" is the
+    same folder as "skills" (QA 2026-12-09)."""
+    parts = [fold(p) for p in rel.split("/") if p]
+    if in_skill_dir(parts):
         return True
     for pat in WRITE_BLOCKED_DIRS:
         n = len(pat)
@@ -230,23 +246,25 @@ def write_blocked(rel):
 
 def blocked(rel, is_dir=False):
     """True when a storage-relative path is, or lies inside, a credential path. With is_dir the last
-    component is a folder and gets the folder rules (no code/media exception), like rclone's."""
-    parts = [p for p in rel.lower().split("/") if p]
-    skill = in_skill_dir([p for p in rel.split("/") if p])
+    component is a folder and gets the folder rules (no code/media exception), like rclone's. is_dir=None:
+    not known (resolve()); file rules, except that a skill folder's file-type rule waits for the real read.
+    Components are fold()ed: on APFS ".ſſh" is ".ssh" (QA 2026-12-09)."""
+    orig = [p for p in rel.split("/") if p]
+    parts = [fold(p) for p in orig]
+    exempt = in_skill_dir(orig) and orig[0] in SKILL_EXEMPT  # exact spelling only
     for i in range(len(parts)):  # every 1- to 4-component window ending at i, at any depth
-        if i == 0 and skill:  # the ".claude" / ".codex" of a skill folder (SKILL_DIRS)
+        if i == 0 and exempt:  # the ".claude" / ".codex" of a skill folder (SKILL_DIRS)
             continue
         if any("/".join(parts[j:i + 1]) in BLOCKED_DIRS for j in range(max(0, i - 3), i + 1)):
             return True
     if any(BLOCKED_COMPONENT.match(p) for p in parts):  # password managers and key stores, files or folders
         return True
-    orig = [p for p in rel.split("/") if p]
-    if skill and SKILL_FILES.match(orig[-1]):
-        return True
     for p in (orig if is_dir else orig[:-1]):  # folders: a credential word hides everything below them
-        if CRED_WORDS.match(p) or CAMEL_WORDS.match(p):
+        if CRED_WORDS.match(p) or CRED_WORDS.match(fold(p)) or CAMEL_WORDS.match(p):
             return True
-    return bool(orig) and name_blocked(orig[-1])
+    if is_dir is False and in_skill_dir(parts) and not skill_ext_ok(orig[-1]):  # skill folders: docs, code, media
+        return True
+    return bool(orig) and (name_blocked(orig[-1]) or name_blocked(fold(orig[-1])))
 
 
 def name_blocked(name):
@@ -276,7 +294,7 @@ def resolve(sid, path):
     for part in rel.split("/") if rel else []:
         if ":" in part or re.search(r"~\d", part) or part != part.rstrip(". ") or not part.strip(". "):
             raise ValueError("bad path")
-    if blocked(rel):
+    if blocked(rel, is_dir=None):  # a folder or a file: the read itself checks again with the kind
         raise Blocked("blocked path")
     return s, rel
 
@@ -556,7 +574,7 @@ def subtree_has(s, base, rest):
                 names = [n for n, d in real_entries(s, cur, fresh=True).items() if d or comp == rest[-1]]
         except (OSError, NotADirectoryError):
             return False
-        hit = next((n for n in names if n.lower() == comp), None)
+        hit = next((n for n in names if fold(n) == comp), None)
         if hit is None:
             return False
         cur = (cur + "/" + hit).lstrip("/")
@@ -572,8 +590,8 @@ def exposes_blocked(s_src, src, target):
     ".config/gh" into "cfg/gh", "Microsoft" -> "m" turns "microsoft/protect" into "m/protect". True when
     src's last components start a multi-component BLOCKED_DIRS entry that continues inside src and the
     target does not keep those components."""
-    sparts = [p for p in src.lower().split("/") if p]
-    tparts = [p for p in target.lower().split("/") if p]
+    sparts = [fold(p) for p in src.split("/") if p]
+    tparts = [fold(p) for p in target.split("/") if p]
     for entry in BLOCKED_DIRS:
         pat = tuple(entry.split("/"))
         for k in range(1, len(pat)):
@@ -601,7 +619,7 @@ def forms_write_blocked(s_src, src, target):
     holds systemd/user to ".config", or one holding LaunchAgents to "Library")."""
     if write_blocked(target):
         return True
-    tparts = [p for p in target.lower().split("/") if p]
+    tparts = [fold(p) for p in target.split("/") if p]
     if tparts and tparts[-1] in PTH_DIRS and pth_inside(s_src, src):  # a folder becoming (or merged into) site-packages
         return True
     for pat in WRITE_BLOCKED_DIRS:
@@ -687,8 +705,8 @@ def forget(sid):
 
 def rclone_filter(skill=False, src=""):
     """Exclude credential and auto-start paths at any depth from a directory copy/move/check, in the same
-    order blocked() decides (skill: the source is in a skill folder, so SKILL_FILES too). src: the folder
-    being copied, which is the root of rclone's relative paths. Every rule carries its own case flag (no global IgnoreCase: the camelCase rule
+    order blocked() decides (skill: the source is in a skill folder, so only docs, code and media files, as
+    blocked() shows there). src: the folder being copied, which is the root of rclone's relative paths. Every rule carries its own case flag (no global IgnoreCase: the camelCase rule
     must stay case-sensitive). Name rules are made path-segment-only: rclone anchors {{re}} as (^|/)re$."""
     def rx(r, flags="(?i)"):
         body = r.pattern.removeprefix("^").removesuffix("$")
@@ -704,17 +722,18 @@ def rclone_filter(skill=False, src=""):
     # 0. A folder copied by itself is the root of rclone's paths, so an entry that starts in the folder's own
     # name never matches below it (copying ".config" would carry "gh/hosts.yml"): exclude the rest of every
     # such entry, anchored at the root. QA 2026-12-09 (second review of the skill-folder change).
-    sparts = [p for p in src.lower().split("/") if p]
+    sparts = [fold(p) for p in src.split("/") if p]
     rest = sorted({"/".join(pat[k:]) for pat in [tuple(d.split("/")) for d in BLOCKED_DIRS] + WRITE_BLOCKED_DIRS
                    for k in range(1, len(pat)) if len(sparts) >= k and tuple(sparts[-k:]) == pat[:k]})
     rules = ["- /" + lit(r) + "/**" for r in rest] + rules
-    rules.append("+ " + rx(BLOCKED_ALLOW))                           # 2. model files by exact name
+    if not skill:  # (in a skill folder none of these is a doc, code or media file)
+        rules.append("+ " + rx(BLOCKED_ALLOW))                       # 2. model files by exact name
     rules += ["- " + rx(r) for r in (BLOCKED_COMPONENT, BLOCKED_FILES, WRITE_BLOCKED_FILES)]  # 3. exact names
     rules += ["- {{(?i)(" + "|".join(PTH_DIRS) + ")/[^/]*\\.pth}}"]
-    if skill:
-        rules.append("- " + rx(SKILL_FILES))
     rules.append("+ " + rx(SAFE_EXT))                                # 4. code and media files
     rules += ["- " + rx(CRED_WORDS), "- " + rx(CAMEL_WORDS, "")]     # 5. credential words
+    if skill:  # 6. skill folders: scripts too, then nothing else ({{…}} without "**": files only, dirs are walked)
+        rules += ["+ {{(?i)[^/]*\\.(" + "|".join(SKILL_SH) + ")}}", "- {{[^/]*}}"]
     return {"FilterRule": rules}
 
 
@@ -1021,7 +1040,7 @@ def run_transfer(job):
     if sp.get("overwrite"):  # whatever an overwrite replaces goes to the trash, at its own path
         cfg["BackupDir"] = fs_of(s2, f"{TRASH}/{batch}/{dst if is_dir else dst_dir}".rstrip("/"))
     if is_dir:
-        flt = rclone_filter(skill=in_skill_dir([p for p in src.split("/") if p]), src=src)
+        flt = rclone_filter(skill=in_skill_dir([p for p in src.split("/") if p], any_case=True), src=src)
         rc_job(job, "copy", "sync/copy", {"srcFs": fs_of(s1, src), "dstFs": fs_of(s2, dst), "createEmptySrcDirs": True,
                                           "_filter": flt, "_config": cfg})
         out = rc_job(job, "verify", "operations/check", {"srcFs": fs_of(s1, src), "dstFs": fs_of(s2, dst), "oneWay": True,
@@ -1090,7 +1109,7 @@ def plan_transfer(user, body):
             raise FileNotFoundError
         check_no_links(s1, src, want_dir=k == "dir")
         target = (dst_dir + "/" + name).lstrip("/")
-        if blocked(target):
+        if blocked(target, None if k == "dir" else False):
             raise Blocked("blocked path")
         if forms_write_blocked(s1, src, target):
             raise WriteBlocked(WRITE_BLOCKED_MSG)
@@ -1160,7 +1179,7 @@ def rename(body):
 
 def move_to_trash(s, rel, batch):
     """<root>/.trash/<batch>/<rel>; a rename on the same storage, nothing is copied."""
-    if blocked(rel):  # the real name (callers may have found it ignoring case)
+    if blocked(rel, is_dir=None):  # the real name (callers may have found it ignoring case)
         raise Blocked("blocked path")
     k = kind_of(s, rel)
     if k is None:
@@ -1958,13 +1977,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
         rng = self.headers.get("Range")
         check_no_links(s, rel, want_dir=False)
-        if s["type"] == "local":
-            f = open_regular(s, rel)  # no link on the way; a FIFO is refused instead of blocking this thread
-            try:
-                return self.send_local(f, name, ctype, rng, download)
-            finally:
-                f.close()
-        return self.send_remote(s, rel, name, ctype, rng, download)
+        self.no_write = write_blocked(rel)  # the reader then offers no 编辑 (disposition() sends it)
+        try:
+            if s["type"] == "local":
+                f = open_regular(s, rel)  # no link on the way; a FIFO is refused instead of blocking this thread
+                try:
+                    return self.send_local(f, name, ctype, rng, download)
+                finally:
+                    f.close()
+            return self.send_remote(s, rel, name, ctype, rng, download)
+        finally:
+            self.no_write = False  # the handler serves the connection's next request too
 
     def send_local(self, f, name, ctype, rng, download):
         st = os.fstat(f.fileno())
@@ -2040,6 +2063,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             shutil.copyfileobj(up, self.wfile, CHUNK)
 
     def disposition(self, name, download):
+        if getattr(self, "no_write", False):
+            self.send_header("X-Write-Blocked", "1")
         kind = "attachment" if download else "inline"
         self.send_header("Content-Disposition", f"{kind}; filename*=UTF-8''{urllib.parse.quote(name)}")
         # Preview must never run content as this origin's script: sandbox it, no sniffing.

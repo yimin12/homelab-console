@@ -7,6 +7,7 @@ import http.client
 import io
 import json
 import os
+import urllib.parse
 import posixpath
 import shutil
 import socket
@@ -42,12 +43,14 @@ class Policy(unittest.TestCase):
     def test_skill_folders_readable_not_writable(self):
         """The 上下文 page opens skills here: only the skill folders inside .claude / .codex, read-only."""
         F.STORAGES["box"]["readonly"] = False  # a writable home: the folders are read-only all the same
-        ok = [".claude/skills", ".claude/skills/grill-me", ".claude/skills/grill-me/SKILL.md",
+        dirs = [".claude/skills", ".claude/skills/grill-me", ".claude/skills/x/references", ".codex/skills/paper"]
+        ok = dirs + [".claude/skills/grill-me/SKILL.md",
               ".claude/skills/x/references/api.md", ".claude/skills/synced/id/docx/SKILL.md", ".codex/skills/paper/SKILL.md",
+              ".claude/skills/x/scripts/run.py", ".claude/skills/x/scripts/run.sh", ".claude/skills/x/assets/logo.png",
               ".claude/plugins/cache/obsidian-skills/obsidian/1.0.1/skills/defuddle/SKILL.md",
               ".claude/plugins/synced/49f9_a8ab/engineering~g2/skills/debug/SKILL.md"]
         for p in ok:
-            self.assertFalse(F.blocked(p), p)
+            self.assertFalse(F.blocked(p, is_dir=p in dirs), p)
             self.assertTrue(F.write_blocked(p), p)  # never written, created, renamed, moved or trashed
             self.assertEqual(F.resolve("box", p)[1], p)
             with self.assertRaises(F.WriteBlocked):
@@ -62,26 +65,43 @@ class Policy(unittest.TestCase):
                   ".Claude/skills/x/SKILL.md", ".claude/Skills/x/SKILL.md", ".CODEX/skills/x/SKILL.md", "old/.claude/skills/x/SKILL.md",
                   # every other rule still applies inside a skill folder, and to the "*" folder names
                   ".claude/skills/x/.env", ".claude/skills/x/.git/config", ".claude/skills/x/secrets/a.md",
-                  ".claude/skills/x/api_token.txt", ".claude/skills/.ssh/id_ed25519", ".claude/skills/x/.claude/settings.json",
+                  ".claude/skills/x/api_token.txt", ".claude/skills/.ssh/id_ed25519", ".claude/skills/x/.claude/agents/a.md",
+                  ".claude/skills/x/.codex/notes.md", ".claude/skills/x/api_token.sh",
                   ".claude/plugins/cache/.ssh/p/1.0/skills/s/SKILL.md", ".claude/plugins/synced/id/.aws/skills/s/SKILL.md",
                   ".codex/skills/x/credentials.json",
-                  # names an agent could leave in a skill folder: session logs, MCP and settings files
+                  # state a skill keeps beside SKILL.md: only docs, code and media files are shown there
                   ".claude/skills/x/.mcp.json", ".claude/skills/x/settings.local.json", ".claude/skills/x/history.jsonl",
-                  ".codex/skills/x/a.JSONL", ".claude/plugins/synced/a/b/skills/c/settings.json"]:
+                  ".codex/skills/x/a.JSONL", ".claude/plugins/synced/a/b/skills/c/settings.json",
+                  ".claude/skills/demo-skill/data/session/example.json", ".claude/skills/x/cookies.txt",
+                  ".claude/skills/x/profile/Local State", ".claude/skills/x/profile/Default/History", ".claude/skills/x/oauth.yaml",
+                  ".claude/skills/x/state.db", ".claude/skills/x/vocab.json", ".claude/skills/x/SKILL.md.bak",
+                  # the same in the folders the links point to, whatever the case or Unicode spelling
+                  ".agents/skills/x/data/state.json", ".Agents/Skills/x/state.json", ".agents/ſkills/x/state.json",
+                  "claude-config/skills/x/.mcp.json", "Claude-Config/skills/x/session.json",
+                  # the rest of the name rules, through a ſ (U+017F, "s" on APFS) as well
+                  ".ſſh/config", ".claude/ſkills/x/SKILL.md", "ſecrets/a.md"]:
             self.assertTrue(F.blocked(p), p)
         self.assertFalse(F.blocked("data/history.jsonl"))  # only inside skill folders
+        self.assertFalse(F.blocked("claude-config/settings.json"))  # readable (not writable, below)
+        self.assertFalse(F.blocked(".claude/skills/x/data", is_dir=None))  # a folder or a file: the read decides
+        self.assertEqual(F.resolve("box", ".claude/skills/x/scripts")[1], ".claude/skills/x/scripts")
         with self.assertRaises(F.Blocked):
             F.resolve("box", ".claude/skills/../settings.json")
         with self.assertRaises(F.Blocked):
             F.resolve("box", ".codex/skills/../auth.json")
         for p in [".CLAUDE/SKILLS/x", ".claude/skills", ".codex/skills/new", ".claude/plugins/synced/a/b/skills/c/x.py",
                   # where the skills linked from ~/.claude/skills really live (Codex reads it too): readable, not writable
-                  ".agents/skills", ".agents/skills/linear/SKILL.md", "proj/.agents/skills/x/run.sh"]:
+                  ".agents/skills", ".agents/skills/linear/SKILL.md", "proj/.agents/skills/x/run.sh",
+                  # Claude Code's config those links lead into (settings.json hooks run commands)
+                  "claude-config", "claude-config/settings.json", "claude-config/skills/x/SKILL.md", "CLAUDE-CONFIG/agents/a.md",
+                  # fold()ed like the disk: ſ is s, ﬁ is fi
+                  ".agents/ſkills", ".agents/ſkills/x/SKILL.md", "Library/LaunchAgentſ/x.plist", ".config/ﬁsh/config.fish"]:
             self.assertTrue(F.write_blocked(p), p)
         self.assertFalse(F.blocked(".agents/skills/linear/SKILL.md"))
         self.assertFalse(F.write_blocked(".agents/notes.md"))
-        with self.assertRaisesRegex(F.WriteBlocked, "上下文"):
-            F.resolve_write("box", ".agents/skills/linear/SKILL.md")
+        for p in [".agents/skills/linear/SKILL.md", "claude-config/settings.json", ".agents/ſkills/x"]:
+            with self.assertRaisesRegex(F.WriteBlocked, "上下文", msg=p):
+                F.resolve_write("box", p)
         with self.assertRaisesRegex(F.WriteBlocked, "开机自启动"):
             F.resolve_write("box", ".gitconfig")
 
@@ -278,8 +298,9 @@ class Policy(unittest.TestCase):
             F.make_dir({"s": "nas", "p": ".claude/skills", "name": "new"})
         with self.assertRaises(F.WriteBlocked):
             F.rename({"s": "nas", "p": ".claude/skills/grill-me", "name": "other"})
-        with self.assertRaises((FileNotFoundError, F.Blocked)):
-            F.check_no_links(nas, ".claude/skills/up/settings.json", want_dir=False)
+        write(os.path.join(root, ".claude", "notes.md"), "behind the link")
+        with self.assertRaises(FileNotFoundError):  # a name every rule allows: only the link check refuses it
+            F.check_no_links(nas, ".claude/skills/up/notes.md", want_dir=False)
         self.assertTrue(os.path.exists(os.path.join(root, ".claude", "skills", "grill-me", "SKILL.md")))
 
     def test_list_local_hides_dotfiles_blocked_and_links(self):
@@ -636,15 +657,16 @@ class Transfers(unittest.TestCase):
     def test_copy_out_of_a_skill_folder(self):
         """A skill folder copies out without credential files, nor the logs and MCP/settings files an agent
         could leave there (SKILL_FILES), exactly as blocked() decides."""
-        names = ["SKILL.md", "scripts/run.py", "references/api.md", ".mcp.json", "settings.local.json", "logs/s.jsonl",
-                 ".env", "api_token.txt", "data/notes.json"]
+        names = ["SKILL.md", "scripts/run.py", "scripts/run.sh", "references/api.md", ".mcp.json", "settings.local.json",
+                 "logs/s.jsonl", ".env", "api_token.txt", "api_token.sh", "data/notes.json", "data/browser_state/state.json",
+                 "cookies.txt", "vocab.json", "profile/Local State", "assets/logo.png"]
         for n in names:
             write(os.path.join(self.a, ".claude", "skills", "x", n), "x")
         [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": ".claude/skills/x"}], "dst": {"s": "b", "p": ""}}))
         self.assertEqual(job["state"], "done", job.get("error"))
         got = self.tree(os.path.join(self.b, "x"))
         self.assertEqual(got, sorted(n for n in names if not F.blocked(".claude/skills/x/" + n)))
-        self.assertEqual(got, ["SKILL.md", "data/notes.json", "references/api.md", "scripts/run.py"])
+        self.assertEqual(got, ["SKILL.md", "assets/logo.png", "references/api.md", "scripts/run.py", "scripts/run.sh"])
 
     def test_copy_of_a_folder_named_like_a_blocked_prefix(self):
         """QA 2026-12-09: copying ".config" by itself carried "gh/hosts.yml" (rclone's paths start below the
@@ -660,6 +682,47 @@ class Transfers(unittest.TestCase):
             got = self.tree(os.path.join(self.b, "backup", posixpath.basename(src)))
             self.assertEqual(got, sorted(n for n in names if not F.blocked(f"{src}/{n}")), src)
         self.assertNotIn("gh/hosts.yml", self.tree(os.path.join(self.b, "backup", ".config")))
+
+    def test_copy_of_a_folder_holding_skills(self):
+        """claude-config and .agents cannot be copied as such (that would create them again: write-blocked); a
+        folder holding them leaves them out; copying a skill folder itself, under any spelling, only carries
+        docs, code and media files (as blocked() shows)."""
+        os.makedirs(os.path.join(self.b, "backup"))
+        for n in ["claude-config/skills/x/SKILL.md", "claude-config/skills/x/state.json", "claude-config/agents/a.md",
+                  ".agents/skills/x/SKILL.md", ".agents/notes.md", "notes.md"]:
+            write(os.path.join(self.a, "home", n), "x")
+        for src in ("home/claude-config", "home/.agents"):
+            with self.assertRaises(F.WriteBlocked, msg=src):
+                F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": src}], "dst": {"s": "b", "p": "backup"}})
+        [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "home"}], "dst": {"s": "b", "p": "backup"}}))
+        self.assertEqual(job["state"], "done", job.get("error"))
+        self.assertEqual(self.tree(os.path.join(self.b, "backup", "home")), [".agents/notes.md", "notes.md"])
+        write(os.path.join(self.a, "Claude-Config", "Skills", "y", "SKILL.md"), "x")
+        write(os.path.join(self.a, "Claude-Config", "Skills", "y", "state.json"), "x")
+        [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "Claude-Config/Skills/y"}], "dst": {"s": "b", "p": "backup"}}))
+        self.assertEqual(job["state"], "done", job.get("error"))
+        self.assertEqual(self.tree(os.path.join(self.b, "backup", "y")), ["SKILL.md"])
+
+    def test_file_reports_write_blocked(self):
+        """/file says when filehub refuses writes there, so the reader offers no 编辑 (and the next request on
+        the same connection does not inherit it)."""
+        write(os.path.join(self.a, ".agents", "skills", "x", "SKILL.md"), "# x")
+        write(os.path.join(self.a, "notes.md"), "n")
+        srv = F.Server(("127.0.0.1", 0), F.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=5)
+            got = []
+            for p in (".agents/skills/x/SKILL.md", "notes.md"):
+                c.request("GET", "/file?" + urllib.parse.urlencode({"s": "a", "p": p}), headers={"X-Filehub-User": "alice"})
+                r = c.getresponse()
+                r.read()
+                got.append((r.status, r.getheader("X-Write-Blocked")))
+            c.close()
+            self.assertEqual(got, [(200, "1"), (200, None)])
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
     def test_checkpoints_are_copied(self):
         """.pth is a PyTorch checkpoint unless it sits in site-packages: a model folder copies whole."""

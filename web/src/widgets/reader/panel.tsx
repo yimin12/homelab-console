@@ -323,6 +323,7 @@ export function ReaderPanel() {
   const roWhy = !doc ? null
     : doc.cut ? "只读：文件超过 2 MB，只显示前 2 MB"
     : doc.enc !== "utf-8" ? `只读：${doc.enc.toUpperCase()} 编码（保存会改成 UTF-8）`
+    : doc.noWrite ? "只读：skill、Claude 配置或自动执行的位置"
     : !writable || writable.s !== doc.s ? "…"
     : !writable.ok ? "只读存储" : null;
   const editable = isText && !!doc && roWhy === null;

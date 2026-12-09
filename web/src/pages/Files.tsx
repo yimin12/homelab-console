@@ -21,6 +21,17 @@ const fileUrl = (s: string, p: string, dl = false) => api("/file", { s, p, ...(d
 const join = (a: string, b: string) => (a ? `${a}/${b}` : b);
 const save = (href: string) => { const a = document.createElement("a"); a.href = href; a.download = ""; document.body.append(a); a.click(); a.remove(); };
 const parent = (p: string) => p.split("/").slice(0, -1).join("/");
+// .claude and .codex stay blocked in filehub except their skill folders (backend/filehub.py SKILL_DIRS, exact
+// spelling): below one, the folders above it down to the storage root cannot be listed. How many leading
+// components of path are such a blocked ancestor's (0: none).
+const SKILL_ROOTS = [".claude/skills", ".codex/skills", ".claude/plugins/cache/*/*/*/skills", ".claude/plugins/synced/*/*/skills"].map((r) => r.split("/"));
+function skillFloor(path: string): number {
+  const parts = path ? path.split("/") : [];
+  const root = SKILL_ROOTS.find((r) => parts.length >= r.length && r.every((q, i) => q === "*" || q === parts[i]));
+  return root ? root.length : 0;
+}
+// One level up, skipping the blocked folders above a skill folder (straight to the storage root).
+const upOf = (p: string) => (p.split("/").length <= skillFloor(p) ? "" : parent(p));
 const base = (p: string) => p.split("/").pop() ?? p;
 const date = (t: number) => (t ? new Date(t * 1000).toLocaleString("zh-CN", { year: "2-digit", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "");
 const DRAG = "application/x-filehub";
@@ -135,13 +146,15 @@ function useAsk(): [ReactNode, (o: AskOpts) => Promise<string | null>] {
 
 function Crumbs({ label, path, onGo }: { label: string; path: string; onGo: (p: string) => void }) {
   const parts = path ? path.split("/") : [];
+  const floor = skillFloor(path); // crumbs above a skill folder are blocked folders: shown, not links
   return (
     <div className="scroll-thin flex min-w-0 items-center gap-1 overflow-x-auto text-[12px] whitespace-nowrap">
       <button type="button" className="text-violet hover:underline" onClick={() => onGo("")}>{label}</button>
       {parts.map((p, i) => (
         <span key={i} className="flex items-center gap-1">
           <span className="text-faint">/</span>
-          <button type="button" className={i === parts.length - 1 ? "text-ink" : "text-muted hover:underline"} onClick={() => onGo(parts.slice(0, i + 1).join("/"))}>{p}</button>
+          {i < floor - 1 ? <span className="text-faint" title="受保护的文件夹，只有其中的 skill 目录能打开">{p}</span>
+            : <button type="button" className={i === parts.length - 1 ? "text-ink" : "text-muted hover:underline"} onClick={() => onGo(parts.slice(0, i + 1).join("/"))}>{p}</button>}
         </span>
       ))}
     </div>
@@ -231,7 +244,7 @@ function Pane({ pane, index, side, storages, active, other, desktop, onFocus, on
           <div className="scroll-thin -mx-1 flex max-h-[62vh] flex-col overflow-y-auto">
             {st.path && (
               <button type="button" className="rounded px-1 py-1 text-left text-[12.5px] text-muted hover:bg-white/[0.04]"
-                onClick={() => open(s.id, parent(st.path))}>↩ 上一级</button>
+                onClick={() => open(s.id, upOf(st.path))}>↩ 上一级</button>
             )}
             {st.error ? <div className="p-3 text-[12px] text-red">{st.error}</div>
               : !st.entries ? Array.from({ length: 6 }, (_, i) => <div key={i} className="m-1 h-5 animate-pulse rounded bg-white/[0.04]" />)
@@ -379,9 +392,10 @@ function AuditLog({ open, onClose, label }: { open: boolean; onClose: () => void
 }
 
 // A link into this page: /files?s=<storage>&p=<folder>&f=<file> opens the folder in the left pane (the AI
-// page's 上下文 list links skills here). The file opens in the reader only when this app made the link
-// (FILES_OPEN, set just before navigating), so a link from outside cannot make the browser fetch and render a
-// file without a click. Read once; the query is then dropped from the address.
+// page's 上下文 list links skills here), once the storage list has loaded: an unknown or offline storage
+// gets a notice instead. The file opens in the reader only when this app made the link (FILES_OPEN, set just
+// before navigating), so a link from outside cannot make the browser fetch and render a file without a
+// click. Read once; the query is then dropped from the address.
 type DeepLink = { s: string; p: string; f: string | null; open: boolean };
 function readDeepLink(): DeepLink | null {
   const q = new URLSearchParams(location.search);
@@ -429,19 +443,32 @@ export default function Files() {
     load();
     return () => { alive = false; window.clearTimeout(timer); };
   }, []);
-  const panes = [usePane(deep?.s ?? "nas-media", deep?.p ?? ""), usePane(null)];
+  const panes = [usePane(deep ? null : "nas-media"), usePane(null)];
   useEffect(() => {
     if (!deep) return;
     history.replaceState(history.state, "", location.pathname + location.hash);
     try { sessionStorage.removeItem(FILES_OPEN); } catch { /* storage off */ }
-    if (!deep.f || !deep.open) return;
-    const path = join(deep.p, deep.f);
-    if (canRead(deep.s, path)) openReader(deep.s, path);
-    else setPreview({ s: deep.s, p: path });
   }, [deep]);
   const reloadRef = useRef(() => {});
   reloadRef.current = () => panes.forEach((p) => p.reload());
   const say = (m: string) => { setNotice(m); window.setTimeout(() => setNotice((c) => (c === m ? null : c)), 8000); };
+  const deepDone = useRef(false);
+  const openLeft = panes[0].open;
+  useEffect(() => {
+    if (!deep || !storages || deepDone.current) return;
+    deepDone.current = true;
+    const s = storages.find((x) => x.id === deep.s);
+    if (!s || s.online === false) {
+      openLeft("nas-media");
+      say(s ? `${s.label} 现在离线，链接里的文件夹打不开` : "链接里的存储不存在");
+      return;
+    }
+    openLeft(deep.s, deep.p);
+    if (!deep.f || !deep.open) return;
+    const path = join(deep.p, deep.f);
+    if (canRead(deep.s, path)) openReader(deep.s, path);
+    else setPreview({ s: deep.s, p: path });
+  }, [deep, storages, openLeft]); // eslint-disable-line react-hooks/exhaustive-deps -- say: setters only
 
   // Job progress: server-sent events; a job that just ended refreshes the panes.
   useEffect(() => {
