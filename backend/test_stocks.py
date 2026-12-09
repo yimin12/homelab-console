@@ -108,6 +108,28 @@ SPARK = {"session": "2024-06-17", "series": [
     {"symbol": None, "points": []}]}
 
 
+class Late(unittest.TestCase):
+    NOW = 1_765_300_000  # 2025-12-09T17:06:40Z
+
+    def at(self, minutes_ago):
+        from datetime import datetime, timezone
+        return datetime.fromtimestamp(self.NOW - minutes_ago * 60, timezone.utc).isoformat().replace("+00:00", "Z")
+
+    def test_late_after_three_intervals(self):
+        sync = [{"provider": "snaptrade", "checked_at": self.at(14)},  # 5-minute provider, under 15 minutes
+                {"provider": "robinhood_mcp", "checked_at": self.at(16)},
+                {"provider": "ibkr_flex", "checked_at": self.at(170)},  # hourly, under 3 hours
+                {"provider": "ibkr_flex", "checked_at": self.at(200)}]
+        stocks.mark_late(sync, self.NOW)
+        self.assertEqual([s["late_minutes"] for s in sync], [None, 16, None, 200])
+
+    def test_never_late_without_an_interval_or_a_time(self):
+        sync = [{"provider": "someday", "checked_at": self.at(10_000)}, {"provider": "snaptrade", "checked_at": None},
+                {"provider": "snaptrade", "checked_at": "not a time"}, {"provider": "snaptrade"}]
+        stocks.mark_late(sync, self.NOW)
+        self.assertEqual([s["late_minutes"] for s in sync], [None] * 4)
+
+
 class Live(unittest.TestCase):
     def test_quotes_over_the_statement(self):
         out = stocks.shape_portfolio(PORTFOLIO)
@@ -211,6 +233,7 @@ class Upstream(unittest.TestCase):
         self.assertEqual(len(out["intraday"]["points"]), 2)
         self.assertEqual(list(out["sparklines"]["series"]), ["DMOE"])
         self.assertEqual((out["failed"], out["every"]), ([], 300))
+        self.assertGreater(out["sync"][0]["late_minutes"], 0)  # the fixture's snaptrade report is long past
         self.assertEqual(seen, [("GET", stocks.QUANT_API + p, None)
                                 for p in (stocks.PATH, stocks.LIVE_PATH, stocks.NET_PATH, stocks.SPARK_PATH)])
         # Nothing in the module may write: no other method or path to Financial Brain.

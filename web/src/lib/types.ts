@@ -232,7 +232,10 @@ export type StockAccountHolding = { symbol: string; description: string; class: 
 export type StockAccount = { broker: string; label: string; key: string; source: string; as_of: string | null;
   value: number; cash: number; reported: number | null; positions: number; warnings: string[];
   holdings: StockAccountHolding[] };
-export type StockSync = { provider: string; status: string; message: string | null; checked_at: string | null; credential_expires_on: string | null };
+export type StockSync = { provider: string; status: string; message: string | null; checked_at: string | null; credential_expires_on: string | null;
+  // Minutes since broker-sync last reported this provider, once three of its intervals have passed; else null.
+  // Missing on a cache from an older build.
+  late_minutes?: number | null };
 export type StocksTopic = { ok: boolean; at: number; stale?: boolean; error?: string;
   totals: { value: number; cash: number; cost_basis: number | null; unrealized: number | null; day_change: number | null;
     missing_cost: number; missing_day_change: number;

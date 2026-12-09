@@ -8,6 +8,7 @@ alerts, and a made-up stock portfolio with quotes, today's net value and sparkli
 
 SPEND_ALERTS=off answers 404 for the spend-alert paths, like a Financial Brain without the feature.
 STOCK_QUOTES=live|closed|unavailable|down picks what /api/v1/stock/live answers (down: HTTP 503).
+STOCK_SYNC=late makes Robinhood's last sync 25 minutes old, so the page shows it as late.
 """
 import datetime
 import json
@@ -19,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODE = os.environ.get("SPEND_ALERTS", "on")
 QUOTES = os.environ.get("STOCK_QUOTES", "live")
+SYNC = os.environ.get("STOCK_SYNC", "ok")
 BASE = "/api/v1/card-benefits"
 TODAY = datetime.date.today()
 
@@ -100,15 +102,21 @@ def stock_portfolio():
     for h in holdings:
         h["weight"] = h["market_value_cents"] / total
     cost = [h for h in holdings if h["cost_basis_cents"] is not None]
-    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    utc = datetime.datetime.now(datetime.timezone.utc)
+    now = utc.isoformat()
+    ago = lambda minutes: (utc - datetime.timedelta(minutes=minutes)).isoformat()
     return {"totals": {"value_cents": total, "cash_cents": sum(CASH.values()),
                        "cost_basis_cents": sum(h["cost_basis_cents"] for h in cost),
                        "unrealized_cents": sum(h["unrealized_cents"] for h in cost), "day_change_cents": None,
                        "positions_missing_cost": len(holdings) - len(cost), "positions_missing_day_change": len(holdings)},
             "accounts": accts, "holdings": holdings,
-            "sync": [{"provider": "robinhood_mcp", "status": "ok", "message": None, "credential_expires_on": None, "checked_at": now},
+            "sync": [{"provider": "robinhood_mcp", "status": "ok", "message": None, "credential_expires_on": None,
+                      "checked_at": ago(25) if SYNC == "late" else now},
                      {"provider": "snaptrade", "status": "attention", "message": "Mock: one account needs a look.",
-                      "credential_expires_on": None, "checked_at": now}]}
+                      "credential_expires_on": None, "checked_at": now},
+                     # Hourly, so 40 minutes is on time.
+                     {"provider": "ibkr_flex", "status": "ok", "message": None, "credential_expires_on": "2027-10-05",
+                      "checked_at": ago(40)}]}
 
 
 def stock_live():
