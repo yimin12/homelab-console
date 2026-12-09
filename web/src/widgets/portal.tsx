@@ -10,6 +10,7 @@
 import { type CSSProperties, useEffect, useRef, useState, type FocusEvent, type MouseEvent, type ReactNode } from "react";
 import { motion } from "motion/react";
 import { Num } from "../components/Num";
+import { useAdmin } from "../lib/admin";
 import { spring } from "../lib/motion";
 import { navigate } from "../lib/router";
 import { useTopic } from "../lib/stream";
@@ -227,8 +228,10 @@ function useColumns(n: number) {
 
 export function Portal({ data }: { data: AppsTopic }) {
   const info = useTopic<AppInfoTopic>("appinfo")?.apps ?? {};
+  const { eligible } = useAdmin();
   const colors = Object.fromEntries(data.groups.map((g) => [g.id, col(g.color)]));
-  const internal = data.apps.filter((a) => !SIDE.includes(a.group));
+  const apps = data.apps.filter((a) => a.audience !== "group" || eligible);
+  const internal = apps.filter((a) => !SIDE.includes(a.group));
   const up = internal.filter((a) => a.status?.up).length, checked = internal.filter((a) => a.status).length;
   const side = data.groups.filter((g) => SIDE.includes(g.id));
   const grid = useColumns(internal.length);
@@ -249,7 +252,7 @@ export function Portal({ data }: { data: AppsTopic }) {
           fill the frame: no empty tracks and no space left under the last group. */}
       <div className="flex min-w-0 flex-col gap-4 lg:col-span-2">
         {side.map((g) => {
-          const list = data.apps.filter((a) => a.group === g.id);
+          const list = apps.filter((a) => a.group === g.id);
           return (
             <Frame key={g.id} label={`// ${g.id === "public" ? "公网服务" : g.name}`} className="flex flex-col" style={{ flexGrow: Math.max(list.length, 1) }}>
               <div className={`grid flex-1 gap-3 ${list.length > 1 ? "grid-cols-2 lg:grid-cols-1" : "grid-cols-1"}`} style={{ gridAutoRows: "minmax(104px, 1fr)" }}>

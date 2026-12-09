@@ -3,18 +3,24 @@ import { useMemo, useSyncExternalStore } from "react";
 import { useAdmin } from "./admin";
 
 // admin: a financial page, shown only in admin mode (lib/admin.ts). group: shown only to the admins group
-// (no password; the backend streams its topic to that group only).
-export type Page = { id: "home" | "res" | "files" | "cards" | "spend" | "stocks" | "infra" | "ai" | "manju" | "code"; path: string; label: string; short: string; admin?: boolean; group?: boolean };
+// (no password; the backend streams its topic to that group only). nav: false keeps a page out of the
+// sidebar, tab bar, status line and number keys; it still opens by path, from search and from its 首页 tile.
+export type Page = { id: "home" | "res" | "files" | "cards" | "spend" | "stocks" | "infra" | "ai" | "manju" | "code"; path: string; label: string; short: string; admin?: boolean; group?: boolean; nav?: boolean; section?: SectionId };
+
+// A section folds its pages under one entry in the sidebar (open on click) and the phone tab bar
+// (a small menu). The status line and the number keys still list the pages one by one.
+export type SectionId = "wealth";
+export const SECTIONS: Record<SectionId, { label: string }> = { wealth: { label: "财富" } };
 export const PAGES: Page[] = [
   { id: "home", path: "/", label: "首页", short: "~" },
   { id: "res", path: "/resources", label: "资源", short: "res" },
   { id: "files", path: "/files", label: "文件", short: "files" },
-  { id: "cards", path: "/cards", label: "信用卡", short: "cards", admin: true },
-  { id: "spend", path: "/spend", label: "消费建议", short: "spend", admin: true },
-  { id: "stocks", path: "/stocks", label: "股票", short: "stocks", admin: true },
+  { id: "cards", path: "/cards", label: "信用卡", short: "cards", admin: true, section: "wealth" },
+  { id: "spend", path: "/spend", label: "消费建议", short: "spend", admin: true, section: "wealth" },
+  { id: "stocks", path: "/stocks", label: "股票", short: "stocks", admin: true, section: "wealth" },
   { id: "infra", path: "/infra", label: "基础设施", short: "infra" },
   { id: "ai", path: "/ai", label: "AI · Agents", short: "ai" },
-  { id: "manju", path: "/manju", label: "AI 漫剧", short: "manju", group: true },
+  { id: "manju", path: "/manju", label: "AI 漫剧", short: "manju", group: true, nav: false },
   { id: "code", path: "/code", label: "代码", short: "code" },
 ];
 
@@ -56,4 +62,10 @@ export function usePage(): Page {
 export function useVisiblePages(): Page[] {
   const { unlocked, eligible } = useAdmin();
   return useMemo(() => PAGES.filter((p) => (unlocked || !p.admin) && (eligible || !p.group)), [unlocked, eligible]);
+}
+
+// The pages in the sidebar, tab bar and status line (and on the number keys): the visible ones minus nav: false.
+export function useNavPages(): Page[] {
+  const visible = useVisiblePages();
+  return useMemo(() => visible.filter((p) => p.nav !== false), [visible]);
 }

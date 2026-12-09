@@ -419,6 +419,17 @@
    "icon": "/icons/ai-usage.svg"
   },
   {
+   "id": "manju",
+   "name": "AI 漫剧",
+   "group": "dev",
+   "title": "漫剧制作进度",
+   "desc": "orca02 上 ai-manju 的轮次、分镜和任务进度",
+   "href": "/manju",
+   "ping": null,
+   "icon": "/icons/manju.svg",
+   "audience": "group"
+  },
+  {
    "id": "forgejo",
    "name": "Forgejo",
    "group": "dev",
