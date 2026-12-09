@@ -38,6 +38,40 @@ class Policy(unittest.TestCase):
         for p in ["", "Documents/report.pdf", "projects/env/readme.md", "photos/2025/a.jpg", ".config/nvim/init.lua"]:
             self.assertFalse(F.blocked(p), p)
 
+    def test_skill_folders_readable_not_writable(self):
+        """The 上下文 page opens skills here: only the skill folders inside .claude / .codex, read-only."""
+        F.STORAGES["box"]["readonly"] = False  # a writable home: the folders are read-only all the same
+        ok = [".claude/skills", ".claude/skills/grill-me", ".claude/skills/grill-me/SKILL.md",
+              ".claude/skills/x/references/api.md", ".claude/skills/synced/id/docx/SKILL.md", ".codex/skills/paper/SKILL.md",
+              ".claude/plugins/cache/obsidian-skills/obsidian/1.0.1/skills/defuddle/SKILL.md",
+              ".claude/plugins/synced/49f9_a8ab/engineering~g2/skills/debug/SKILL.md"]
+        for p in ok:
+            self.assertFalse(F.blocked(p), p)
+            self.assertTrue(F.write_blocked(p), p)  # never written, created, renamed, moved or trashed
+            self.assertEqual(F.resolve("box", p)[1], p)
+            with self.assertRaises(F.WriteBlocked):
+                F.resolve_write("box", p)
+        for p in [".claude", ".claude/settings.json", ".claude/.credentials.json", ".claude/projects/-x/s.jsonl",
+                  ".claude/history.jsonl", ".claude/plugins", ".claude/plugins/installed_plugins.json",
+                  ".claude/plugins/cache/m/p/1.0", ".claude/plugins/cache/m/p/1.0/hooks/hook.sh",
+                  ".claude/plugins/cache/m/p/1.0/.mcp.json", ".claude/plugins/marketplaces/m/plugins/p/skills/s/SKILL.md",
+                  ".claude/plugins/synced/id/p/agents/a.md", ".claude/skills-backup/x/SKILL.md", ".codex", ".codex/auth.json",
+                  ".codex/sessions/a.jsonl",
+                  # exact spelling and anchored at the root only
+                  ".Claude/skills/x/SKILL.md", ".claude/Skills/x/SKILL.md", ".CODEX/skills/x/SKILL.md", "old/.claude/skills/x/SKILL.md",
+                  # every other rule still applies inside a skill folder, and to the "*" folder names
+                  ".claude/skills/x/.env", ".claude/skills/x/.git/config", ".claude/skills/x/secrets/a.md",
+                  ".claude/skills/x/api_token.txt", ".claude/skills/.ssh/id_ed25519", ".claude/skills/x/.claude/settings.json",
+                  ".claude/plugins/cache/.ssh/p/1.0/skills/s/SKILL.md", ".claude/plugins/synced/id/.aws/skills/s/SKILL.md",
+                  ".codex/skills/x/credentials.json"]:
+            self.assertTrue(F.blocked(p), p)
+        with self.assertRaises(F.Blocked):
+            F.resolve("box", ".claude/skills/../settings.json")
+        with self.assertRaises(F.Blocked):
+            F.resolve("box", ".codex/skills/../auth.json")
+        for p in [".CLAUDE/SKILLS/x", ".claude/skills", ".codex/skills/new", ".claude/plugins/synced/a/b/skills/c/x.py"]:
+            self.assertTrue(F.write_blocked(p), p)
+
     def test_resolve(self):
         self.assertEqual(F.resolve("nas", "/a/../b/")[1], "b")
         self.assertEqual(F.resolve("nas", "../../etc/passwd")[1], "etc/passwd")  # clamped to the root
@@ -214,6 +248,26 @@ class Policy(unittest.TestCase):
                 F.check_no_links(F.STORAGES["box"], "docs", want_dir=False)
         finally:
             F.rc = orig
+
+    def test_skill_folder_lists_and_reads_but_takes_no_writes(self):
+        root = self.tmp.name
+        F.STORAGES["nas"]["readonly"] = False
+        write(os.path.join(root, ".claude", "skills", "grill-me", "SKILL.md"), "# grill")
+        write(os.path.join(root, ".claude", "skills", "grill-me", ".env"), "K=V")
+        write(os.path.join(root, ".claude", "settings.json"), "{}")
+        os.symlink(os.path.join(root, ".claude"), os.path.join(root, ".claude", "skills", "up"))  # a link never validates
+        nas = F.STORAGES["nas"]
+        self.assertEqual([e["name"] for e in F.list_dir(nas, ".claude/skills", hidden=True)], ["grill-me"])
+        self.assertEqual([e["name"] for e in F.list_dir(nas, ".claude/skills/grill-me", hidden=True)], ["SKILL.md"])
+        with self.assertRaises(F.Blocked):  # every request resolves its path first
+            F.resolve("nas", ".claude")
+        with self.assertRaises(F.WriteBlocked):
+            F.make_dir({"s": "nas", "p": ".claude/skills", "name": "new"})
+        with self.assertRaises(F.WriteBlocked):
+            F.rename({"s": "nas", "p": ".claude/skills/grill-me", "name": "other"})
+        with self.assertRaises((FileNotFoundError, F.Blocked)):
+            F.check_no_links(nas, ".claude/skills/up/settings.json", want_dir=False)
+        self.assertTrue(os.path.exists(os.path.join(root, ".claude", "skills", "grill-me", "SKILL.md")))
 
     def test_list_local_hides_dotfiles_blocked_and_links(self):
         root = self.tmp.name

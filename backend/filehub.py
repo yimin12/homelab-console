@@ -157,6 +157,25 @@ class Blocked(PermissionError):
     """A credential path (BLOCKED_DIRS / BLOCKED_FILES)."""
 
 
+# Agent skills (homelab develop.md 30): .claude and .codex stay blocked (login tokens, session logs, prompt
+# history), but the skill folders inside them may be read, so the AI page's 上下文 list can open a skill
+# here. Read-only: write_blocked() refuses every path below them, so nothing can be put there for an agent
+# to run. Anchored at the storage root (the home folders) and spelled exactly, so a case or Unicode variant
+# of the path stays blocked. "*" is one folder name of any spelling, still judged by every other rule; only
+# the ".claude" / ".codex" components themselves are exempt from BLOCKED_DIRS.
+SKILL_DIRS = [tuple(p.split("/")) for p in (".claude/skills", ".codex/skills", ".claude/plugins/cache/*/*/*/skills",
+                                             ".claude/plugins/synced/*/*/skills")]
+
+
+def skill_fixed(parts, any_case=False):
+    """For a path (list of components) at or below a skill folder of SKILL_DIRS: the indexes of its fixed
+    components (".claude", "skills", ...). Otherwise empty."""
+    for pat in SKILL_DIRS:
+        if len(parts) >= len(pat) and all(q == "*" or q == (p.lower() if any_case else p) for q, p in zip(pat, parts)):
+            return {i for i, q in enumerate(pat) if q != "*"}
+    return set()
+
+
 def load_storages():
     with open(os.environ.get("FILEHUB_STORAGES", "/config/storages.json"), encoding="utf-8") as f:
         items = json.load(f)
@@ -187,8 +206,11 @@ PTH_DIRS = ("site-packages", "dist-packages")
 
 
 def write_blocked(rel):
-    """True when writing at rel would touch an auto-start / auto-executed location (WRITE_BLOCKED_*)."""
+    """True when writing at rel would touch an auto-start / auto-executed location (WRITE_BLOCKED_*), or a
+    skill folder (SKILL_DIRS: readable, never writable)."""
     parts = [p for p in rel.lower().split("/") if p]
+    if skill_fixed(parts, any_case=True):
+        return True
     for pat in WRITE_BLOCKED_DIRS:
         n = len(pat)
         if any(tuple(parts[i:i + n]) == pat for i in range(len(parts) - n + 1)):
@@ -202,7 +224,10 @@ def blocked(rel, is_dir=False):
     """True when a storage-relative path is, or lies inside, a credential path. With is_dir the last
     component is a folder and gets the folder rules (no code/media exception), like rclone's."""
     parts = [p for p in rel.lower().split("/") if p]
+    exempt = skill_fixed([p for p in rel.split("/") if p])  # the ".claude" of ".claude/skills/…" (SKILL_DIRS)
     for i in range(len(parts)):  # every 1- to 4-component window ending at i, at any depth
+        if i in exempt:
+            continue
         if any("/".join(parts[j:i + 1]) in BLOCKED_DIRS for j in range(max(0, i - 3), i + 1)):
             return True
     if any(BLOCKED_COMPONENT.match(p) for p in parts):  # password managers and key stores, files or folders

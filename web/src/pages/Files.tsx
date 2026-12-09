@@ -54,7 +54,7 @@ const backoff = (attempt: number) => Math.min(15000, 1500 * 2 ** attempt);
 type PaneState = { storage: string | null; path: string; entries: FileEntry[] | null; error: string | null; hidden: boolean };
 const empty: PaneState = { storage: null, path: "", entries: null, error: null, hidden: false };
 
-function usePane(initial: string | null) {
+function usePane(initial: string | null, initialPath = "") {
   const [st, setSt] = useState<PaneState>({ ...empty, storage: initial });
   const [sel, setSel] = useState<Set<string>>(new Set());
   // Every load bumps the generation: a retry scheduled by an older load (another folder, or a chain that
@@ -82,7 +82,7 @@ function usePane(initial: string | null) {
       })
       .catch(() => { if (gen.current !== mine) return; setSt((x) => (x.storage === storage && x.path === path ? { ...x, error: RESTARTING } : x)); retry(); });
   }, []);
-  useEffect(() => { if (initial) load(initial, "", false); }, [initial, load]);
+  useEffect(() => { if (initial) load(initial, initialPath, false); }, [initial, initialPath, load]);
   const toggle = (name: string) => setSel((cur) => { const n = new Set(cur); if (n.has(name)) n.delete(name); else n.add(name); return n; });
   return {
     st, sel, toggle, clearSel: () => setSel(new Set()), selectAll: () => setSel(new Set((st.entries ?? []).map((e) => e.name))),
@@ -377,7 +377,18 @@ function AuditLog({ open, onClose, label }: { open: boolean; onClose: () => void
   );
 }
 
+// A link into this page: /files?s=<storage>&p=<folder>&f=<file> opens the folder in the left pane and the file
+// in the reader (the AI page's 上下文 list links skills here). Read once; the query is then dropped from the
+// address so a reload or a later visit starts as usual.
+type DeepLink = { s: string; p: string; f: string | null };
+function readDeepLink(): DeepLink | null {
+  const q = new URLSearchParams(location.search);
+  const s = q.get("s");
+  return s ? { s, p: q.get("p") ?? "", f: q.get("f") } : null;
+}
+
 export default function Files() {
+  const [deep] = useState(readDeepLink);
   const [storages, setStorages] = useState<FileStorage[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [active, setActive] = useState(0);
@@ -413,7 +424,15 @@ export default function Files() {
     load();
     return () => { alive = false; window.clearTimeout(timer); };
   }, []);
-  const panes = [usePane("nas-media"), usePane(null)];
+  const panes = [usePane(deep?.s ?? "nas-media", deep?.p ?? ""), usePane(null)];
+  useEffect(() => {
+    if (!deep) return;
+    history.replaceState(history.state, "", location.pathname + location.hash);
+    if (!deep.f) return;
+    const path = join(deep.p, deep.f);
+    if (canRead(deep.s, path)) openReader(deep.s, path);
+    else setPreview({ s: deep.s, p: path });
+  }, [deep]);
   const reloadRef = useRef(() => {});
   reloadRef.current = () => panes.forEach((p) => p.reload());
   const say = (m: string) => { setNotice(m); window.setTimeout(() => setNotice((c) => (c === m ? null : c)), 8000); };
