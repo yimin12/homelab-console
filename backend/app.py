@@ -11,6 +11,9 @@
   POST /api/context/items/<id>/ops, /api/context/ops/<id>/cancel   queue or cancel an edit/delete (admins)
   GET /api/media/item?s=&p=      文件 page: the Jellyfin item of a nas-media video (admins)
   GET /api/media/hls/<id>/<sub>  文件 page: Jellyfin's HLS transcode of that item, proxied (admins)
+  GET /api/brokers/status        股票 page 券商登录: which brokers can be logged in to again (admin mode)
+  POST /api/brokers/login, /api/brokers/robinhood/finish, /api/brokers/wake   start, finish (admin mode)
+  GET /api/brokers/robinhood/callback, /api/brokers/snaptrade/return   a broker's return -> /stocks
   GET /<anything else>           the React app (web/dist); unknown paths get index.html
 
 Auth: the dashboard sits behind Authentik's proxy, which adds X-Authentik-Username to every request
@@ -40,6 +43,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import brokers
 import cards
 import contrib
 import infra
@@ -503,6 +507,17 @@ class Hub:
 
 
 HUB = Hub()
+STOCKS_SETTLE = 20  # seconds for broker-sync to sync a broker after a login and report it
+
+
+def refresh_stocks_soon():
+    """After a broker login: reload the stocks topic once broker-sync has had time to report."""
+    def refresh():
+        sources.CACHE.forget("stocks")
+        HUB.poke("stocks")
+    t = threading.Timer(STOCKS_SETTLE, refresh)
+    t.daemon = True
+    t.start()
 
 
 # ---------------------------------------------------------------- HTTP
@@ -537,6 +552,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.headers_common(ctype, cache, len(body))
         self.end_headers()
         self.wfile.write(body)
+
+    def redirect(self, location):
+        """303 to a path on this site (the broker login returns land here)."""
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.headers_common("text/plain; charset=utf-8", "no-store", 0)
+        self.end_headers()
 
     def user(self):
         name = self.headers.get("X-Authentik-Username")
@@ -625,6 +647,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             code, body = context_call("GET", "/api/admin/" + path[len("/api/context/"):] + context_query(query))
             return self.send(code, body)
+        if path == "/api/brokers/status":  # 股票 page: which brokers can be logged in to again (admin mode)
+            if not self.finance_admin():
+                return
+            code, out = brokers.status()
+            return self.send(code, json.dumps(out, ensure_ascii=False).encode())
+        # A broker's return: the admin cookie (SameSite=Strict) does not come with a cross-site
+        # redirect, so these only pass the outcome on to the 股票 page, which finishes with a POST.
+        if path == "/api/brokers/robinhood/callback":  # after Robinhood's login
+            return self.redirect(brokers.robinhood_return(query))
+        if path == "/api/brokers/snaptrade/return":  # after SnapTrade's connection portal
+            return self.redirect(brokers.back("snaptrade", brokers.snaptrade_result(query)))
         if path.startswith("/api/agents/tasks/"):
             rest = path[len("/api/agents/tasks/"):].split("/")
             if rest[0].isascii() and rest[0].isdigit() and rest[1:] in ([], ["report"]):
@@ -978,6 +1011,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
             code, out = cards.record_usage(payload)
             if out.get("ok"):
                 HUB.poke("cards")
+            return self.send(code, json.dumps(out, ensure_ascii=False).encode())
+        if path in ("/api/brokers/login", "/api/brokers/robinhood/finish", "/api/brokers/wake"):  # 券商重新登录 (admin mode)
+            if not self.finance_admin():
+                return
+            try:
+                payload = json.loads(body or b"{}")
+            except ValueError:
+                return self.send(400, b'{"ok":false,"error":"bad body"}')
+            if not isinstance(payload, dict):
+                return self.send(400, b'{"ok":false,"error":"bad body"}')
+            if path == "/api/brokers/login":
+                code, out = brokers.start(payload)
+            else:
+                code, out = (brokers.finish(payload.get("callback")) if path.endswith("/finish")
+                             else brokers.wake(payload.get("providers")))
+                if code == 200:
+                    refresh_stocks_soon()
             return self.send(code, json.dumps(out, ensure_ascii=False).encode())
         if path.startswith("/api/cards/spend-alerts/") and path.endswith("/status"):
             # 消费提醒: dismiss an alert or mark it not suspicious in Financial Brain (admin mode)
