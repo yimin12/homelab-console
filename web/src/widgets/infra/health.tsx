@@ -85,25 +85,62 @@ export function DnsCard({ data }: { data?: HealthTopic }) {
   );
 }
 
+// Uptime Kuma has about 50 probes, so the card is a wrap of small name tags: offline ones first and in
+// red, a certificate only when it runs out within CERT_SOON days. Latency, type and certificate days of
+// every probe are in each tag's tooltip and in the detail sheet (tap the card; tooltips need a mouse).
+type Monitor = NonNullable<HealthTopic["kuma"]["monitors"]>[number];
+const KUMA_TYPE: Record<string, string> = { http: "HTTP", keyword: "HTTP", port: "TCP", dns: "DNS", ping: "Ping" };
+const CERT_SOON = 20;
+const certSoon = (d: number | null) => d != null && d >= 0 && d <= CERT_SOON;
+const certColor = (d: number) => tone(-d, -CERT_SOON, -7);
+// Kuma reports -1 ms for a probe that got no answer.
+const latency = (m: Monitor) => (m.ms != null && m.ms >= 0 ? `${m.ms} ms` : "—");
+const rank = (m: Monitor) => (m.up === false ? 0 : m.up == null ? 1 : 2);
+const byStatusThenName = (a: Monitor, b: Monitor) =>
+  rank(a) - rank(b) || a.name.localeCompare(b.name, "en", { sensitivity: "base" });
+const tip = (m: Monitor) =>
+  [m.up === false ? "离线" : m.up == null ? "未知" : null, KUMA_TYPE[m.type] ?? m.type, m.ms != null && m.ms >= 0 ? `${m.ms} ms` : null,
+    m.cert_days != null && m.cert_days >= 0 ? `证书剩 ${m.cert_days} 天` : null].filter(Boolean).join(" · ");
+
 export function KumaCard({ data }: { data?: HealthTopic }) {
-  const mons = data?.kuma?.monitors ?? [];
+  const mons = [...(data?.kuma?.monitors ?? [])].sort(byStatusThenName);
   const down = mons.filter((m) => m.up === false);
+  const row = "grid grid-cols-[10px_minmax(0,1fr)_40px_60px_52px] items-center gap-2";
+  const detail = (
+    <div className="flex flex-col gap-1">
+      <div className={`${row} label`}><span /><span>监控项</span><span>类型</span><span className="text-right">延迟</span><span className="text-right">证书</span></div>
+      {mons.map((m) => (
+        <div key={m.name} className={`${row} border-t border-dashed border-line pt-1 text-[12px]`}>
+          <Dot ok={m.up} warn={certSoon(m.cert_days)} />
+          <span className={`truncate ${m.up === false ? "text-red" : "text-ink"}`}>{m.name}</span>
+          <span className="num text-[11px] text-faint">{KUMA_TYPE[m.type] ?? m.type}</span>
+          <span className="num text-right text-[11px] text-muted">{latency(m)}</span>
+          <span className="num text-right text-[11px]" style={m.cert_days != null && m.cert_days >= 0 ? { color: certColor(m.cert_days) } : undefined}>
+            {m.cert_days != null && m.cert_days >= 0 ? `${m.cert_days} 天` : "—"}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
   return (
-    <Card id="kuma" label={mons.length ? `uptime // ${mons.length} probes` : "uptime // probes"} className="lg:col-span-7"
+    <Card id="kuma" label={mons.length ? `uptime // ${mons.length} probes` : "uptime // probes"}
+      detail={mons.length ? detail : undefined} detailTitle={`uptime // ${mons.length} probes`}
       aside={mons.length > 0 && <span className={`num text-[11px] ${down.length ? "text-red" : "text-green"}`}>{mons.length - down.length}/{mons.length} 在线</span>}>
       {!mons.length ? <Problem text={data?.kuma?.error} topic={data} /> : (
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <ul className="flex flex-wrap gap-1.5" aria-label="监控项">
           {mons.map((m) => (
-            <div key={m.name} className="inner flex items-center gap-2 px-3 py-2 text-[12px]">
-              <Dot ok={m.up} />
-              <span className="truncate text-ink">{m.name}</span>
-              <span className="num ml-auto shrink-0 text-[11px] text-muted">{m.ms != null ? `${m.ms} ms` : "—"}</span>
-              {m.cert_days != null && m.cert_days >= 0 && (
-                <span className="num shrink-0 text-[10px]" style={{ color: tone(-m.cert_days, -20, -7) }} title="证书剩余天数">🔒{m.cert_days}d</span>
+            <li key={m.name} title={tip(m)}
+              className={`inline-flex max-w-full items-center gap-1.5 rounded-[var(--radius-inner)] border px-2 py-[3px] text-[11px] leading-4 ${
+                m.up === false ? "border-red/50 bg-red/10 text-red" : "border-line bg-[rgb(14_11_28/0.75)] text-muted"}`}>
+              <Dot ok={m.up} warn={certSoon(m.cert_days)} />
+              <span className="truncate">{m.name}</span>
+              {m.up === false && <span className="sr-only">离线</span>}
+              {certSoon(m.cert_days) && (
+                <span className="num shrink-0 text-[10px]" style={{ color: certColor(m.cert_days!) }}>🔒{m.cert_days}d</span>
               )}
-            </div>
+            </li>
           ))}
-        </div>
+        </ul>
       )}
     </Card>
   );
