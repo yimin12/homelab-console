@@ -18,6 +18,7 @@ const RESULT: Record<string, string> = {
   expired: "这次登录已过期或不是从这里发起的（要在 10 分钟内完成），请再点一次",
   declined: "券商拒绝了这次登录",
   connected: "这个券商的连接正常，不需要重新连接",
+  no_connection: "SnapTrade 里没有这个券商的连接，第一次连接要在 Financial Brain 里做",
   unknown_broker: "这个券商不能从这里登录",
   bad_callback: "粘贴的地址不对：要复制登录后停住的那个页面的整串地址",
   unreachable: "暂时连不上 broker-sync，请稍后再试",
@@ -28,25 +29,31 @@ const RESULT: Record<string, string> = {
 };
 // Codes are from broker-sync and backend/brokers.py; anything else (such as the admin-mode 403's own
 // Chinese sentence) is shown as it came.
-const said = (code: string) => RESULT[code] ?? code;
+const isKnown = (code: string) => Object.prototype.hasOwnProperty.call(RESULT, code);
+const said = (code: string) => (isKnown(code) ? RESULT[code] : code);
+// Not a fixed time: the sync takes as long as the broker does, and the other dashboard replica's
+// copy of the stocks topic updates at its next 5-minute fetch.
 const DONE: Record<string, string> = {
-  robinhood: "Robinhood 已重新登录，正在同步，约 20 秒后这里会更新",
-  snaptrade: "SnapTrade 连接已修复，正在同步，约 20 秒后这里会更新",
+  robinhood: "Robinhood 已重新登录，正在同步，几分钟内这里会更新",
+  snaptrade: "SnapTrade 连接已修复，正在同步，几分钟内这里会更新",
 };
 const daysTo = (iso: string) => Math.floor((new Date(`${iso}T00:00:00`).getTime() - Date.now()) / 86_400_000);
 
 type Note = { ok: boolean; text: string };
 
 /** What a broker's return left in the address, taken out of it (so a second call finds nothing:
- *  StrictMode runs effects twice, and Robinhood's answer is good for one use only). */
-function takeReturn(): { login: string; result: string | null; finish: string | null } | null {
+ *  StrictMode runs effects twice, and Robinhood's answer is good for one use only). Anyone can link
+ *  here, so only the two brokers that return here and their known outcome codes are taken. */
+function takeReturn(): { login: "robinhood" | "snaptrade"; result: string | null; finish: string | null } | null {
   const q = new URLSearchParams(location.search);
   const login = q.get("login"), result = q.get("result"), finish = q.get("finish");
   if (!login || (!result && !finish)) return null;
   for (const k of ["login", "result", "finish"]) q.delete(k);
   const rest = q.toString();
   history.replaceState(history.state, "", location.pathname + (rest ? `?${rest}` : "") + location.hash);
-  return { login, result, finish };
+  if (login !== "robinhood" && login !== "snaptrade") return null;
+  const known = result === "ok" || (result != null && isKnown(result)) ? result : "error";
+  return { login, result: finish && login === "robinhood" ? null : known, finish: login === "robinhood" ? finish : null };
 }
 
 const failedNote = (login: string, code: string): Note => ({ ok: false, text: `${NAME[login] ?? login}：${said(code)}` });
@@ -68,7 +75,7 @@ export function BrokerLogins({ sync }: { sync: StockSync[] }) {
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<Note | null>(null);
-  const [paste, setPaste] = useState(false);
+  const [paste, setPaste] = useState<string | null>(null);  // Robinhood's login page, in paste mode
   const [pasted, setPasted] = useState("");
 
   // A broker's return: finish it. No "live" guard: StrictMode's second run finds the address empty,
@@ -108,8 +115,7 @@ export function BrokerLogins({ sync }: { sync: StockSync[] }) {
     setBusy(null);
     if (!j.ok || !j.url) return setNote({ ok: false, text: said(j.error ?? "error") });
     if (j.mode === "paste") {
-      window.open(j.url, "_blank", "noopener");
-      setPaste(true);
+      setPaste(j.url);  // a link to click: a window.open after the await is blocked by Safari
     } else {
       window.location.assign(j.url);
     }
@@ -121,7 +127,7 @@ export function BrokerLogins({ sync }: { sync: StockSync[] }) {
     const j = await post("/api/brokers/robinhood/finish", { callback: pasted });
     setBusy(null);
     if (j.ok) {
-      setPaste(false);
+      setPaste(null);
       setPasted("");
       setNote({ ok: true, text: DONE.robinhood });
     } else setNote({ ok: false, text: `Robinhood：${said(j.error ?? "error")}` });
@@ -171,14 +177,15 @@ export function BrokerLogins({ sync }: { sync: StockSync[] }) {
       {paste && (
         <form onSubmit={finish} className="inner mt-2 flex flex-wrap items-center gap-2 px-3 py-2">
           <span className="w-full text-muted">
-            在新标签页登录 Robinhood。登录完那一页会打不开（地址以 http://127.0.0.1:53682/callback 开头），把地址栏整串复制，粘贴到这里：
+            <a href={paste} target="_blank" rel="noopener noreferrer" className="btn mr-2 text-ink">打开 Robinhood 登录页 ↗</a>
+            在新标签页登录。登录完那一页会打不开（地址以 http://127.0.0.1:53682/callback 开头），把地址栏整串复制，粘贴到这里：
           </span>
           <input value={pasted} onChange={(e) => setPasted(e.target.value)} placeholder="http://127.0.0.1:53682/callback?code=…"
             className="num min-w-0 flex-1 rounded bg-white/[0.05] px-2 py-1 text-ink outline-none placeholder:text-faint focus:ring-1 focus:ring-violet" />
           <button type="submit" disabled={busy != null || !pasted.trim()} className="btn text-ink">
             {busy === "finish" ? "…" : "完成登录"}
           </button>
-          <button type="button" className="text-faint hover:underline" onClick={() => setPaste(false)}>取消</button>
+          <button type="button" className="text-faint hover:underline" onClick={() => setPaste(null)}>取消</button>
         </form>
       )}
       {note && <p className={`mt-1.5 ${note.ok ? "text-green" : "text-amber"}`}>{note.text}</p>}
