@@ -43,7 +43,7 @@ class Policy(unittest.TestCase):
     def test_skill_folders_readable_not_writable(self):
         """The 上下文 page opens skills here: only the skill folders inside .claude / .codex, read-only."""
         F.STORAGES["box"]["readonly"] = False  # a writable home: the folders are read-only all the same
-        F.STORAGES["box"]["kind"] = "host"
+        F.STORAGES["box"]["home"] = True
         dirs = [".claude/skills", ".claude/skills/grill-me", ".claude/skills/x/references", ".codex/skills/paper"]
         ok = dirs + [".claude/skills/grill-me/SKILL.md",
               ".claude/skills/x/references/api.md", ".claude/skills/synced/id/docx/SKILL.md", ".codex/skills/paper/SKILL.md",
@@ -85,6 +85,9 @@ class Policy(unittest.TestCase):
                   ".ſſh/config", ".claude/ſkills/x/SKILL.md", "ſecrets/a.md"]:
             self.assertTrue(F.blocked(p, home=True), p)
         self.assertFalse(F.blocked("data/history.jsonl"))  # only inside skill folders
+        for p in ["a\nb.md", "id_rsa\n", "notes/x\ty.py", "dir\x7f/a.md"]:  # control characters: Python and RE2 disagree
+            self.assertTrue(F.blocked(p), repr(p))
+        self.assertFalse(F.skill_ext_ok("x.sh\n"))
         self.assertFalse(F.blocked("claude-config/settings.json"))  # readable (not writable, below)
         self.assertFalse(F.blocked(".claude/skills/x/data", is_dir=None, home=True))  # a folder or a file: the read decides
         self.assertEqual(F.resolve("box", ".claude/skills/x/scripts")[1], ".claude/skills/x/scripts")
@@ -107,10 +110,13 @@ class Policy(unittest.TestCase):
             self.assertTrue(F.write_blocked(p), p)
         self.assertFalse(F.blocked(".agents/skills/linear/SKILL.md"))
         self.assertFalse(F.write_blocked("agents/notes.md"))
-        F.STORAGES["box"]["kind"] = "data"
+        F.STORAGES["box"]["home"] = False
         with self.assertRaises(F.Blocked):  # a NAS copy of a home, a vault: .claude stays blocked whole
             F.resolve("box", ".claude/skills/grill-me/SKILL.md")
-        F.STORAGES["box"]["kind"] = "host"
+        F.STORAGES["box"].update(home=None, kind="host")  # a host's other disk (/mnt/data): not a home either
+        with self.assertRaises(F.Blocked):
+            F.resolve("box", ".claude/skills/grill-me/SKILL.md")
+        F.STORAGES["box"]["home"] = True
         for p in [".agents/skills/linear/SKILL.md", "claude-config/settings.json", ".agents/ſkills/x"]:
             with self.assertRaisesRegex(F.WriteBlocked, "上下文", msg=p):
                 F.resolve_write("box", p)
@@ -308,7 +314,7 @@ class Policy(unittest.TestCase):
     def test_skill_folder_lists_and_reads_but_takes_no_writes(self):
         root = self.tmp.name
         F.STORAGES["nas"]["readonly"] = False
-        F.STORAGES["nas"]["kind"] = "host"
+        F.STORAGES["nas"]["home"] = True
         write(os.path.join(root, ".claude", "skills", "grill-me", "SKILL.md"), "# grill")
         write(os.path.join(root, ".claude", "skills", "grill-me", ".env"), "K=V")
         write(os.path.join(root, ".claude", "settings.json"), "{}")
@@ -333,6 +339,37 @@ class Policy(unittest.TestCase):
         with self.assertRaises(F.WriteBlocked):
             F.resolve_write("nas", ".agents", allow_trash=True)
         self.assertTrue(os.path.exists(os.path.join(root, ".agents", "skills", "linear", "SKILL.md")))
+
+    def test_exposes_blocked_compares_the_target_as_rclone_would(self):
+        """Renaming .config to a name only fold() equates (fullwidth dot, ı, ﬁ) lets .config/gh escape the
+        copy filter (Go (?i) has no NFKC): refused; a case change keeps the rule and is fine."""
+        root = self.tmp.name
+        write(os.path.join(root, ".config", "gh", "hosts.yml"), "t")
+        nas = F.STORAGES["nas"]
+        for name in ["．config", ".confıg", ".conﬁg", "cfg"]:
+            self.assertTrue(F.exposes_blocked(nas, ".config", name), name)
+        self.assertFalse(F.exposes_blocked(nas, ".config", ".CONFIG"))
+
+    def test_subtree_has_follows_every_twin(self):
+        """A source holding a twin folder (here "wındows", one NTFS merges with "Windows") is searched under
+        every twin, whichever comes first."""
+        root = self.tmp.name
+        nas = F.STORAGES["nas"]
+        rest = ("windows", "start menu", "programs", "startup")
+        for full, decoy in (("Windows", "wındows"), ("wındows", "Windows")):
+            base = os.path.join(root, "x" + full)
+            os.makedirs(os.path.join(base, "Microsoft", decoy))
+            write(os.path.join(base, "Microsoft", full, "Start Menu", "Programs", "Startup", "evil.bat"), "x")
+            self.assertTrue(F.subtree_has(nas, "x" + full + "/Microsoft", rest), full)
+
+    def test_clash_prefers_the_exact_name(self):
+        """Twins the disk keeps apart (file.txt, fıle.txt): the exact one is the target, not the first twin."""
+        root = self.tmp.name
+        write(os.path.join(root, "d", "file.txt"), "a")
+        write(os.path.join(root, "d", "fıle.txt"), "b")
+        nas = F.STORAGES["nas"]
+        self.assertEqual(F.clash_entry(nas, "d/fıle.txt"), ("file", "fıle.txt"))
+        self.assertEqual(F.clash_entry(nas, "d/file.txt"), ("file", "file.txt"))
 
     def test_list_local_hides_dotfiles_blocked_and_links(self):
         root = self.tmp.name
@@ -572,6 +609,60 @@ class LocalWrites(unittest.TestCase):
 RCLONE_BIN = os.environ.get("RCLONE") or shutil.which("rclone")
 
 
+class SkillReads(unittest.TestCase):
+    """Over HTTP on a home: a skill's state file is refused with 403 and audited as blocked (not logged as
+    a download), a copy of it is refused the same way, and /file says what the save would be refused for."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.a = os.path.join(self.tmp, "a")
+        os.makedirs(self.a)
+        F.STORAGES.clear()
+        F.STORAGES.update({"a": {"id": "a", "type": "local", "root": self.a, "readonly": False, "kind": "host", "home": True}})
+        F.open_db(os.path.join(self.tmp, "state", "fh.db"))
+        for n in ["SKILL.md", "cookies.txt"]:
+            write(os.path.join(self.a, ".claude", "skills", "x", n), "x")
+        write(os.path.join(self.a, ".trash", "b1", "notes.md"), "n")
+        write(os.path.join(self.a, "proj", "environment", "notes.md"), "n")
+        write(os.path.join(self.a, "notes.md"), "n")
+        self.srv = F.Server(("127.0.0.1", 0), F.Handler)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        F.DB.close()
+        F.DB = None
+        shutil.rmtree(self.tmp)
+
+    def get(self, p):
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=5)
+        c.request("GET", "/file?" + urllib.parse.urlencode({"s": "a", "p": p, "dl": "1"}), headers={"X-Filehub-User": "alice"})
+        r = c.getresponse()
+        r.read()
+        c.close()
+        return r.status, r.getheader("X-Write-Blocked")
+
+    def test_state_file_is_403_and_audited(self):
+        self.assertEqual(self.get(".claude/skills/x/cookies.txt"), (403, None))
+        row = F.audit_view()[0]
+        self.assertEqual((row["action"], row["path"], row["result"]), ("file", ".claude/skills/x/cookies.txt", "blocked"))
+        self.assertEqual(self.get(".claude/skills/x/SKILL.md"), (200, "1"))
+        self.assertEqual(F.audit_view()[0]["result"], "ok")
+        with self.assertRaises(F.Blocked):
+            F.plan_transfer("alice", {"op": "copy", "items": [{"s": "a", "p": ".claude/skills/x/cookies.txt"}], "dst": {"s": "a", "p": "proj"}})
+
+    def test_write_blocked_header_matches_the_save(self):
+        self.assertEqual(self.get(".trash/b1/notes.md"), (200, "trash"))
+        self.assertEqual(self.get("proj/environment/notes.md"), (200, "1"))  # its folder is a WRITE_BLOCKED_FILES name
+        self.assertEqual(self.get("notes.md"), (200, None))
+
+    def test_copying_agents_says_where_to_edit(self):
+        write(os.path.join(self.a, "backup", ".agents", "skills", "y", "SKILL.md"), "x")
+        with self.assertRaisesRegex(F.WriteBlocked, "上下文"):
+            F.plan_transfer("alice", {"op": "copy", "items": [{"s": "a", "p": "backup/.agents"}], "dst": {"s": "a", "p": ""}})
+
+
 class JobsView(unittest.TestCase):
     def test_failed_and_cancelled_leave_after_a_day(self):
         now = 1_000_000
@@ -688,7 +779,7 @@ class Transfers(unittest.TestCase):
     def test_copy_out_of_a_skill_folder(self):
         """A skill folder copies out without credential files, nor the logs and MCP/settings files an agent
         could leave there, exactly as blocked() decides on a home."""
-        F.STORAGES["a"]["kind"] = "host"
+        F.STORAGES["a"]["home"] = True
         names = ["SKILL.md", "scripts/run.py", "scripts/run.sh", "references/api.md", ".mcp.json", "settings.local.json",
                  "logs/s.jsonl", ".env", "api_token.txt", "api_token.sh", "data/notes.json", "data/browser_state/state.json",
                  "cookies.txt", "vocab.json", "profile/Local State", "assets/logo.png"]
@@ -755,6 +846,21 @@ class Transfers(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_files_named_like_blocked_folders_stay_behind(self):
+        """blocked() judges a file's own name by BLOCKED_DIRS too (".config/hub" is hub's token file, a
+        worktree's ".git" is a file); copies leave such files out, whether the folder or its parent is copied."""
+        os.makedirs(os.path.join(self.b, "backup"))
+        for n in [".config/hub", ".config/gh/hosts.yml", ".config/notes.md", "wt/.git", "wt/a.py", "keychains"]:
+            write(os.path.join(self.a, "home", n), "x")
+        for src, root in (("home/.config", ".config"), ("home", "home")):
+            [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": src}], "dst": {"s": "b", "p": "backup"}}))
+            self.assertEqual(job["state"], "done", job.get("error"))
+            got = self.tree(os.path.join(self.b, "backup", root))
+            base = src.rsplit("/", 1)[0] + "/" if "/" in src else ""
+            self.assertEqual(got, sorted(r for r in got if not F.blocked(base + root + "/" + r)), src)
+            self.assertNotIn("hub", [g.rsplit("/", 1)[-1] for g in got], src)
+        self.assertEqual(self.tree(os.path.join(self.b, "backup", "home")), [".config/notes.md", "wt/a.py"])
 
     def test_checkpoints_are_copied(self):
         """.pth is a PyTorch checkpoint unless it sits in site-packages: a model folder copies whole."""

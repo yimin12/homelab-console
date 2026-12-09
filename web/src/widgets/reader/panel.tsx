@@ -277,14 +277,15 @@ export function ReaderPanel() {
     return () => { alive = false; };
   }, [curKey, isText, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps -- curKey stands for current
 
-  // Whether the file's storage takes writes (read-only storages get no 编辑).
+  // Whether the file's storage takes writes (read-only storages get no 编辑). Asked again for every file
+  // (storageReadonly caches a good answer), so a failure while filehub restarted does not stick.
   useEffect(() => {
     if (!current || !isText) return;
     let alive = true;
     const s = current.s;
     storageReadonly(s).then((ro) => alive && setWritable({ s, ok: !ro }));
     return () => { alive = false; };
-  }, [current?.s, isText]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [current?.s, current?.p, isText]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A new file starts in 预览 with nothing pending. A restore offer belongs to its own file only (it stays
   // in sessionStorage and is offered again on the next visit).
@@ -323,6 +324,7 @@ export function ReaderPanel() {
   const roWhy = !doc ? null
     : doc.cut ? "只读：文件超过 2 MB，只显示前 2 MB"
     : doc.enc !== "utf-8" ? `只读：${doc.enc.toUpperCase()} 编码（保存会改成 UTF-8）`
+    : doc.noWrite === "trash" ? "只读：回收站里的文件"
     : doc.noWrite ? "只读：skill、Claude 配置或自动执行的位置"
     : !writable || writable.s !== doc.s ? "…"
     : !writable.ok ? "只读存储" : null;

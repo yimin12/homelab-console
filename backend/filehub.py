@@ -161,13 +161,14 @@ class Blocked(PermissionError):
 # Agent skills (homelab develop.md 30), anchored at the storage root. "*" is one folder name of any
 # spelling, still judged by every other rule.
 #  - .claude and .codex stay blocked (login tokens, session logs, prompt history), but their skill folders
-#    may be read on the hosts' home storages ("kind": "host"), so the AI page's 上下文 list can open a skill
+#    may be read on the hosts' home storages ("home": true), so the AI page's 上下文 list can open a skill
 #    there. Only when spelled exactly (a case or Unicode variant stays blocked), only the first component
 #    (".claude" / ".codex") is exempt, and only where the caller says the storage is a home (blocked()'s
 #    home=): a vault's .claude/skills on the NAS, or app.py's own checks, stay blocked.
 #  - .agents/skills and claude-config/skills are where most of the skills linked from ~/.claude/skills
 #    really live (npx skills; claude-config/install.sh).
-# In all of them, matched ignoring case: files are shown only if they are docs, code or media (SKILL_EXT),
+# In all of them, matched ignoring case: files are shown only if they are docs, code or media (skill_ext_ok:
+# SAFE_EXT plus the SKILL_SH scripts),
 # so the state a skill keeps beside SKILL.md (browser state, cookies, session logs, .mcp.json) stays hidden;
 # directory copies out of them do the same (rclone_filter). None is writable (write_blocked): nothing can be
 # put there for an agent to run.
@@ -187,12 +188,13 @@ def in_skill_dir(parts, any_case=False):
 
 
 def is_home(s):
-    """A host's home storage: the only kind where the skill folders in .claude / .codex are readable."""
-    return s.get("kind") == "host"
+    """A host's home folder ("home": true in storages.json; a host's other disks are "kind": "host" too):
+    the only storages where the skill folders in .claude / .codex are readable."""
+    return s.get("home") is True
 
 
 def skill_ext_ok(name):
-    return bool(SAFE_EXT.match(name) or re.match(r"^.*\.(" + "|".join(SKILL_SH) + ")$", name, re.I))
+    return bool(SAFE_EXT.fullmatch(name) or re.fullmatch(r".*\.(" + "|".join(SKILL_SH) + ")", name, re.I))
 
 
 def load_storages():
@@ -254,6 +256,9 @@ def write_blocked(rel):
     return bool(parts) and bool(WRITE_BLOCKED_FILES.match(parts[-1]))
 
 
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
 def blocked(rel, is_dir=False, home=False):
     """True when a storage-relative path is, or lies inside, a credential path. With is_dir the last
     component is a folder and gets the folder rules (no code/media exception), like rclone's. is_dir=None:
@@ -261,6 +266,8 @@ def blocked(rel, is_dir=False, home=False):
     home: the storage is a host's home (is_home), where .claude / .codex skill folders are readable; the
     default keeps them blocked. Components are fold()ed: on APFS ".ſſh" is ".ssh" (QA 2026-12-09)."""
     orig = [p for p in rel.split("/") if p]
+    if CONTROL.search(rel):  # names with control characters: Python's "$" and RE2 (rclone) disagree on them
+        return True
     parts = [fold(p) for p in orig]
     exempt = home and in_skill_dir(orig) and orig[0] in SKILL_EXEMPT  # exact spelling only
     for i in range(len(parts)):  # every 1- to 4-component window ending at i, at any depth
@@ -574,22 +581,21 @@ class WriteBlocked(Refused):
 
 
 def subtree_has(s, base, rest):
-    """True when base/rest[0]/rest[1]/… exists, each component matched ignoring case."""
-    cur = base
-    for comp in rest:
-        try:
-            if s["type"] == "local":
-                with os.scandir(os.path.join(s["root"], cur)) as it:
-                    names = [e.name for e in it if e.is_dir(follow_symlinks=False) or comp == rest[-1]]
-            else:
-                names = [n for n, d in real_entries(s, cur, fresh=True).items() if d or comp == rest[-1]]
-        except (OSError, NotADirectoryError):
-            return False
-        hit = next((n for n in names if fold(n) == comp), None)
-        if hit is None:
-            return False
-        cur = (cur + "/" + hit).lstrip("/")
-    return True
+    """True when base/rest[0]/rest[1]/… exists, each component matched as a case-insensitive disk would
+    (fold()). Every such twin is followed, not only the first: a case-sensitive source can hold "WINDOWS"
+    next to "Windows", and NTFS merges both into one folder (code-review 2026-12-09)."""
+    if not rest:
+        return True
+    comp, more, last = rest[0], rest[1:], len(rest) == 1
+    try:
+        if s["type"] == "local":
+            with os.scandir(os.path.join(s["root"], base)) as it:
+                names = [e.name for e in it if last or e.is_dir(follow_symlinks=False)]
+        else:
+            names = [n for n, d in real_entries(s, base, fresh=True).items() if last or d]
+    except (OSError, NotADirectoryError):
+        return False
+    return any(subtree_has(s, (base + "/" + n).lstrip("/"), more) for n in names if fold(n) == comp)
 
 
 EXPOSE_MSG = "这个文件夹里有受保护的凭据目录，不能改名，也不能以别的名字移动或复制"
@@ -602,7 +608,9 @@ def exposes_blocked(s_src, src, target):
     src's last components start a multi-component BLOCKED_DIRS entry that continues inside src and the
     target does not keep those components."""
     sparts = [fold(p) for p in src.split("/") if p]
-    tparts = [fold(p) for p in target.split("/") if p]
+    # The target keeps the components only if rclone's filter (Go (?i): no NFKC, no ı) still matches them,
+    # so lower() here, not fold(): ".config" -> "．config" would otherwise pass and carry .config/gh on.
+    tparts = [p.lower() for p in target.split("/") if p]
     for entry in BLOCKED_DIRS:
         pat = tuple(entry.split("/"))
         for k in range(1, len(pat)):
@@ -679,7 +687,7 @@ def clash_entry(s, rel, allow=None):
         names = dict(real_entries(s, parent, fresh=True))
         for n in sftp_links(s, parent):  # rclone's listing leaves links out: put them back as links
             names.setdefault(n, None)
-    for n, d in names.items():
+    for n, d in sorted(names.items(), key=lambda x: x[0] != name):  # the exact name first, then twins
         if fold(n) == fold(name) and n != allow:  # the same "same name" as the disk's (case, NFKC)
             if d is None:
                 raise Refused("目标是符号链接")
@@ -730,13 +738,17 @@ def rclone_filter(skill=False, src=""):
     folders = [lit(d) for d in sorted(BLOCKED_DIRS)] + [lit("/".join(p)) for p in WRITE_BLOCKED_DIRS]
     folders += [rx(BLOCKED_COMPONENT), rx(CRED_WORDS), rx(CAMEL_WORDS, "")]
     rules = ["- " + f + "/**" for f in folders]                      # 1. blocked folders, all they hold
+    # ... and files named like a BLOCKED_DIRS entry: blocked() judges every component, a file's name too
+    # (".config/hub" is hub's token file, a worktree's ".git" a file). code-review 2026-12-09.
+    rules += ["- " + lit(d) for d in sorted(BLOCKED_DIRS)]
     # 0. A folder copied by itself is the root of rclone's paths, so an entry that starts in the folder's own
     # name never matches below it (copying ".config" would carry "gh/hosts.yml"): exclude the rest of every
     # such entry, anchored at the root. QA 2026-12-09 (second review of the skill-folder change).
     sparts = [fold(p) for p in src.split("/") if p]
     rest = sorted({"/".join(pat[k:]) for pat in [tuple(d.split("/")) for d in BLOCKED_DIRS] + WRITE_BLOCKED_DIRS
                    for k in range(1, len(pat)) if len(sparts) >= k and tuple(sparts[-k:]) == pat[:k]})
-    rules = ["- /" + lit(r) + "/**" for r in rest] + rules
+    rules = ["- /" + lit(r) + "/**" for r in rest] + ["- /" + lit(r) for r in rest] + rules
+    rules = ["- {{[^/]*[\\x00-\\x1f\\x7f][^/]*}}/**", "- {{[^/]*[\\x00-\\x1f\\x7f][^/]*}}"] + rules  # control characters (blocked())
     if not skill:  # (in a skill folder none of these is a doc, code or media file)
         rules.append("+ " + rx(BLOCKED_ALLOW))                       # 2. model files by exact name
     rules += ["- " + rx(r) for r in (BLOCKED_COMPONENT, BLOCKED_FILES, WRITE_BLOCKED_FILES)]  # 3. exact names
@@ -1020,7 +1032,7 @@ def run_transfer(job):
         return  # moved before the restart; only the job's state was not saved
     check_no_links(s1, src, want_dir=is_dir)
     if forms_write_blocked(s1, src, dst):
-        raise WriteBlocked(WRITE_BLOCKED_MSG)
+        raise WriteBlocked(SKILL_WRITE_MSG if skill_write(dst) else WRITE_BLOCKED_MSG)
     if exposes_blocked(s1, src, dst):
         raise Refused(EXPOSE_MSG)
     check_no_links(s2, dst_dir, want_dir=True)
@@ -1118,12 +1130,14 @@ def plan_transfer(user, body):
         k = kind_of(s1, src)
         if k is None:
             raise FileNotFoundError
+        if blocked(src, is_dir=k == "dir", home=is_home(s1)):  # with its kind (a skill's state file): 403, audited
+            raise Blocked("blocked path")
         check_no_links(s1, src, want_dir=k == "dir")
         target = (dst_dir + "/" + name).lstrip("/")
         if blocked(target, None if k == "dir" else False):
             raise Blocked("blocked path")
         if forms_write_blocked(s1, src, target):
-            raise WriteBlocked(WRITE_BLOCKED_MSG)
+            raise WriteBlocked(SKILL_WRITE_MSG if skill_write(target) else WRITE_BLOCKED_MSG)
         if exposes_blocked(s1, src, target):
             raise Refused(EXPOSE_MSG)
         if s1["id"] == s2["id"]:
@@ -1943,6 +1957,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             if url.path == "/list":
                 return self.send_json(200, {"ok": True, "storage": sid, "path": rel, "entries": list_dir(s, rel, q.get("hidden") == "1")})
+            if blocked(rel, is_dir=False, home=is_home(s)):  # resolve() could not apply the file rules (a skill's state)
+                self.audit("file", sid, rel, "blocked")
+                return self.send_json(403, {"ok": False, "error": "这个路径受保护（凭据文件）"})
             self.audit("download" if q.get("dl") == "1" else "read", sid, rel, "ok")
             return self.send_file(s, rel, q.get("dl") == "1")
         except Exception as e:
@@ -1988,7 +2005,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
         rng = self.headers.get("Range")
         check_no_links(s, rel, want_dir=False)
-        self.no_write = write_blocked(rel)  # the reader then offers no 编辑 (disposition() sends it)
+        # What the reader's save (an upload into the folder) would be refused for: then it offers no 编辑.
+        self.no_write = "trash" if in_trash(rel) else "1" if write_blocked(rel) or write_blocked(posixpath.dirname(rel)) else ""
         try:
             if s["type"] == "local":
                 f = open_regular(s, rel)  # no link on the way; a FIFO is refused instead of blocking this thread
@@ -1998,7 +2016,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     f.close()
             return self.send_remote(s, rel, name, ctype, rng, download)
         finally:
-            self.no_write = False  # the handler serves the connection's next request too
+            self.no_write = ""  # the handler serves the connection's next request too
 
     def send_local(self, f, name, ctype, rng, download):
         st = os.fstat(f.fileno())
@@ -2074,8 +2092,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             shutil.copyfileobj(up, self.wfile, CHUNK)
 
     def disposition(self, name, download):
-        if getattr(self, "no_write", False):
-            self.send_header("X-Write-Blocked", "1")
+        if getattr(self, "no_write", ""):
+            self.send_header("X-Write-Blocked", self.no_write)
         kind = "attachment" if download else "inline"
         self.send_header("Content-Disposition", f"{kind}; filename*=UTF-8''{urllib.parse.quote(name)}")
         # Preview must never run content as this origin's script: sandbox it, no sniffing.
@@ -2164,7 +2182,8 @@ def blocklist_fingerprint():
     is rebuilt and paths that became protected leave it, without anyone re-indexing by hand."""
     import inspect
     parts = [inspect.getsource(f) for f in (blocked, name_blocked, fold, in_skill_dir, skill_ext_ok)]
-    for name in sorted(n for n in globals() if n.startswith(("BLOCKED", "SKILL_")) or n in ("CRED_WORDS", "CAMEL_WORDS", "SAFE_EXT")):
+    for name in sorted(n for n in globals() if n.startswith("BLOCKED") or n in ("CRED_WORDS", "CAMEL_WORDS", "SAFE_EXT", "CONTROL",
+                                                                                "SKILL_DIRS", "SKILL_EXEMPT", "SKILL_SH")):
         v = globals()[name]
         parts.append(name + "=" + (v.pattern if hasattr(v, "pattern") else repr(sorted(v) if isinstance(v, (set, frozenset)) else v)))
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]

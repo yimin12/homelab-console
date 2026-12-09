@@ -43,8 +43,9 @@ const HOST_ORDER = ["mbp", "orca01", "orca02", "cluster"];
 // Each host's home folder in the 文件 page (filehub storages). There, a .claude or .codex folder at any depth
 // stays blocked except the skill folders at the home's top (backend/filehub.py SKILL_DIRS, read-only), and a
 // path through a link is never followed: so the link goes to where the file really lives (real_path), and
-// only for files the page can show. Never for an item withheld as credential-like (status blocked): the
-// file page would show what the index kept on the host.
+// not for paths that rule refuses. filehub's other name rules (credential words, ":" or "~1" in a name) are
+// not repeated here: such a rare link opens on the page's own 403. Never for an item withheld as
+// credential-like (status blocked): the file page would show what the index kept on the host.
 const HOME_STORAGE: Record<string, string> = { mbp: "mbp-home", orca01: "orca01-home", orca02: "orca02-home" };
 const SKILL_HOME = /^~\/(\.claude\/skills|\.codex\/skills|\.claude\/plugins\/cache\/[^/]+\/[^/]+\/[^/]+\/skills|\.claude\/plugins\/synced\/[^/]+\/[^/]+\/skills)\//;
 function filesLink(it: Item): string | null {

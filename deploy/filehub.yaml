@@ -105,6 +105,7 @@ data:
       },
       {
         "id": "orca01-home",
+        "home": true,
         "label": "orca01 ~",
         "group": "orca01",
         "type": "sftp",
@@ -116,6 +117,7 @@ data:
       },
       {
         "id": "orca02-home",
+        "home": true,
         "label": "orca02 ~",
         "group": "orca02",
         "type": "sftp",
@@ -127,6 +129,7 @@ data:
       },
       {
         "id": "media01-home",
+        "home": true,
         "label": "media01 ~",
         "group": "media01",
         "type": "sftp",
@@ -138,6 +141,7 @@ data:
       },
       {
         "id": "ubuntu-5090-home",
+        "home": true,
         "label": "ubuntu-5090 ~",
         "group": "ubuntu-5090",
         "type": "sftp",
@@ -160,6 +164,7 @@ data:
       },
       {
         "id": "macmini-home",
+        "home": true,
         "label": "macmini ~",
         "group": "macmini",
         "type": "sftp",
@@ -182,6 +187,7 @@ data:
       },
       {
         "id": "win-station-home",
+        "home": true,
         "label": "win-station ~",
         "group": "win-station",
         "type": "sftp",
@@ -204,6 +210,7 @@ data:
       },
       {
         "id": "mbp-home",
+        "home": true,
         "label": "MacBook ~",
         "group": "mbp",
         "type": "sftp",
