@@ -87,6 +87,11 @@ class Policy(unittest.TestCase):
         self.assertFalse(F.blocked("data/history.jsonl"))  # only inside skill folders
         for p in ["a\nb.md", "id_rsa\n", "notes/x\ty.py", "dir\x7f/a.md"]:  # control characters: Python and RE2 disagree
             self.assertTrue(F.blocked(p), repr(p))
+        # a project's own skills get the same file rule; a combining accent does not unhide a password manager
+        self.assertTrue(F.blocked("project/foo/.agents/skills/nb/data/browser_state/state.json"))
+        self.assertFalse(F.blocked("project/foo/.agents/skills/nb/SKILL.md"))
+        self.assertTrue(F.write_blocked("project/foo/.agents/skills/nb/SKILL.md"))
+        self.assertTrue(F.blocked("Library/Application Support/Bitwarden\u0301/data.json"))
         self.assertFalse(F.skill_ext_ok("x.sh\n"))
         self.assertFalse(F.blocked("claude-config/settings.json"))  # readable (not writable, below)
         self.assertFalse(F.blocked(".claude/skills/x/data", is_dir=None, home=True))  # a folder or a file: the read decides
@@ -401,6 +406,9 @@ class Policy(unittest.TestCase):
         nas = F.STORAGES["nas"]
         self.assertEqual(F.clash_entry(nas, "d/fıle.txt"), ("file", "fıle.txt"))
         self.assertEqual(F.clash_entry(nas, "d/file.txt"), ("file", "file.txt"))
+        write(os.path.join(root, "e", "file.txt"), "a")  # ı and i are different letters on APFS / ext4
+        self.assertEqual(F.clash_entry(nas, "e/fıle.txt"), (None, None))
+        self.assertEqual(F.clash_entry(nas, "e/FILE.txt"), ("file", "file.txt"))
 
     def test_list_local_hides_dotfiles_blocked_and_links(self):
         root = self.tmp.name
@@ -688,6 +696,29 @@ class SkillReads(unittest.TestCase):
         self.assertEqual(self.get("proj/environment/notes.md"), (200, "1"))  # its folder is a WRITE_BLOCKED_FILES name
         self.assertEqual(self.get("notes.md"), (200, None))
 
+    def post(self, path, body):
+        data = json.dumps(body).encode()
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=5)
+        c.request("POST", path, body=data, headers={"X-Filehub-User": "alice", "Content-Type": "application/json"})
+        r = c.getresponse()
+        r.read()
+        c.close()
+        return r.status
+
+    def test_refused_transfer_audits_the_refused_item(self):
+        status = self.post("/transfer", {"op": "copy", "dst": {"s": "a", "p": "proj"},
+                                         "items": [{"s": "a", "p": "notes.md"}, {"s": "a", "p": ".claude/skills/x/cookies.txt"}]})
+        self.assertEqual(status, 403)
+        row = F.audit_view()[0]
+        self.assertEqual((row["action"], row["path"], row["result"]), ("transfer", ".claude/skills/x/cookies.txt", "blocked"))
+
+    def test_missing_protected_source_is_403_like_an_existing_one(self):
+        for p in [".claude/skills/x/cookies.txt", ".claude/skills/x/gone.txt"]:
+            with self.assertRaises(F.Blocked, msg=p):
+                F.plan_transfer("alice", {"op": "copy", "items": [{"s": "a", "p": p}], "dst": {"s": "a", "p": "proj"}})
+        with self.assertRaises(FileNotFoundError):
+            F.plan_transfer("alice", {"op": "copy", "items": [{"s": "a", "p": "gone.md"}], "dst": {"s": "a", "p": "proj"}})
+
     def test_copying_agents_says_where_to_edit(self):
         write(os.path.join(self.a, "backup", ".agents", "skills", "y", "SKILL.md"), "x")
         with self.assertRaisesRegex(F.WriteBlocked, "上下文"):
@@ -892,9 +923,24 @@ class Transfers(unittest.TestCase):
             write(os.path.join(self.a, "Documents", n), "x")
         for n in [".envs/.production/.postgres", "kubeconfig/prod.yaml", "cookies/site.json", ".env.d/db.conf", "ctl\nname/a.md"]:
             self.assertTrue(F.blocked("Documents/" + n), repr(n))
-        [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "Documents"}], "dst": {"s": "b", "p": "backup"}}))
+        ordinary = ["app-2026-12-09T10:30:00.log", "foo_1.2-1~22.04_amd64.deb", "photo~2.jpg", "Acme Ltd./x.md"]
+        for n in ordinary:
+            write(os.path.join(self.a, "Documents", n), "x")
+        # Into a Windows storage the aliases stay behind too; anywhere else they are ordinary names.
+        F.STORAGES["b"]["windows"] = True
+        try:
+            [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "Documents"}], "dst": {"s": "b", "p": "backup"}}))
+        finally:
+            F.STORAGES["b"].pop("windows")
         self.assertEqual(job["state"], "done", job.get("error"))
-        self.assertEqual(self.tree(os.path.join(self.b, "backup", "Documents")), ["notes.md", "sub/ok.py"])
+        self.assertEqual(self.tree(os.path.join(self.b, "backup", "Documents")), ["foo_1.2-1~22.04_amd64.deb", "notes.md", "sub/ok.py"])
+        os.makedirs(os.path.join(self.b, "plain"))
+        [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "Documents"}], "dst": {"s": "b", "p": "plain"}}))
+        self.assertEqual(job["state"], "done", job.get("error"))
+        got = self.tree(os.path.join(self.b, "plain", "Documents"))
+        for n in ordinary + ["WindowsPowerShell./profile.ps1", "WINDOW~1/x.ps1", "WindowsPowerShell /y.ps1"]:
+            self.assertIn(n, got)
+        self.assertEqual([g for g in got if "\n" in g or "\x07" in g or "env" in g or "kube" in g or "cookies" in g], [])
 
     def test_files_named_like_blocked_folders_stay_behind(self):
         """blocked() judges a file's own name by BLOCKED_DIRS too (".config/hub" is hub's token file, a

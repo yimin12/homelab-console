@@ -48,11 +48,16 @@ const HOST_ORDER = ["mbp", "orca01", "orca02", "cluster"];
 // credential-like (status blocked): the file page would show what the index kept on the host.
 const HOME_STORAGE: Record<string, string> = { mbp: "mbp-home", orca01: "orca01-home", orca02: "orca02-home" };
 const SKILL_HOME = /^~\/(\.claude\/skills|\.codex\/skills|\.claude\/plugins\/cache\/[^/]+\/[^/]+\/[^/]+\/skills|\.claude\/plugins\/synced\/[^/]+\/[^/]+\/skills)\//;
+// Where filehub treats a folder as a skill's (read-only, docs/code/media only): a skill whose link leads
+// anywhere else (a repo of its own) gets no button, since there its state files would show and it would be
+// writable.
+const SKILL_RULES = /^~\/(\.claude\/skills|\.codex\/skills|\.claude\/plugins\/(cache\/[^/]+\/[^/]+\/[^/]+|synced\/[^/]+\/[^/]+)\/skills|claude-config\/skills|(.+\/)?\.agents\/skills)\//i;
 function filesLink(it: Item): string | null {
   const storage = HOME_STORAGE[it.host];
   const path = it.real_path || it.path;
   if (!storage || it.status !== "ok" || !path.startsWith("~/")) return null;
   if (path.split("/").some((c) => /^\.(claude|codex)$/i.test(c)) && !SKILL_HOME.test(path)) return null;
+  if (it.kind === "skill" && !SKILL_RULES.test(path)) return null;
   const parts = path.slice(2).split("/");
   const q = new URLSearchParams({ s: storage, p: parts.slice(0, -1).join("/"), f: parts[parts.length - 1] });
   return `/files?${q}`;

@@ -139,6 +139,12 @@ CAMEL_WORDS = re.compile(r"^.*[A-Za-z0-9](Key(file|pair|ring|set|store|chain|Fil
 CAMEL_HINT = re.compile(r"key|seed|wallet")  # words CAMEL_WORDS can match, on fold()ed names
 
 
+def disk_key(name):
+    """The name as APFS / ext4 lookups and clash() compare it: NFKC and casefold, no upper() (dotless "ı"
+    and "i" are different letters there: code-review 2026-12-09)."""
+    return unicodedata.normalize("NFKC", name).casefold()
+
+
 def fold(name):
     """What a case- and normalisation-insensitive disk treats as the same name. upper() first: NTFS
     upper-cases to compare, and "ı".upper() is "I" though "ı".casefold() stays "ı" (Fable, 2026-12-09)."""
@@ -179,12 +185,21 @@ SKILL_SH = ("sh", "bash", "zsh")  # scripts, beside SAFE_EXT; their names still 
 SKILL_WRITE_MSG = "skill 和 Claude 配置在文件页只读：请到 AI 页的上下文分区，或在主机上修改"
 
 
-def in_skill_dir(parts, any_case=False):
+def in_skill_dir(parts, any_case=False, anywhere=False):
     """True for a path (list of components) at or below a skill folder of SKILL_DIRS; any_case compares
-    fold()ed components (what a case-insensitive disk treats as the same folder)."""
+    fold()ed components (what a case-insensitive disk treats as the same folder). anywhere: also below the
+    root (a project's own .agents/skills: the file-type and write rules; the .claude/.codex exemption is
+    only ever at the root)."""
     if any_case:
         parts = [fold(p) for p in parts]
-    return any(len(parts) >= len(pat) and all(q == "*" or q == p for q, p in zip(pat, parts)) for pat in SKILL_DIRS)
+    starts = range(len(parts)) if anywhere else (0,)
+    return any(len(parts) - i >= len(pat) and all(q == "*" or q == p for q, p in zip(pat, parts[i:]))
+               for i in starts for pat in SKILL_DIRS)
+
+
+def is_windows(s):
+    """A Windows host's storage ("windows": true, or a drive-letter root such as "/C:/Users/…")."""
+    return s.get("windows") is True or bool(re.match(r"/?[A-Za-z]:(/|$)", s.get("root") or ""))
 
 
 def is_home(s):
@@ -237,7 +252,7 @@ PTH_DIRS = ("site-packages", "dist-packages")
 def skill_write(rel):
     """write_blocked because of a skill folder or agent/Claude config (for the message)."""
     parts = [fold(p) for p in rel.split("/") if p]
-    return in_skill_dir(parts) or "claude-config" in parts or ".agents" in parts
+    return in_skill_dir(parts, anywhere=True) or "claude-config" in parts or ".agents" in parts
 
 
 def write_blocked(rel):
@@ -245,7 +260,7 @@ def write_blocked(rel):
     skill folder (SKILL_DIRS: readable, never writable). Components are fold()ed: on APFS "ſkills" is the
     same folder as "skills" (QA 2026-12-09)."""
     parts = [fold(p) for p in rel.split("/") if p]
-    if in_skill_dir(parts):
+    if in_skill_dir(parts, anywhere=True):
         return True
     for pat in WRITE_BLOCKED_DIRS:
         n = len(pat)
@@ -277,14 +292,14 @@ def blocked(rel, is_dir=False, home=False):
             continue
         if any("/".join(parts[j:i + 1]) in BLOCKED_DIRS for j in range(max(0, i - 3), i + 1)):
             return True
-    if any(BLOCKED_COMPONENT.match(p) for p in parts):  # password managers and key stores, files or folders
+    if any(BLOCKED_COMPONENT.match(p) or BLOCKED_COMPONENT.match(o.lower()) for p, o in zip(parts, orig)):  # password managers, key stores
         return True
     for p in (orig if is_dir else orig[:-1]):  # folders: a credential word hides everything below them,
         # and so does a folder named like a blocked file (".envs", "kubeconfig/", "cookies/"; Fable 2026-12-09)
         if CRED_WORDS.match(p) or CRED_WORDS.match(fold(p)) or CAMEL_WORDS.match(p) \
                 or BLOCKED_FILES.match(p) or BLOCKED_FILES.match(fold(p)):
             return True
-    if is_dir is False and in_skill_dir(parts) and not skill_ext_ok(orig[-1]):  # skill folders: docs, code, media
+    if is_dir is False and in_skill_dir(parts, anywhere=True) and not skill_ext_ok(orig[-1]):  # skill folders: docs, code, media
         return True
     return bool(orig) and (name_blocked(orig[-1]) or name_blocked(fold(orig[-1])))
 
@@ -371,7 +386,7 @@ def check_no_links(s, rel, want_dir):
             # every request.
             if CAMEL_HINT.search(fold(part)):
                 entries = os.listdir(cur)
-                real = part if part in entries else next((n for n in entries if fold(n) == fold(part)), None)
+                real = part if part in entries else next((n for n in entries if disk_key(n) == disk_key(part)), None)
                 if real is None:
                     raise FileNotFoundError
                 real_rel = "/".join(real_parts + [real])
@@ -702,7 +717,7 @@ def clash_entry(s, rel, allow=None):
         for n in sftp_links(s, parent):  # rclone's listing leaves links out: put them back as links
             names.setdefault(n, None)
     for n, d in sorted(names.items(), key=lambda x: x[0] != name):  # the exact name first, then twins
-        if fold(n) == fold(name) and n != allow:  # the same "same name" as the disk's (case, NFKC)
+        if disk_key(n) == disk_key(name) and n != allow:  # the same "same name" as the disk's (case, NFKC)
             if d is None:
                 raise Refused("目标是符号链接")
             if n != name and blocked((parent + "/" + n).lstrip("/"), is_dir=bool(d)):
@@ -736,10 +751,11 @@ def forget(sid):
         LISTING.pop(k, None)
 
 
-def rclone_filter(skill=False, src=""):
+def rclone_filter(skill=False, src="", windows=False):
     """Exclude credential and auto-start paths at any depth from a directory copy/move/check, in the same
     order blocked() decides (skill: the source is in a skill folder, so only docs, code and media files, as
-    blocked() shows there). src: the folder being copied, which is the root of rclone's relative paths. Every rule carries its own case flag (no global IgnoreCase: the camelCase rule
+    blocked() shows there). src: the folder being copied, which is the root of rclone's relative paths.
+    windows: the target is a Windows storage (is_windows), so names NTFS resolves to another one stay behind. Every rule carries its own case flag (no global IgnoreCase: the camelCase rule
     must stay case-sensitive). Name rules are made path-segment-only: rclone anchors {{re}} as (^|/)re$."""
     def rx(r, flags="(?i)"):
         body = r.pattern.removeprefix("^").removesuffix("$")
@@ -763,10 +779,13 @@ def rclone_filter(skill=False, src=""):
                    for k in range(1, len(pat)) if len(sparts) >= k and tuple(sparts[-k:]) == pat[:k]})
     rules = ["- /" + lit(r) + "/**" for r in rest] + ["- /" + lit(r) for r in rest] + rules
     # Names no copy carries, folders and files, ahead of everything: control characters (as rclone shows
-    # them: control pictures; blocked() hides both), and the names Windows resolves to another one (a
-    # trailing dot or space, an 8.3 "~1" alias, ":"), which resolve() refuses in requests: inside a copied
-    # tree they would land on the real folder on NTFS (".git." = ".git", "STARTM~1" = "Start Menu").
-    odd = ["[^/]*[\\x00-\\x1f\\x7f\\x{2400}-\\x{241f}\\x{2421}][^/]*", "[^/]*[. ]", "[^/]*~[0-9][^/]*", "[^/]*:[^/]*"]
+    # them: control pictures; blocked() hides both). Into a Windows storage also the names NTFS resolves to
+    # another one, which resolve() refuses in requests: a trailing dot or space, an 8.3 short name
+    # ("STARTM~1"), ":". Inside a copied tree they would land on the real folder (".git." = ".git"). Only
+    # there: elsewhere "10:30.log" or "pkg~22.04.deb" are ordinary names (code-review 2026-12-09).
+    odd = ["[^/]*[\\x00-\\x1f\\x7f\\x{2400}-\\x{241f}\\x{2421}][^/]*"]
+    if windows:
+        odd += ["[^/]*[. ]", "[^/.~]{1,6}~[0-9]{1,6}(\\.[^/.]{1,3})?", "[^/]*:[^/]*"]
     rules = [r for o in odd for r in ("- {{" + o + "}}/**", "- {{" + o + "}}")] + rules
     if not skill:  # (in a skill folder none of these is a doc, code or media file)
         rules.append("+ " + rx(BLOCKED_ALLOW))                       # 2. model files by exact name
@@ -1082,7 +1101,8 @@ def run_transfer(job):
     if sp.get("overwrite"):  # whatever an overwrite replaces goes to the trash, at its own path
         cfg["BackupDir"] = fs_of(s2, f"{TRASH}/{batch}/{dst if is_dir else dst_dir}".rstrip("/"))
     if is_dir:
-        flt = rclone_filter(skill=in_skill_dir([p for p in src.split("/") if p], any_case=True), src=src)
+        flt = rclone_filter(skill=in_skill_dir([p for p in src.split("/") if p], any_case=True, anywhere=True), src=src,
+                            windows=is_windows(s2))
         rc_job(job, "copy", "sync/copy", {"srcFs": fs_of(s1, src), "dstFs": fs_of(s2, dst), "createEmptySrcDirs": True,
                                           "_filter": flt, "_config": cfg})
         out = rc_job(job, "verify", "operations/check", {"srcFs": fs_of(s1, src), "dstFs": fs_of(s2, dst), "oneWay": True,
@@ -1136,40 +1156,46 @@ def plan_transfer(user, body):
     check_no_links(s2, dst_dir, want_dir=True)
     plans, conflicts, names = [], [], set()
     for it in items:
-        if op == "move":
-            s1, src = resolve_write(it.get("s", ""), it.get("p", ""), "源", allow_trash=True)
-        else:
-            s1, src = resolve(it.get("s", ""), it.get("p", ""))
-        if src == "":
-            raise Refused("不能复制或移动整个存储，请选择其中的文件或文件夹")
-        name = posixpath.basename(src)
-        if name in names:
-            raise Refused(f"选中了两个同名的项目：{name}")
-        names.add(name)
-        k = kind_of(s1, src)
-        if k is None:
-            raise FileNotFoundError
-        if blocked(src, is_dir=k == "dir", home=is_home(s1)):  # with its kind (a skill's state file): 403, audited
-            raise Blocked("blocked path")
-        check_no_links(s1, src, want_dir=k == "dir")
-        target = (dst_dir + "/" + name).lstrip("/")
-        if blocked(target, None if k == "dir" else False):
-            raise Blocked("blocked path")
-        if forms_write_blocked(s1, src, target):
-            raise WriteBlocked(SKILL_WRITE_MSG if skill_write(target) else WRITE_BLOCKED_MSG)
-        if exposes_blocked(s1, src, target):
-            raise Refused(EXPOSE_MSG)
-        if s1["id"] == s2["id"]:
-            if target == src:
-                raise Refused("源和目标相同")
-            if k == "dir" and (dst_dir == src or dst_dir.startswith(src + "/")):
-                raise Refused("不能把文件夹放进它自己里面")
-        existing = clash(s2, target)
-        if existing and existing != k:
-            raise Refused(f"目标已存在同名的{'文件' if existing == 'file' else '文件夹'}：{name}")
-        if existing:
-            conflicts.append(name)
-        plans.append({"src": {"s": s1["id"], "p": src}, "dst": {"s": s2["id"], "p": dst_dir}, "dir": k == "dir"})
+        try:
+            if op == "move":
+                s1, src = resolve_write(it.get("s", ""), it.get("p", ""), "源", allow_trash=True)
+            else:
+                s1, src = resolve(it.get("s", ""), it.get("p", ""))
+            if src == "":
+                raise Refused("不能复制或移动整个存储，请选择其中的文件或文件夹")
+            name = posixpath.basename(src)
+            if name in names:
+                raise Refused(f"选中了两个同名的项目：{name}")
+            names.add(name)
+            k = kind_of(s1, src)
+            if k is None:  # missing: 403 all the same when the name is protected either way (no existence oracle)
+                if blocked(src, False, home=is_home(s1)) or blocked(src, True, home=is_home(s1)):
+                    raise Blocked("blocked path")
+                raise FileNotFoundError
+            if blocked(src, is_dir=k == "dir", home=is_home(s1)):  # with its kind (a skill's state file): 403, audited
+                raise Blocked("blocked path")
+            check_no_links(s1, src, want_dir=k == "dir")
+            target = (dst_dir + "/" + name).lstrip("/")
+            if blocked(target, None if k == "dir" else False):
+                raise Blocked("blocked path")
+            if forms_write_blocked(s1, src, target):
+                raise WriteBlocked(SKILL_WRITE_MSG if skill_write(target) else WRITE_BLOCKED_MSG)
+            if exposes_blocked(s1, src, target):
+                raise Refused(EXPOSE_MSG)
+            if s1["id"] == s2["id"]:
+                if target == src:
+                    raise Refused("源和目标相同")
+                if k == "dir" and (dst_dir == src or dst_dir.startswith(src + "/")):
+                    raise Refused("不能把文件夹放进它自己里面")
+            existing = clash(s2, target)
+            if existing and existing != k:
+                raise Refused(f"目标已存在同名的{'文件' if existing == 'file' else '文件夹'}：{name}")
+            if existing:
+                conflicts.append(name)
+            plans.append({"src": {"s": s1["id"], "p": src}, "dst": {"s": s2["id"], "p": dst_dir}, "dir": k == "dir"})
+        except Exception as e:  # the audit row names the item that was refused, not the first one
+            e.item = (str(it.get("s", "")), str(it.get("p", "")))
+            raise
     if conflicts and not body.get("overwrite"):
         raise Conflict(conflicts)
     jobs = []
@@ -1890,6 +1916,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "/transfer":
                 d = body.get("dst") or {}
                 extra = (str(d.get("s", "")), str(d.get("p", "")))
+                sid, rel = getattr(e, "item", (sid, rel))
             return self.refuse(e, path[1:], sid, rel, *extra)
 
     def do_PUT(self):

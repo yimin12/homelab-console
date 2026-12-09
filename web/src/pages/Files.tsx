@@ -30,6 +30,9 @@ function skillFloor(path: string): number {
   const root = SKILL_ROOTS.find((r) => parts.length >= r.length && r.every((q, i) => q === "*" || q === parts[i]));
   return root ? root.length : 0;
 }
+// Folders filehub refuses every write in (skill folders, .agents, claude-config: backend write_blocked): the
+// pane offers no write actions there, as on a read-only storage.
+const noWriteHere = (path: string) => skillFloor(path) > 0 || path.split("/").some((c) => /^(\.agents|claude-config)$/i.test(c));
 // One level up, skipping the blocked folders above a skill folder (straight to the storage root).
 const upOf = (p: string) => (p.split("/").length <= skillFloor(p) ? "" : parent(p));
 const base = (p: string) => p.split("/").pop() ?? p;
@@ -66,7 +69,7 @@ const backoff = (attempt: number) => Math.min(15000, 1500 * 2 ** attempt);
 type PaneState = { storage: string | null; path: string; entries: FileEntry[] | null; error: string | null; hidden: boolean };
 const empty: PaneState = { storage: null, path: "", entries: null, error: null, hidden: false };
 
-function usePane(initial: string | null, initialPath = "") {
+function usePane(initial: string | null) {
   const [st, setSt] = useState<PaneState>({ ...empty, storage: initial });
   const [sel, setSel] = useState<Set<string>>(new Set());
   // Every load bumps the generation: a retry scheduled by an older load (another folder, or a chain that
@@ -94,7 +97,7 @@ function usePane(initial: string | null, initialPath = "") {
       })
       .catch(() => { if (gen.current !== mine) return; setSt((x) => (x.storage === storage && x.path === path ? { ...x, error: RESTARTING } : x)); retry(); });
   }, []);
-  useEffect(() => { if (initial) load(initial, initialPath, false); }, [initial, initialPath, load]);
+  useEffect(() => { if (initial) load(initial, "", false); }, [initial, load]);
   const toggle = (name: string) => setSel((cur) => { const n = new Set(cur); if (n.has(name)) n.delete(name); else n.add(name); return n; });
   return {
     st, sel, toggle, clearSel: () => setSel(new Set()), selectAll: () => setSel(new Set((st.entries ?? []).map((e) => e.name))),
@@ -179,7 +182,8 @@ function Pane({ pane, index, side, storages, active, other, desktop, onFocus, on
   const s = storages.find((x) => x.id === st.storage);
   const [over, setOver] = useState<string | null>(null); // "" = the pane itself, else a folder name
   const fileInput = useRef<HTMLInputElement>(null);
-  const writable = Boolean(s && !s.readonly);
+  const lockedHere = noWriteHere(st.path);
+  const writable = Boolean(s && !s.readonly) && !lockedHere;
   const picked = [...sel].map((n) => ({ s: st.storage!, p: join(st.path, n) }));
   const dragOver = (target: string) => (e: React.DragEvent) => {
     const t = e.dataTransfer.types;
@@ -212,7 +216,7 @@ function Pane({ pane, index, side, storages, active, other, desktop, onFocus, on
             <button type="button" onClick={toggleHidden} className={`btn ml-auto shrink-0 ${st.hidden ? "text-ink" : "text-faint"}`} title="显示以点开头的文件，包括回收站 .trash（凭据文件始终隐藏）">.隐藏</button>
           </div>
           <div className="flex min-h-[26px] flex-wrap items-center gap-1.5 text-[11.5px]">
-            {!writable ? <span className="text-faint">只读存储</span> : (
+            {!writable ? <span className="text-faint" title={lockedHere ? "skill 和 agent 配置在文件页只读：请到 AI 页的上下文分区，或在主机上修改" : undefined}>{lockedHere && s && !s.readonly ? "只读文件夹" : "只读存储"}</span> : (
               <>
                 {desktop && <button type="button" className="btn" onClick={() => act.mkdir({ s: s.id, p: st.path })}>新建文件夹</button>}
                 <button type="button" className="btn" onClick={() => fileInput.current?.click()}>上传</button>
