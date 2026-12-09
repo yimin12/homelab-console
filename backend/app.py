@@ -394,8 +394,9 @@ TOPICS = {
     # 资源 page (resources.py): every machine's CPU, memory, disk, network and GPU.
     # 信用卡 page (cards.py): this month's card benefits from Financial Brain.
     "cards": (60, lambda: sources.CACHE.get("cards", 60, cards.load_cards)),
-    # 股票 page (stocks.py): the Financial Brain stock portfolio, read only (one upstream GET).
-    "stocks": (60, lambda: sources.CACHE.get("stocks", 60, stocks.load_stocks)),
+    # 股票 page (stocks.py): the Financial Brain stock portfolio with quotes, read only (four upstream GETs),
+    # fetched every stocks.EVERY (5 min). The 15 s interval only checks the cache, so a fetch is at most 15 s late.
+    "stocks": (15, lambda: sources.CACHE.get("stocks", stocks.EVERY, stocks.load_stocks)),
     "resources": (20, lambda: sources.CACHE.get("resources", 15, resources.load_resources)),
     # Key information from inside each app, for the launcher's info cards (integrations.py).
     "appinfo": (60, lambda: {"ok": True, "at": int(time.time()), **integrations.load_appinfo()}),

@@ -1,11 +1,14 @@
-// 股票: the stock portfolio from Financial Brain (mch-brain), read only. Totals, the accounts by
-// broker (broker → account → its holdings), every broker connection's status, and the holdings
-// (stocks and options in separate tables), sortable. Figures are shown as reported, in exact cents:
-// nothing here estimates, and a total that does not add up is said to, never patched. Topic "stocks" (backend/stocks.py). Nothing here writes: no sync,
+// 股票: the stock portfolio from Financial Brain (mch-brain), read only, fetched every 5 minutes. Totals,
+// today's net value, the accounts by broker (broker → account → its holdings), every broker connection's
+// status, and the holdings (stocks and options in separate tables), sortable. Holdings and totals are
+// Financial Brain's own quoted figures when it has quotes; accounts are as each broker stated them.
+// Figures are shown as reported, in exact cents: nothing here estimates, and a total that does not add up
+// is said to, never patched. Topic "stocks" (backend/stocks.py). Nothing here writes: no sync,
 // import or trade; for that, Financial Brain itself.
 import { useMemo, useState } from "react";
 import { Card } from "../components/Card";
 import { Allocation } from "./StockAllocation";
+import { MiniSpark, NetValue } from "./StockCharts";
 import { useTopic } from "../lib/stream";
 import type { StockAccount, StockAccountHolding, StockHolding, StocksTopic, StockSync } from "../lib/types";
 
@@ -31,6 +34,20 @@ const when = (iso: string | null) => {
   const p = (n: number) => String(n).padStart(2, "0");
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 };
+const clock = (sec: number) => new Date(sec * 1000).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+
+// What the prices on the page are: Financial Brain's quotes, or each broker's statement.
+export function quoteState(q: StocksTopic["quotes"]): { label: string; cls: string; quoted: boolean } {
+  switch (q?.status) {
+    case "live": return { label: "盘中报价", cls: "text-green", quoted: true };
+    case "closed": return { label: q.session ? `收盘价 ${q.session}` : "收盘价", cls: "text-muted", quoted: true };
+    case "unconfigured": return { label: "未配置行情，按券商结单价", cls: "text-amber", quoted: false };
+    case "unavailable": return { label: "行情暂不可用，按券商结单价", cls: "text-amber", quoted: false };
+    case "unreachable": return { label: "读不到行情，按券商结单价", cls: "text-amber", quoted: false };
+    default: return { label: "券商结单价", cls: "text-muted", quoted: false };
+  }
+}
+const PART: Record<string, string> = { live: "实时报价", "net-value": "当日净值", sparklines: "个股走势" };
 
 type SortKey = "value" | "unrealized" | "day_change";
 const SORTS: [SortKey, string][] = [["value", "市值"], ["unrealized", "浮盈亏"], ["day_change", "当日"]];
@@ -53,7 +70,10 @@ function Tile({ label, value, sub, className = "" }: { label: string; value: str
   );
 }
 
-function HoldingTable({ rows, options }: { rows: StockHolding[]; options: boolean }) {
+// spark: each stock's prices through the session (null when they could not be read). quotedPage: the page shows
+// quotes, so a holding priced from its statement instead is marked.
+function HoldingTable({ rows, options, spark, quotedPage }: { rows: StockHolding[]; options: boolean;
+  spark?: Record<string, number[]> | null; quotedPage: boolean }) {
   return (
     <div className="scroll-thin -mx-1 overflow-x-auto px-1">
       <table className="num w-full min-w-[640px] text-[12px] whitespace-nowrap">
@@ -61,6 +81,7 @@ function HoldingTable({ rows, options }: { rows: StockHolding[]; options: boolea
           <tr className="text-left text-[10.5px] text-faint">
             <th className="py-1.5 pr-3 font-normal">{options ? "期权" : "代码"}</th>
             {options && <th className="py-1.5 pr-3 font-normal">到期</th>}
+            {!options && spark && <th className="py-1.5 pr-3 font-normal">走势</th>}
             <th className="py-1.5 pr-3 text-right font-normal">数量</th>
             <th className="py-1.5 pr-3 text-right font-normal">价格</th>
             <th className="py-1.5 pr-3 text-right font-normal">市值</th>
@@ -75,15 +96,19 @@ function HoldingTable({ rows, options }: { rows: StockHolding[]; options: boolea
             <tr key={h.symbol + h.brokers.join()} className="border-t border-white/[0.05]" data-symbol={h.symbol}>
               <td className="max-w-[220px] py-1.5 pr-3">
                 {h.option ? (
-                  <span className="text-ink">{h.option.underlying} <span className={h.option.type === "call" ? "text-green" : "text-red"}>{h.option.type === "call" ? "C" : "P"}</span> ${h.option.strike}</span>
+                  <span className="text-ink">{h.option.underlying} <span className={h.option.type === "call" ? "text-green" : "text-red"}>{h.option.type === "call" ? "C" : "P"}</span> ${h.option.strike}
+                    {h.underlying_price != null && <span className="ml-2 text-[10.5px] text-faint">标的 {price(h.underlying_price)}</span>}</span>
                 ) : (
                   <span className="flex min-w-0 items-baseline gap-2"><span className="text-ink">{h.symbol}</span>
                     {h.description && <span className="truncate font-sans text-[10.5px] text-faint" title={h.description}>{h.description}</span>}</span>
                 )}
               </td>
               {options && <td className="py-1.5 pr-3 text-muted">{h.option?.expiry ?? h.symbol}</td>}
+              {!options && spark && <td className="py-1 pr-3"><MiniSpark values={spark[h.symbol]} /></td>}
               <td className="py-1.5 pr-3 text-right text-muted">{qty(h.quantity)}</td>
-              <td className="py-1.5 pr-3 text-right text-muted">{price(h.price)}</td>
+              <td className="py-1.5 pr-3 text-right text-muted" title={h.quoted ? `报价时间 ${when(h.price_time)}` : "券商结单价"}>
+                {price(h.price)}{quotedPage && !h.quoted && <span className="ml-1 font-sans text-[9.5px] text-faint">结单</span>}
+              </td>
               <td className={`py-1.5 pr-3 text-right ${h.value < 0 ? "text-red" : "text-ink"}`}>{usd(h.value)}</td>
               <td className="py-1.5 pr-3 text-right text-muted">{usd(h.cost_basis)}</td>
               <td className={`py-1.5 pr-3 text-right ${tone(h.unrealized)}`}>{delta(h.unrealized)}</td>
@@ -264,10 +289,19 @@ export default function Stocks() {
   }
   const t = d.totals;
   const sync = new Map(d.sync.map((s) => [s.provider, s]));
+  const qs = quoteState(d.quotes);
+  // Older caches (before quotes) have no statement_value: their value is the statement's.
+  const stated = t.statement_value ?? t.value;
+  const repriced = qs.quoted ? t.value - stated : 0;
+  const failed = (d.failed ?? []).filter((f) => f !== "live" || d.quotes?.status !== "unreachable").map((f) => PART[f] ?? f);
+  const minutes = Math.round((d.every ?? 300) / 60);
   return (
     <div className="rise grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-12">
       <div className="flex flex-wrap items-center gap-2 text-[11.5px] lg:col-span-12">
-        <span className="text-faint">只读 · 数据来自 Financial Brain{d.stale && <span className="text-amber"> · 暂时读不到新数据，显示的是上一次的</span>}</span>
+        <span className="text-faint">只读 · 数据来自 Financial Brain · 每 {minutes} 分钟更新 · 上次 <span className="num">{clock(d.at)}</span>
+          {" · "}<span className={qs.cls} title={d.quotes?.message ?? undefined}>{qs.label}</span>
+          {d.stale && <span className="text-amber"> · 暂时读不到新数据，显示的是上一次的</span>}
+          {failed.length > 0 && <span className="text-amber"> · 暂时读不到：{failed.join("、")}</span>}</span>
         {link}
       </div>
       <div className={`grid grid-cols-2 gap-3 lg:col-span-12 ${t.cash_split ? "lg:grid-cols-5" : "lg:grid-cols-4"}`}>
@@ -283,9 +317,15 @@ export default function Stocks() {
           <Tile label="现金（含融资借款）" value={usd(t.cash)} className={t.cash < 0 ? "text-red" : ""} />
         )}
       </div>
-      {t.accounts_sum !== t.value && (
+      {t.accounts_sum !== stated && (
         <div role="alert" className="-mt-2 text-[11px] text-red lg:col-span-12">
-          各账户合计 {usd(t.accounts_sum)} 与总市值 {usd(t.value)} 不一致（差 {delta(t.value - t.accounts_sum)}），请以券商为准
+          各账户合计 {usd(t.accounts_sum)} 与结单总额 {usd(stated)} 不一致（差 {delta(stated - t.accounts_sum)}），请以券商为准
+        </div>
+      )}
+      {repriced !== 0 && (
+        <div className="-mt-2 text-[10.5px] text-faint lg:col-span-12">
+          总市值按报价重新计价：各账户结单合计 <span className="num">{usd(stated)}</span>，报价变动 <span className={`num ${tone(repriced)}`}>{delta(repriced)}</span>
+          {(d.quotes?.not_quoted ?? 0) > 0 && `；${d.quotes!.not_quoted} 个持仓没有报价，按结单价`}
         </div>
       )}
       {(t.missing_cost > 0 || t.missing_day_change > 0) && (
@@ -294,7 +334,13 @@ export default function Stocks() {
           {t.missing_day_change > 0 && `${t.missing_day_change} 个持仓没有当日变动，不计入今日变动`}
         </div>
       )}
+      {d.intraday && d.intraday.points.length > 0 && (
+        <Card id="stock-intraday" label={`today // 当日净值${d.intraday.session ? ` · ${d.intraday.session}` : ""}`} className="lg:col-span-12">
+          <NetValue points={d.intraday.points} previous={d.intraday.previous_close} session={d.intraday.session} />
+        </Card>
+      )}
       <Card id="stock-accounts" label={`accounts // ${brokerCount(d.accounts)} 家券商 · ${d.accounts.length} 个账户`} className="lg:col-span-12">
+        {qs.quoted && <p className="mb-2 text-[10.5px] text-faint">账户金额是各券商最近一次结单的数（数据日见每个账户），不含之后的报价变动</p>}
         <AccountBrowser accounts={d.accounts} sync={sync} />
         <div className="mt-3 flex flex-wrap items-baseline gap-2 text-[11px]">
           <span className="text-faint">同步状态</span>
@@ -317,11 +363,12 @@ export default function Stocks() {
             ))}
           </span>
         }>
-        {stocks.length ? <HoldingTable rows={stocks} options={false} /> : <p className="text-[12px] text-faint">没有股票持仓</p>}
+        {stocks.length ? <HoldingTable rows={stocks} options={false} spark={d.sparklines?.series} quotedPage={qs.quoted} />
+          : <p className="text-[12px] text-faint">没有股票持仓</p>}
       </Card>
       {options.length > 0 && (
         <Card id="stock-options" label={`options // ${options.length} 个期权`} className="lg:col-span-12">
-          <HoldingTable rows={options} options />
+          <HoldingTable rows={options} options quotedPage={qs.quoted} />
         </Card>
       )}
     </div>
