@@ -156,7 +156,14 @@ export type PowerTopic = {
   kwh: { today: number; d7: number; d30: number; by_machine_30d: Record<string, number> };
   days: { date: string; kwh: number; by: Record<string, number> }[];
   tips: PowerTip[];
-  price: { per_kwh: number; currency: string } | null;
+  // POWER_TARIFF (power.tariff): per_kwh is the marginal price; source "bill" = backed out of the bill's kWh,
+  // "tariff" = the published rates (then the bill's kWh is the estimate). expired: past the supply price's end.
+  price: {
+    per_kwh: number; fixed: number; currency: string; note: string; source: "bill" | "tariff"; until: string | null; expired: boolean;
+    bill: { start: string; end: string; days: number; amount: number; kwh: number | null; kwh_estimated: boolean; avg_per_kwh?: number } | null;
+  } | null;
+  // From the last 7 whole days; bill_share: the homelab's share of the bill's kWh (over the days still in Prometheus).
+  estimate: { day_kwh: number; month_kwh: number; month_cost: number; bill_share: number | null; bill_days_covered: number } | null;
 };
 export type HostDetail = {
   ok: boolean; name: string; kind: string; parent: string | null;
