@@ -140,8 +140,9 @@ CAMEL_HINT = re.compile(r"key|seed|wallet")  # words CAMEL_WORDS can match, on f
 
 
 def fold(name):
-    """What a case- and normalisation-insensitive disk treats as the same name."""
-    return unicodedata.normalize("NFKC", name).casefold()
+    """What a case- and normalisation-insensitive disk treats as the same name. upper() first: NTFS
+    upper-cases to compare, and "ı".upper() is "I" though "ı".casefold() stays "ı" (Fable, 2026-12-09)."""
+    return unicodedata.normalize("NFKC", name).upper().casefold()
 SAFE_EXT = re.compile(
     r"^.*\.(md|markdown|rst|py|ipynb|js|mjs|cjs|ts|tsx|jsx|go|rs|java|kt|c|h|cc|cpp|hpp|rb|php|swift|lua|r|html?|css|scss|"
     r"svg|png|jpe?g|gif|webp|heic|bmp|tiff?|mp4|mkv|mov|webm|avi|m4v|mp3|m4a|flac|wav|ogg|aac|srt|vtt|ass|tex|bib|epub)$", re.I)
@@ -157,11 +158,13 @@ class Blocked(PermissionError):
     """A credential path (BLOCKED_DIRS / BLOCKED_FILES)."""
 
 
-# Agent skills (homelab develop.md 30), anchored at the storage root (the home folders). "*" is one folder
-# name of any spelling, still judged by every other rule.
+# Agent skills (homelab develop.md 30), anchored at the storage root. "*" is one folder name of any
+# spelling, still judged by every other rule.
 #  - .claude and .codex stay blocked (login tokens, session logs, prompt history), but their skill folders
-#    may be read, so the AI page's 上下文 list can open a skill here. Only when spelled exactly (a case or
-#    Unicode variant stays blocked), and only the first component (".claude" / ".codex") is exempt.
+#    may be read on the hosts' home storages ("kind": "host"), so the AI page's 上下文 list can open a skill
+#    there. Only when spelled exactly (a case or Unicode variant stays blocked), only the first component
+#    (".claude" / ".codex") is exempt, and only where the caller says the storage is a home (blocked()'s
+#    home=): a vault's .claude/skills on the NAS, or app.py's own checks, stay blocked.
 #  - .agents/skills and claude-config/skills are where most of the skills linked from ~/.claude/skills
 #    really live (npx skills; claude-config/install.sh).
 # In all of them, matched ignoring case: files are shown only if they are docs, code or media (SKILL_EXT),
@@ -183,6 +186,11 @@ def in_skill_dir(parts, any_case=False):
     return any(len(parts) >= len(pat) and all(q == "*" or q == p for q, p in zip(pat, parts)) for pat in SKILL_DIRS)
 
 
+def is_home(s):
+    """A host's home storage: the only kind where the skill folders in .claude / .codex are readable."""
+    return s.get("kind") == "host"
+
+
 def skill_ext_ok(name):
     return bool(SAFE_EXT.match(name) or re.match(r"^.*\.(" + "|".join(SKILL_SH) + ")$", name, re.I))
 
@@ -201,7 +209,10 @@ STORAGES = {}  # loaded in main(); tests set it directly
 # may be read (unless blocked above) but never written, created, renamed, moved, trashed or copied into, at
 # any depth; directory copies exclude them too. Components, matched case-insensitively.
 WRITE_BLOCKED_DIRS = [tuple(p.split("/")) for p in (
-    ".agents/skills",  # shared agent skills (npx skills, Codex): an agent runs what is put there
+    # Shared agent skills (npx skills, Codex) and their lock file (.skill-lock.json says where `npx skills
+    # update` installs from): an agent runs what is put there. The whole folder, so it cannot be renamed or
+    # trashed with its skills either (Fable, 2026-12-09); ".agents/skills" too, for rclone_filter's root rule.
+    ".agents", ".agents/skills",
     # Claude Code's own config, linked from ~/.claude (skills, agents, CLAUDE.md, settings.json whose hooks
     # run commands). Edited through the 上下文 list or on the host. "claude-config/skills" as well, so a copy
     # of claude-config itself leaves its skills out (rclone_filter's root rule).
@@ -222,10 +233,9 @@ PTH_DIRS = ("site-packages", "dist-packages")
 
 
 def skill_write(rel):
-    """write_blocked because of a skill folder or Claude's config (for the message)."""
+    """write_blocked because of a skill folder or agent/Claude config (for the message)."""
     parts = [fold(p) for p in rel.split("/") if p]
-    return (in_skill_dir(parts) or "claude-config" in parts
-            or any(parts[i:i + 2] == [".agents", "skills"] for i in range(len(parts))))
+    return in_skill_dir(parts) or "claude-config" in parts or ".agents" in parts
 
 
 def write_blocked(rel):
@@ -244,14 +254,15 @@ def write_blocked(rel):
     return bool(parts) and bool(WRITE_BLOCKED_FILES.match(parts[-1]))
 
 
-def blocked(rel, is_dir=False):
+def blocked(rel, is_dir=False, home=False):
     """True when a storage-relative path is, or lies inside, a credential path. With is_dir the last
     component is a folder and gets the folder rules (no code/media exception), like rclone's. is_dir=None:
     not known (resolve()); file rules, except that a skill folder's file-type rule waits for the real read.
-    Components are fold()ed: on APFS ".ſſh" is ".ssh" (QA 2026-12-09)."""
+    home: the storage is a host's home (is_home), where .claude / .codex skill folders are readable; the
+    default keeps them blocked. Components are fold()ed: on APFS ".ſſh" is ".ssh" (QA 2026-12-09)."""
     orig = [p for p in rel.split("/") if p]
     parts = [fold(p) for p in orig]
-    exempt = in_skill_dir(orig) and orig[0] in SKILL_EXEMPT  # exact spelling only
+    exempt = home and in_skill_dir(orig) and orig[0] in SKILL_EXEMPT  # exact spelling only
     for i in range(len(parts)):  # every 1- to 4-component window ending at i, at any depth
         if i == 0 and exempt:  # the ".claude" / ".codex" of a skill folder (SKILL_DIRS)
             continue
@@ -294,7 +305,7 @@ def resolve(sid, path):
     for part in rel.split("/") if rel else []:
         if ":" in part or re.search(r"~\d", part) or part != part.rstrip(". ") or not part.strip(". "):
             raise ValueError("bad path")
-    if blocked(rel, is_dir=None):  # a folder or a file: the read itself checks again with the kind
+    if blocked(rel, is_dir=None, home=is_home(s)):  # a folder or a file: the read checks again with the kind
         raise Blocked("blocked path")
     return s, rel
 
@@ -353,7 +364,7 @@ def check_no_links(s, rel, want_dir):
                 if real is None:
                     raise FileNotFoundError
                 real_rel = "/".join(real_parts + [real])
-                if real != part and blocked(real_rel, is_dir=(i < len(parts) - 1) or want_dir):
+                if real != part and blocked(real_rel, is_dir=(i < len(parts) - 1) or want_dir, home=is_home(s)):
                     raise FileNotFoundError  # reported as missing: the real name stays unsaid
                 real_parts.append(real)
             else:
@@ -369,7 +380,7 @@ def check_no_links(s, rel, want_dir):
                 raise FileNotFoundError
         # The whole real path, every folder (and the end, for a folder) by the folder rules: also catches a
         # folder such as "secrets.md/" entered by its exact name. Reported as missing.
-        if blocked("/".join(real_parts), is_dir=want_dir):
+        if blocked("/".join(real_parts), is_dir=want_dir, home=is_home(s)):
             raise FileNotFoundError
         root = os.path.realpath(s["root"])
         if os.path.commonpath([root, os.path.realpath(cur)]) != root:
@@ -382,7 +393,7 @@ def check_no_links(s, rel, want_dir):
         last = i == len(parts) - 1
         if part not in names or (not last and not names[part]) or (last and names[part] != want_dir):
             raise FileNotFoundError
-    if blocked(rel, is_dir=want_dir):  # names are exact here: a folder like "secrets.md/" by the folder rules
+    if blocked(rel, is_dir=want_dir, home=is_home(s)):  # names are exact here: a folder like "secrets.md/" by the folder rules
         raise FileNotFoundError
 
 
@@ -463,7 +474,7 @@ def list_dir(s, rel, hidden):
     rows = []
     for e in out:
         child = (rel + "/" + e["name"]).lstrip("/")
-        if blocked(child, e["dir"]) or (not hidden and e["name"].startswith(".")):
+        if blocked(child, e["dir"], home=is_home(s)) or (not hidden and e["name"].startswith(".")):
             continue
         rows.append(e)
     rows.sort(key=lambda e: (not e["dir"], e["name"].lower()))
@@ -1499,7 +1510,7 @@ def zip_walk(s, rel, hidden, out, limit, unreadable):
             continue
         for name, is_dir, size, mtime in sorted(rows):
             child = (sub + "/" + name).lstrip("/")
-            if blocked((rel + "/" + child).lstrip("/"), is_dir) or (not hidden and name.startswith(".")):
+            if blocked((rel + "/" + child).lstrip("/"), is_dir, home=is_home(s)) or (not hidden and name.startswith(".")):
                 continue
             out.append((child, is_dir, size, mtime))
             if len(out) > limit:
@@ -2152,8 +2163,8 @@ def blocklist_fingerprint():
     code of blocked() and name_blocked()), so the index
     is rebuilt and paths that became protected leave it, without anyone re-indexing by hand."""
     import inspect
-    parts = [inspect.getsource(blocked), inspect.getsource(name_blocked)]
-    for name in sorted(n for n in globals() if n.startswith("BLOCKED") or n in ("CRED_WORDS", "CAMEL_WORDS", "SAFE_EXT")):
+    parts = [inspect.getsource(f) for f in (blocked, name_blocked, fold, in_skill_dir, skill_ext_ok)]
+    for name in sorted(n for n in globals() if n.startswith(("BLOCKED", "SKILL_")) or n in ("CRED_WORDS", "CAMEL_WORDS", "SAFE_EXT")):
         v = globals()[name]
         parts.append(name + "=" + (v.pattern if hasattr(v, "pattern") else repr(sorted(v) if isinstance(v, (set, frozenset)) else v)))
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]

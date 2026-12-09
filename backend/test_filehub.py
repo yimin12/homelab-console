@@ -43,6 +43,7 @@ class Policy(unittest.TestCase):
     def test_skill_folders_readable_not_writable(self):
         """The 上下文 page opens skills here: only the skill folders inside .claude / .codex, read-only."""
         F.STORAGES["box"]["readonly"] = False  # a writable home: the folders are read-only all the same
+        F.STORAGES["box"]["kind"] = "host"
         dirs = [".claude/skills", ".claude/skills/grill-me", ".claude/skills/x/references", ".codex/skills/paper"]
         ok = dirs + [".claude/skills/grill-me/SKILL.md",
               ".claude/skills/x/references/api.md", ".claude/skills/synced/id/docx/SKILL.md", ".codex/skills/paper/SKILL.md",
@@ -50,7 +51,9 @@ class Policy(unittest.TestCase):
               ".claude/plugins/cache/obsidian-skills/obsidian/1.0.1/skills/defuddle/SKILL.md",
               ".claude/plugins/synced/49f9_a8ab/engineering~g2/skills/debug/SKILL.md"]
         for p in ok:
-            self.assertFalse(F.blocked(p, is_dir=p in dirs), p)
+            self.assertFalse(F.blocked(p, is_dir=p in dirs, home=True), p)
+            if p.startswith((".claude", ".codex")):  # not on other storages (a vault's .claude), nor for app.py
+                self.assertTrue(F.blocked(p, is_dir=p in dirs), p)
             self.assertTrue(F.write_blocked(p), p)  # never written, created, renamed, moved or trashed
             self.assertEqual(F.resolve("box", p)[1], p)
             with self.assertRaises(F.WriteBlocked):
@@ -80,10 +83,10 @@ class Policy(unittest.TestCase):
                   "claude-config/skills/x/.mcp.json", "Claude-Config/skills/x/session.json",
                   # the rest of the name rules, through a ſ (U+017F, "s" on APFS) as well
                   ".ſſh/config", ".claude/ſkills/x/SKILL.md", "ſecrets/a.md"]:
-            self.assertTrue(F.blocked(p), p)
+            self.assertTrue(F.blocked(p, home=True), p)
         self.assertFalse(F.blocked("data/history.jsonl"))  # only inside skill folders
         self.assertFalse(F.blocked("claude-config/settings.json"))  # readable (not writable, below)
-        self.assertFalse(F.blocked(".claude/skills/x/data", is_dir=None))  # a folder or a file: the read decides
+        self.assertFalse(F.blocked(".claude/skills/x/data", is_dir=None, home=True))  # a folder or a file: the read decides
         self.assertEqual(F.resolve("box", ".claude/skills/x/scripts")[1], ".claude/skills/x/scripts")
         with self.assertRaises(F.Blocked):
             F.resolve("box", ".claude/skills/../settings.json")
@@ -95,15 +98,35 @@ class Policy(unittest.TestCase):
                   # Claude Code's config those links lead into (settings.json hooks run commands)
                   "claude-config", "claude-config/settings.json", "claude-config/skills/x/SKILL.md", "CLAUDE-CONFIG/agents/a.md",
                   # fold()ed like the disk: ſ is s, ﬁ is fi
-                  ".agents/ſkills", ".agents/ſkills/x/SKILL.md", "Library/LaunchAgentſ/x.plist", ".config/ﬁsh/config.fish"]:
+                  ".agents/ſkills", ".agents/ſkills/x/SKILL.md", "Library/LaunchAgentſ/x.plist", ".config/ﬁsh/config.fish",
+                  # NTFS upper-cases to compare: ı is I there
+                  ".agents/skılls/evil/SKILL.md", "claude-confıg/settings.json", ".confıg/systemd/user/x.service",
+                  # all of .agents: its lock file says where `npx skills update` installs from, and renaming or
+                  # trashing .agents would take the skills along
+                  ".agents", ".agents/.skill-lock.json", ".agents/skills-archive/x/SKILL.md"]:
             self.assertTrue(F.write_blocked(p), p)
         self.assertFalse(F.blocked(".agents/skills/linear/SKILL.md"))
-        self.assertFalse(F.write_blocked(".agents/notes.md"))
+        self.assertFalse(F.write_blocked("agents/notes.md"))
+        F.STORAGES["box"]["kind"] = "data"
+        with self.assertRaises(F.Blocked):  # a NAS copy of a home, a vault: .claude stays blocked whole
+            F.resolve("box", ".claude/skills/grill-me/SKILL.md")
+        F.STORAGES["box"]["kind"] = "host"
         for p in [".agents/skills/linear/SKILL.md", "claude-config/settings.json", ".agents/ſkills/x"]:
             with self.assertRaisesRegex(F.WriteBlocked, "上下文", msg=p):
                 F.resolve_write("box", p)
         with self.assertRaisesRegex(F.WriteBlocked, "开机自启动"):
             F.resolve_write("box", ".gitconfig")
+
+    def test_fingerprint_covers_the_skill_rules(self):
+        """A change to the skill-folder rules rebuilds the index, like any other blocklist change."""
+        before = F.blocklist_fingerprint()
+        orig = F.SKILL_SH
+        try:
+            F.SKILL_SH = orig + ("ps1",)
+            self.assertNotEqual(F.blocklist_fingerprint(), before)
+        finally:
+            F.SKILL_SH = orig
+        self.assertEqual(F.blocklist_fingerprint(), before)
 
     def test_resolve(self):
         self.assertEqual(F.resolve("nas", "/a/../b/")[1], "b")
@@ -285,6 +308,7 @@ class Policy(unittest.TestCase):
     def test_skill_folder_lists_and_reads_but_takes_no_writes(self):
         root = self.tmp.name
         F.STORAGES["nas"]["readonly"] = False
+        F.STORAGES["nas"]["kind"] = "host"
         write(os.path.join(root, ".claude", "skills", "grill-me", "SKILL.md"), "# grill")
         write(os.path.join(root, ".claude", "skills", "grill-me", ".env"), "K=V")
         write(os.path.join(root, ".claude", "settings.json"), "{}")
@@ -302,6 +326,13 @@ class Policy(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):  # a name every rule allows: only the link check refuses it
             F.check_no_links(nas, ".claude/skills/up/notes.md", want_dir=False)
         self.assertTrue(os.path.exists(os.path.join(root, ".claude", "skills", "grill-me", "SKILL.md")))
+        # .agents can be neither renamed nor trashed (it would take the skills along, out of their rules)
+        write(os.path.join(root, ".agents", "skills", "linear", "SKILL.md"), "# linear")
+        with self.assertRaises(F.WriteBlocked):
+            F.rename({"s": "nas", "p": ".agents", "name": "agents-old"})
+        with self.assertRaises(F.WriteBlocked):
+            F.resolve_write("nas", ".agents", allow_trash=True)
+        self.assertTrue(os.path.exists(os.path.join(root, ".agents", "skills", "linear", "SKILL.md")))
 
     def test_list_local_hides_dotfiles_blocked_and_links(self):
         root = self.tmp.name
@@ -656,7 +687,8 @@ class Transfers(unittest.TestCase):
 
     def test_copy_out_of_a_skill_folder(self):
         """A skill folder copies out without credential files, nor the logs and MCP/settings files an agent
-        could leave there (SKILL_FILES), exactly as blocked() decides."""
+        could leave there, exactly as blocked() decides on a home."""
+        F.STORAGES["a"]["kind"] = "host"
         names = ["SKILL.md", "scripts/run.py", "scripts/run.sh", "references/api.md", ".mcp.json", "settings.local.json",
                  "logs/s.jsonl", ".env", "api_token.txt", "api_token.sh", "data/notes.json", "data/browser_state/state.json",
                  "cookies.txt", "vocab.json", "profile/Local State", "assets/logo.png"]
@@ -665,7 +697,7 @@ class Transfers(unittest.TestCase):
         [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": ".claude/skills/x"}], "dst": {"s": "b", "p": ""}}))
         self.assertEqual(job["state"], "done", job.get("error"))
         got = self.tree(os.path.join(self.b, "x"))
-        self.assertEqual(got, sorted(n for n in names if not F.blocked(".claude/skills/x/" + n)))
+        self.assertEqual(got, sorted(n for n in names if not F.blocked(".claude/skills/x/" + n, home=True)))
         self.assertEqual(got, ["SKILL.md", "assets/logo.png", "references/api.md", "scripts/run.py", "scripts/run.sh"])
 
     def test_copy_of_a_folder_named_like_a_blocked_prefix(self):
@@ -696,7 +728,7 @@ class Transfers(unittest.TestCase):
                 F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": src}], "dst": {"s": "b", "p": "backup"}})
         [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "home"}], "dst": {"s": "b", "p": "backup"}}))
         self.assertEqual(job["state"], "done", job.get("error"))
-        self.assertEqual(self.tree(os.path.join(self.b, "backup", "home")), [".agents/notes.md", "notes.md"])
+        self.assertEqual(self.tree(os.path.join(self.b, "backup", "home")), ["notes.md"])
         write(os.path.join(self.a, "Claude-Config", "Skills", "y", "SKILL.md"), "x")
         write(os.path.join(self.a, "Claude-Config", "Skills", "y", "state.json"), "x")
         [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "Claude-Config/Skills/y"}], "dst": {"s": "b", "p": "backup"}}))
