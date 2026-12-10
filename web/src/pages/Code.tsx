@@ -337,7 +337,7 @@ function RepoRow({ r, now }: { r: CodeRepo; now: number }) {
 // Ambient contribution graph over the last year (topic "contrib"), above the pipeline.
 function Contributions() {
   const d = useFinanceTopic<ContribTopic>("contrib");
-  if (!d?.ok || !Array.isArray(d.days)) return null;
+  if (!d?.ok || !Array.isArray(d.days)) return <Card id="code-contrib" label="git // contributions"><Pending topic={d} /></Card>;
   const s = contribStats(d);
   const tiles = [
     { k: "一年提交", v: s.total, unit: "次" },
@@ -388,7 +388,11 @@ function Contributions() {
   );
 }
 
-export default function Code() {
+export default function Code({ tab }: { tab: string }) {
+  return tab === "contributions" ? <Contributions /> : <Pipeline />;
+}
+
+function Pipeline() {
   const d = useFinanceTopic<CodeTopic>("code");
   const [days, setDays] = useState<Days>("14");
   const [mode, setMode] = useState<Mode>("repo");
@@ -402,12 +406,11 @@ export default function Code() {
       prev: all.filter(({ c }) => (c.at ?? 0) >= t - 2 * W && (c.at ?? 0) < t - W),
     };
   }, [d, W]);
-  if (!d?.ok || !Array.isArray(d.repos)) return <div className="rise grid gap-4"><Contributions /><Card id="code" label="code // pipeline"><Pending topic={d} /></Card></div>;
+  if (!d?.ok || !Array.isArray(d.repos)) return <Card id="code" label="code // pipeline"><Pending topic={d} /></Card>;
   const repos = d.repos;
   const sum = summaryLine(repos, now);
   return (
     <div className="rise grid grid-cols-[minmax(0,1fr)] gap-4">
-      <Contributions />
       <Card id="code" label={`code // ${repos.length} repos`}>
         {/* Title row */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -450,14 +453,11 @@ export default function Code() {
             </p>
             <span className="hidden shrink-0 text-[11px] text-faint sm:inline">规则生成 · 只读</span>
           </div>
-          <div className="mt-1">{repos.map((r) => <RepoRow key={r.id} r={r} now={now} />)}</div>
+          <div tabIndex={0} role="region" aria-label="仓库流水线" className="scroll-thin mt-1 max-h-56 overflow-y-auto">{repos.map((r) => <RepoRow key={r.id} r={r} now={now} />)}</div>
         </div>
 
         <div className="-mx-5 -mb-5 flex flex-col gap-3 rounded-b-[10px] border-t border-line bg-white/[0.02] px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0">
-            <div className="text-[13px] text-ink">只读视图</div>
-            <div className="text-[11.5px] text-faint">数据来自 Forgejo 和 Argo CD，每 30–60 秒刷新；按钮只会打开它们的页面</div>
-          </div>
+          <p className="text-[11.5px] text-faint">只读 · Forgejo 和 Argo CD · 每 30–60 秒刷新</p>
           <div className="flex gap-2">
             <a className="btn" href="https://git.dev.example.com/yimin12" target="_blank" rel="noreferrer">Forgejo ↗</a>
             <a className="btn" href="https://argocd.dev.example.com/applications" target="_blank" rel="noreferrer">Argo CD ↗</a>

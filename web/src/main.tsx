@@ -1,4 +1,4 @@
-import { StrictMode, useEffect } from "react";
+import { StrictMode, useEffect, type ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 import { MotionConfig } from "motion/react";
 import "./styles.css";
@@ -7,7 +7,8 @@ import { Shell } from "./components/Shell";
 import { CommandPalette } from "./components/CommandPalette";
 import { AdminDialog, AdminLocked } from "./components/AdminDialog";
 import { useAdmin } from "./lib/admin";
-import { usePage } from "./lib/router";
+import { navigate, pageTabs, usePage, useTab } from "./lib/router";
+import { PageTabs } from "./components/PageTabs";
 import { spring } from "./lib/motion";
 import { clearTopicCache } from "./lib/stream";
 import { Boundary } from "./components/Boundary";
@@ -22,9 +23,22 @@ import SpendAdvice from "./pages/SpendAdvice";
 import Stocks from "./pages/Stocks";
 import Code from "./pages/Code";
 
+const PAGE_VIEWS: Record<ReturnType<typeof usePage>["id"], ComponentType<{ tab: string }>> = {
+  home: Home, res: Resources, files: Files, cards: Cards, spend: SpendAdvice,
+  stocks: Stocks, infra: Infra, ai: Ai, manju: Manju, code: Code,
+};
+
 function App() {
   const page = usePage();
+  const View = PAGE_VIEWS[page.id];
   const admin = useAdmin();
+  const tab = useTab(page);
+  const allowedContext = admin.eligible;
+  const tabs = pageTabs(page).filter(([id]) => id !== "context" || allowedContext);
+  const active = tab === "context" && !allowedContext ? "command" : tab ?? "";
+  useEffect(() => {
+    if (tab === "context" && admin.known && !allowedContext) navigate("/ai/command", { replace: true });
+  }, [tab, admin.known, allowedContext]);
   // The tab title names the page, for history, bookmarks and screen readers.
   useEffect(() => {
     document.title = page.id === "home" ? "Homelab" : `${page.label} · Homelab`;
@@ -37,7 +51,17 @@ function App() {
         <div key={page.id} className="page-in">
           {/* A crash outside any card stays inside the page; the shell and navigation keep working. */}
           <Boundary key={page.id} label={page.label} className="card mt-2">
-            {page.admin && !admin.unlocked ? <AdminLocked /> : page.id === "home" ? <Home /> : page.id === "res" ? <Resources /> : page.id === "files" ? <Files /> : page.id === "cards" ? <Cards /> : page.id === "spend" ? <SpendAdvice /> : page.id === "stocks" ? <Stocks /> : page.id === "ai" ? <Ai /> : page.id === "manju" ? <Manju /> : page.id === "code" ? <Code /> : <Infra />}
+            {page.admin && !admin.unlocked ? <AdminLocked /> : tabs.length ? (
+              <>
+                <PageTabs page={page} tabs={tabs} active={active} />
+                <div id="route-panel" role="tabpanel" aria-labelledby={`tab-${active}`} tabIndex={0}>
+                  {/* A crash in one tab keeps the tab bar, and switching tabs starts the next one clean. */}
+                  <Boundary key={active} label={`${page.label} · ${active}`} className="card mt-2">
+                    <View tab={active} />
+                  </Boundary>
+                </div>
+              </>
+            ) : <View tab={active} />}
           </Boundary>
         </div>
       </Shell>

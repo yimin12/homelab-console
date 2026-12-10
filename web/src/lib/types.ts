@@ -156,7 +156,14 @@ export type PowerTopic = {
   kwh: { today: number; d7: number; d30: number; by_machine_30d: Record<string, number> };
   days: { date: string; kwh: number; by: Record<string, number> }[];
   tips: PowerTip[];
-  price: { per_kwh: number; currency: string } | null;
+  // POWER_TARIFF (power.tariff): per_kwh is the marginal price; source "bill" = backed out of the bill's kWh,
+  // "tariff" = the published rates (then the bill's kWh is the estimate). expired: past the supply price's end.
+  price: {
+    per_kwh: number; fixed: number; currency: string; note: string; source: "bill" | "tariff"; until: string | null; expired: boolean;
+    bill: { start: string; end: string; days: number; amount: number; kwh: number | null; kwh_estimated: boolean; avg_per_kwh?: number } | null;
+  } | null;
+  // From the last 7 whole days; bill_share: the homelab's share of the bill's kWh (over the days still in Prometheus).
+  estimate: { day_kwh: number; month_kwh: number; month_cost: number; bill_share: number | null; bill_days_covered: number } | null;
 };
 export type HostDetail = {
   ok: boolean; name: string; kind: string; parent: string | null;
@@ -225,7 +232,16 @@ export type StockAccountHolding = { symbol: string; description: string; class: 
 export type StockAccount = { broker: string; label: string; key: string; source: string; as_of: string | null;
   value: number; cash: number; reported: number | null; positions: number; warnings: string[];
   holdings: StockAccountHolding[] };
-export type StockSync = { provider: string; status: string; message: string | null; checked_at: string | null; credential_expires_on: string | null };
+export type StockSync = { provider: string; status: string; message: string | null; checked_at: string | null; credential_expires_on: string | null;
+  // Minutes since broker-sync last reported this provider, once three of its intervals have passed; else null.
+  // Missing on a cache from an older build.
+  late_minutes?: number | null };
+// GET /api/brokers/status (backend/brokers.py, from broker-sync's login port): what can be logged in to again.
+export type BrokerLoginStatus = {
+  snaptrade: { configured: boolean; connections?: { broker: string; disabled: boolean }[]; error?: string };
+  robinhood: { logged_in: boolean; refresh_token: boolean; mode: "redirect" | "paste" };
+  ibkr_flex: { configured: boolean; expires_on: string | null };
+};
 export type StocksTopic = { ok: boolean; at: number; stale?: boolean; error?: string;
   totals: { value: number; cash: number; cost_basis: number | null; unrealized: number | null; day_change: number | null;
     missing_cost: number; missing_day_change: number;

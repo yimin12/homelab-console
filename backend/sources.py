@@ -72,6 +72,11 @@ class Cache:
             self.data[key] = (time.time(), value)
         return value
 
+    def forget(self, key):
+        """Drops a key, so its next get loads afresh (after a change the TTL would hide)."""
+        with self.lock:
+            self.data.pop(key, None)
+
 
 CACHE = Cache()
 
@@ -143,8 +148,10 @@ def prom(query):
     return fetch(url).get("data", {}).get("result") or []
 
 
-def prom_range(query, hours, step):
-    end = int(time.time())
+def prom_range(query, hours, step, end=None):
+    """Range query over the last `hours` up to `end` (default now). Callers that join several queries by
+    sample timestamp must pass one shared `end`, or a second ticking over between calls shifts the samples."""
+    end = int(time.time()) if end is None else int(end)
     url = PROMETHEUS + "/api/v1/query_range?" + urllib.parse.urlencode(
         {"query": query, "start": end - hours * 3600, "end": end, "step": step})
     return fetch(url).get("data", {}).get("result") or []

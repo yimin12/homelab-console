@@ -11,6 +11,9 @@ python3 -m unittest discover -s backend -p "test_*.py"
 step "web: install, typecheck, build"
 (cd web && pnpm install --frozen-lockfile --silent && pnpm run build)
 
+step "web: unit tests"
+(cd web && pnpm test)
+
 if [ "${CI_DOCKER:-1}" = "1" ] && command -v docker >/dev/null && docker info >/dev/null 2>&1; then
   step "docker image"
   docker build -q -t homelab-dashboard:ci . >/dev/null

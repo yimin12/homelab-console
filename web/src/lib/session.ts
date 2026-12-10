@@ -5,7 +5,7 @@
 // does that reload, at most once a minute so a real login problem cannot loop.
 const realFetch = window.fetch.bind(window);
 const KEY = "hl_relogin_at";
-let checking = false;
+let checking: Promise<boolean> | undefined;
 
 function relogin() {
   let last = 0;
@@ -16,17 +16,27 @@ function relogin() {
 }
 
 // Asks the outpost directly: a redirect instead of an answer means the session is gone.
-export async function checkSession() {
-  if (checking) return;
-  checking = true;
+async function probeSession() {
   try {
-    const r = await realFetch("/api/whoami", { redirect: "manual", cache: "no-store", credentials: "same-origin" });
-    if (r.type === "opaqueredirect") relogin();
+    const r = await realFetch("/api/whoami", {
+      redirect: "manual", cache: "no-store", credentials: "same-origin",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (r.type === "opaqueredirect") {
+      relogin();
+      return true;
+    }
   } catch {
     /* offline or the cluster is down: nothing a reload would fix */
-  } finally {
-    checking = false;
   }
+  return false;
+}
+
+// Share a probe already started by another failed API call or a visibility change.
+export function checkSession() {
+  return checking ??= probeSession().finally(() => {
+    checking = undefined;
+  });
 }
 
 const isApi = (input: RequestInfo | URL) => {

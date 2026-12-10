@@ -45,6 +45,11 @@ spec:
           ports: [{containerPort: 8080}]
           env:
             - {name: PORT, value: "8080"}
+            # 电量 card cost (backend/power.py tariff()). With the bill's kwh the price is backed out of the bill:
+            # (amount - fixed) / kwh. per_kwh = the per-kWh lines of the bill summed (delivery + supplier), kept as a
+            # check; fixed is the demo customer charge. until is the example rate's expiry date.
+            - name: POWER_TARIFF
+              value: '{"per_kwh": 0.25, "fixed": 10, "currency": "$", "until": "2027-02-28", "note": "Example Electric Cooperative / Demo Residential Plan", "bill": {"start": "2026-10-04", "end": "2026-11-07", "amount": 170.00, "kwh": 640}}'
           # Credentials for the app integrations (homelab scripts/dashboard_secrets.py).
           # integrations: app credentials; agents-hub (optional): AGENTS_TOKEN for the Agents page proxy.
           # admin-gate Secret (optional): ADMIN_PASSWORD, ADMIN_SESSION_KEY for admin mode (financial pages).

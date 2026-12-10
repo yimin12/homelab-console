@@ -1,5 +1,6 @@
 // A handful of pages do not need a router library: the path lives in the History API.
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore, type MouseEvent } from "react";
+import { PAGE_TABS, type Tab } from "./tabs";
 import { useAdmin } from "./admin";
 
 // admin: a financial page, shown only in admin mode (lib/admin.ts). group: shown only to the admins group
@@ -24,42 +25,83 @@ export const PAGES: Page[] = [
   { id: "code", path: "/code", label: "代码", short: "code" },
 ];
 
-// Old paths that now live inside another page: the path is rewritten in place (no extra history
-// entry) and the hash picks the section. /agents was its own page until it joined AI on 2026-11-08.
-const ALIASES: Record<string, string> = { "/agents": "/ai#command" };
-function resolveAlias() {
-  const to = ALIASES[location.pathname];
-  if (to) history.replaceState(null, "", to.replace("#", location.search + "#"));
+export function pageTabs(page: Page): readonly Tab[] {
+  const tabs: Partial<Record<Page["id"], readonly Tab[]>> = PAGE_TABS;
+  return tabs[page.id] ?? [];
 }
-resolveAlias();
+
+export function tabPath(page: Page, tab: string) {
+  return `${page.path}/${tab}`;
+}
+
+function pageFor(path: string): Page {
+  const root = path.split("/")[1];
+  return PAGES.find((p) => p.path === `/${root}`) ?? PAGES[0];
+}
+
+function canonicalPath(url: URL) {
+  if (url.pathname.replace(/\/+$/, "") === "/agents") return "/ai/command" + url.search;
+  const child = url.pathname.split("/")[2];
+  const page = pageFor(url.pathname);
+  const tabs = pageTabs(page);
+  if (!tabs.length) return url.pathname + url.search + url.hash;
+  const legacyAiTab = page.id === "ai" && !child && tabs.some(([id]) => url.hash === `#${id}`);
+  const requested = page.id === "stocks" && url.searchParams.has("login") ? "accounts"
+    : legacyAiTab ? url.hash.slice(1) : child;
+  const tab = tabs.find(([id]) => id === requested) ?? tabs[0];
+  return tabPath(page, tab[0]) + url.search + (legacyAiTab ? "" : url.hash);
+}
+
+function normalizeLocation() {
+  const current = location.pathname + location.search + location.hash;
+  const canonical = canonicalPath(new URL(location.href));
+  if (current !== canonical) history.replaceState(history.state, "", canonical);
+}
+normalizeLocation();
 
 const listeners = new Set<() => void>();
+const notify = () => listeners.forEach((l) => l());
 window.addEventListener("popstate", () => {
-  resolveAlias();
-  listeners.forEach((l) => l());
+  normalizeLocation();
+  notify();
 });
 
 // sessionStorage key: the /files?s=&p=&f= link this app is about to open (pages/Files.tsx opens the file in the
 // reader only for that exact link, never for one that came from outside).
 export const FILES_OPEN = "files-open";
 
-export function navigate(path: string) {
-  if (path === location.pathname) return;
-  history.pushState(null, "", path);
-  resolveAlias();
+export function navigate(path: string, { replace = false } = {}) {
+  const canonical = canonicalPath(new URL(path, location.origin));
+  if (canonical === location.pathname + location.search + location.hash) return;
+  if (replace) history.replaceState(history.state, "", canonical);
+  else history.pushState(null, "", canonical);
   window.scrollTo({ top: 0 });
-  listeners.forEach((l) => l());
+  notify();
+}
+
+export function followRoute(event: MouseEvent<HTMLAnchorElement>) {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  navigate(event.currentTarget.pathname + event.currentTarget.search + event.currentTarget.hash);
+}
+
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+};
+
+function usePath() {
+  return useSyncExternalStore(subscribe, () => location.pathname);
 }
 
 export function usePage(): Page {
-  const path = useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => location.pathname,
-  );
-  return PAGES.find((p) => p.path === path) ?? PAGES[0];
+  return pageFor(usePath());
+}
+
+export function useTab(page: Page) {
+  const path = usePath();
+  const tabs = pageTabs(page);
+  return tabs.find(([id]) => tabPath(page, id) === path)?.[0] ?? tabs[0]?.[0];
 }
 
 // The pages in the navigation: financial ones only in admin mode, group ones only to the admins group.

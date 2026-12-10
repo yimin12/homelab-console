@@ -8,6 +8,12 @@ alerts, and a made-up stock portfolio with quotes, today's net value and sparkli
 
 SPEND_ALERTS=off answers 404 for the spend-alert paths, like a Financial Brain without the feature.
 STOCK_QUOTES=live|closed|unavailable|down picks what /api/v1/stock/live answers (down: HTTP 503).
+STOCK_SYNC=late makes Robinhood's last sync 25 minutes old, so the page shows it as late.
+
+It also stands in for broker-sync's login port (backend/brokers.py): start the backend with
+BROKER_SYNC_URL=http://127.0.0.1:<port> too. BROKER_LOGIN=ok|broken|paste: broken shows Fidelity's
+SnapTrade connection as disabled; paste makes Robinhood's login end in the paste box. The login links
+point at https://login.mock.invalid/, which never resolves: a browser test answers them itself.
 """
 import datetime
 import json
@@ -19,6 +25,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODE = os.environ.get("SPEND_ALERTS", "on")
 QUOTES = os.environ.get("STOCK_QUOTES", "live")
+SYNC = os.environ.get("STOCK_SYNC", "ok")
+LOGIN = os.environ.get("BROKER_LOGIN", "ok")
+MOCK_LOGIN = "https://login.mock.invalid"
 BASE = "/api/v1/card-benefits"
 TODAY = datetime.date.today()
 
@@ -100,15 +109,21 @@ def stock_portfolio():
     for h in holdings:
         h["weight"] = h["market_value_cents"] / total
     cost = [h for h in holdings if h["cost_basis_cents"] is not None]
-    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    utc = datetime.datetime.now(datetime.timezone.utc)
+    now = utc.isoformat()
+    ago = lambda minutes: (utc - datetime.timedelta(minutes=minutes)).isoformat()
     return {"totals": {"value_cents": total, "cash_cents": sum(CASH.values()),
                        "cost_basis_cents": sum(h["cost_basis_cents"] for h in cost),
                        "unrealized_cents": sum(h["unrealized_cents"] for h in cost), "day_change_cents": None,
                        "positions_missing_cost": len(holdings) - len(cost), "positions_missing_day_change": len(holdings)},
             "accounts": accts, "holdings": holdings,
-            "sync": [{"provider": "robinhood_mcp", "status": "ok", "message": None, "credential_expires_on": None, "checked_at": now},
+            "sync": [{"provider": "robinhood_mcp", "status": "ok", "message": None, "credential_expires_on": None,
+                      "checked_at": ago(25) if SYNC == "late" else now},
                      {"provider": "snaptrade", "status": "attention", "message": "Mock: one account needs a look.",
-                      "credential_expires_on": None, "checked_at": now}]}
+                      "credential_expires_on": None, "checked_at": now},
+                     # Hourly, so 40 minutes is on time.
+                     {"provider": "ibkr_flex", "status": "ok", "message": None, "credential_expires_on": "2027-10-05",
+                      "checked_at": ago(40)}]}
 
 
 def stock_live():
@@ -179,6 +194,8 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: C901 - one branch per mocked path
         path, _, query = self.path.partition("?")
+        if path == "/login/status":
+            return self.reply(200, login_status())
         if path == "/api/v1/stock/portfolio":
             return self.reply(200, stock_portfolio())
         if path == "/api/v1/stock/live":
@@ -204,6 +221,9 @@ class H(BaseHTTPRequestHandler):
         return self.reply(404, {"title": "Not Found"})
 
     def do_POST(self):
+        if self.path in ("/login/robinhood", "/login/snaptrade", "/login/robinhood/finish", "/wake"):
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            return self.reply(*broker_login(self.path, body))
         m = re.fullmatch(BASE + r"/spend-alerts/([0-9a-f-]{36})/status", self.path)
         if not m or MODE == "off":
             return self.reply(404, {"title": "Not Found"})
@@ -215,6 +235,28 @@ class H(BaseHTTPRequestHandler):
                 a["status"], a["status_changed_at"] = body["status"], datetime.datetime.now(datetime.timezone.utc).isoformat()
                 return self.reply(200, a)
         return self.reply(404, {"title": "Unknown alert"})
+
+
+def login_status():
+    return {"snaptrade": {"configured": True, "connections": [{"broker": "fidelity", "disabled": LOGIN == "broken"},
+                                                             {"broker": "etrade", "disabled": False}]},
+            "robinhood": {"logged_in": True, "refresh_token": True, "mode": "paste" if LOGIN == "paste" else "redirect"},
+            "ibkr_flex": {"configured": True, "expires_on": day(-20)}}  # 20 days ahead: the amber reminder
+
+
+def broker_login(path, body):
+    """broker-sync's answers, with links to the never-resolving mock login host."""
+    if path == "/login/robinhood":
+        return 200, {"url": f"{MOCK_LOGIN}/robinhood?state=mock", "mode": "paste" if LOGIN == "paste" else "redirect"}
+    if path == "/login/snaptrade":
+        if body.get("broker") == "fidelity" and LOGIN == "broken":
+            return 200, {"url": f"{MOCK_LOGIN}/snaptrade"}
+        return 409, {"ok": False, "error": "connected", "message": "That broker's connection is working."}
+    if path == "/login/robinhood/finish":
+        if "state=mock" in str(body.get("callback")):
+            return 200, {"ok": True, "refresh_token": True}
+        return 409, {"ok": False, "error": "expired", "message": "This login was not started here or took too long."}
+    return 200, {"ok": True, "providers": [p for p in body.get("providers") or [] if p == "snaptrade"]}
 
 
 def advice():

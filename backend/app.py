@@ -9,8 +9,12 @@
                                  then a new event whenever a topic's data changes
   GET /api/context/...           AI page 上下文 card: proxy to context-api's admin API (admins)
   POST /api/context/items/<id>/ops, /api/context/ops/<id>/cancel   queue or cancel an edit/delete (admins)
+  POST /api/context/ask           问 skill: which tool + skill fit a need (context-api's advisor; admins, read only)
   GET /api/media/item?s=&p=      文件 page: the Jellyfin item of a nas-media video (admins)
   GET /api/media/hls/<id>/<sub>  文件 page: Jellyfin's HLS transcode of that item, proxied (admins)
+  GET /api/brokers/status        股票 page 券商登录: which brokers can be logged in to again (admin mode)
+  POST /api/brokers/login, /api/brokers/robinhood/finish, /api/brokers/wake   start, finish (admin mode)
+  GET /api/brokers/robinhood/callback, /api/brokers/snaptrade/return   a broker's return -> /stocks
   GET /<anything else>           the React app (web/dist); unknown paths get index.html
 
 Auth: the dashboard sits behind Authentik's proxy, which adds X-Authentik-Username to every request
@@ -40,6 +44,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import brokers
 import cards
 import contrib
 import infra
@@ -205,7 +210,7 @@ def agents_call(method, path, user="dashboard", body=None):
         return 502, b'{"error":"agents hub unreachable"}', "application/json"
 
 
-def context_call(method, path, body=None):
+def context_call(method, path, body=None, timeout=30):
     """Forward to context-api's admin API. Callers are admins only (the index holds personal memories).
     Returns (status, bytes); the answer is always served as JSON."""
     if not CONTEXT_TOKEN:
@@ -213,7 +218,7 @@ def context_call(method, path, body=None):
     req = urllib.request.Request(CONTEXT_URL + path, method=method, data=body,
                                  headers={"X-Ctx-Token": CONTEXT_TOKEN, "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, r.read()
     except urllib.error.HTTPError as err:
         try:
@@ -503,6 +508,17 @@ class Hub:
 
 
 HUB = Hub()
+STOCKS_SETTLE = 20  # seconds for broker-sync to sync a broker after a login and report it
+
+
+def refresh_stocks_soon():
+    """After a broker login: reload the stocks topic once broker-sync has had time to report."""
+    def refresh():
+        sources.CACHE.forget("stocks")
+        HUB.poke("stocks")
+    t = threading.Timer(STOCKS_SETTLE, refresh)
+    t.daemon = True
+    t.start()
 
 
 # ---------------------------------------------------------------- HTTP
@@ -537,6 +553,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.headers_common(ctype, cache, len(body))
         self.end_headers()
         self.wfile.write(body)
+
+    def redirect(self, location):
+        """303 to a path on this site (the broker login returns land here)."""
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.headers_common("text/plain; charset=utf-8", "no-store", 0)
+        self.end_headers()
 
     def user(self):
         name = self.headers.get("X-Authentik-Username")
@@ -625,6 +648,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             code, body = context_call("GET", "/api/admin/" + path[len("/api/context/"):] + context_query(query))
             return self.send(code, body)
+        if path == "/api/brokers/status":  # 股票 page: which brokers can be logged in to again (admin mode)
+            if not self.finance_admin():
+                return
+            code, out = brokers.status()
+            return self.send(code, json.dumps(out, ensure_ascii=False).encode())
+        # A broker's return: the admin cookie (SameSite=Strict) does not come with a cross-site
+        # redirect, so these only pass the outcome on to the 股票 page, which finishes with a POST.
+        if path == "/api/brokers/robinhood/callback":  # after Robinhood's login
+            return self.redirect(brokers.robinhood_return(query))
+        if path == "/api/brokers/snaptrade/return":  # after SnapTrade's connection portal
+            return self.redirect(brokers.back("snaptrade", brokers.snaptrade_result(query)))
         if path.startswith("/api/agents/tasks/"):
             rest = path[len("/api/agents/tasks/"):].split("/")
             if rest[0].isascii() and rest[0].isdigit() and rest[1:] in ([], ["report"]):
@@ -980,6 +1014,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if out.get("ok"):
                 HUB.poke("cards")
             return self.send(code, json.dumps(out, ensure_ascii=False).encode())
+        if path in ("/api/brokers/login", "/api/brokers/robinhood/finish", "/api/brokers/wake"):  # 券商重新登录 (admin mode)
+            if not self.finance_admin():
+                return
+            try:
+                payload = json.loads(body or b"{}")
+            except ValueError:
+                return self.send(400, b'{"ok":false,"error":"bad body"}')
+            if not isinstance(payload, dict):
+                return self.send(400, b'{"ok":false,"error":"bad body"}')
+            if path == "/api/brokers/login":
+                code, out = brokers.start(payload)
+            else:
+                code, out = (brokers.finish(payload.get("callback")) if path.endswith("/finish")
+                             else brokers.wake(payload.get("providers")))
+                if code == 200:
+                    refresh_stocks_soon()
+            return self.send(code, json.dumps(out, ensure_ascii=False).encode())
         if path.startswith("/api/cards/spend-alerts/") and path.endswith("/status"):
             # 消费提醒: dismiss an alert or mark it not suspicious in Financial Brain (admin mode)
             if not self.finance_admin():
@@ -995,6 +1046,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not self.files_admin():
                 return
             return self.obsidian_open(body)
+        if path == "/api/context/ask":
+            # 问 skill: reads the index and asks a model, changes nothing, so the group is enough (no admin
+            # mode). Only the question goes on; who asked comes from Authentik. The local model may take a while
+            # and Haiku is the fallback after it, hence the long timeout.
+            if not self.context_admin():
+                return
+            try:
+                payload = json.loads(body or b"{}")
+            except ValueError:
+                return self.send(400, b'{"error":"bad body"}')
+            q = payload.get("question") if isinstance(payload, dict) else None
+            if not isinstance(q, str) or not 1 <= len(q.strip()) <= 2000:
+                return self.send(400, '{"error":"问题要 1–2000 个字"}'.encode())
+            code, out = context_call("POST", "/api/admin/ask", json.dumps({"question": q, "actor": user["username"]}).encode(),
+                                     timeout=90)
+            return self.send(code, out)
         if CONTEXT_POST_RE.fullmatch(path):
             # Editing CLAUDE.md, skills or agents changes the instructions of agents with shell access on
             # every host: writes need admin mode (the password gate), like the financial pages.

@@ -48,23 +48,33 @@ function HostGroup({ host, children, onOpen }: { host: ResMachine; children: Res
   );
 }
 
-export default function Resources() {
+export default function Resources({ tab }: { tab: string }) {
   const d = useTopic<ResourcesTopic>("resources");
   const power = useTopic<PowerTopic>("power");
   const [open, setOpen] = useState<string | null>(null);
-  if (!d) return <div className="rise grid gap-4"><div className="card h-[420px] animate-pulse" /></div>;
-  if (!d.ok || !d.machines) {
-    return <div className="card mt-2 flex min-h-[140px] items-center justify-center p-5"><span className="num text-[12px] text-faint">$ 资源数据暂时不可用</span></div>;
-  }
+  const unavailable = !d ? <div className="card h-36 animate-pulse lg:col-span-12" /> :
+    <div className="card mt-2 flex min-h-[140px] items-center justify-center p-5 lg:col-span-12">
+      <span className="num text-[12px] text-faint">$ 资源数据暂时不可用</span>
+    </div>;
+  if (!d?.ok || !d.machines) return (
+    <div className="rise grid gap-4 lg:grid-cols-12">
+      {unavailable}
+      {tab === "overview" && <PowerCard d={power} />}
+    </div>
+  );
   const hosts = d.machines.filter((m) => m.kind === "physical");
   const kids = (h: string) => d.machines.filter((m) => m.parent === h);
   // Hosts with the most guests first (pve01, pve02), then the rest in inventory order.
   const ordered = [...hosts].sort((a, b) => kids(b.name).length - kids(a.name).length);
   return (
     <div className="rise grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-12">
-      <Summary d={d} />
-      <PowerCard d={power} />
-      {ordered.map((h) => <HostGroup key={h.name} host={h} children={kids(h.name)} onOpen={setOpen} />)}
+      {tab === "overview" ? <>
+        <Summary d={d} />
+        <PowerCard d={power} />
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:col-span-12 xl:grid-cols-4">
+          {ordered.map((host) => <MachineTile key={host.name} m={host} onOpen={setOpen} />)}
+        </div>
+      </> : ordered.map((h) => <HostGroup key={h.name} host={h} children={kids(h.name)} onOpen={setOpen} />)}
       <HostSheet m={d.machines.find((m) => m.name === open) ?? null} onClose={() => setOpen(null)} />
     </div>
   );

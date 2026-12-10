@@ -9,6 +9,7 @@ import { useMemo, useState } from "react";
 import { Card } from "../components/Card";
 import { Allocation } from "./StockAllocation";
 import { MiniSpark, NetValue } from "./StockCharts";
+import { BrokerLogins } from "./StockLogins";
 import { useTopic } from "../lib/stream";
 import type { StockAccount, StockAccountHolding, StockHolding, StocksTopic, StockSync } from "../lib/types";
 
@@ -34,6 +35,9 @@ const when = (iso: string | null) => {
   const p = (n: number) => String(n).padStart(2, "0");
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 };
+/** How long a broker sync has been silent: minutes, then hours, then days. */
+const silence = (minutes: number) =>
+  minutes < 120 ? `${minutes} 分钟` : minutes < 2880 ? `${Math.floor(minutes / 60)} 小时` : `${Math.floor(minutes / 1440)} 天`;
 const clock = (sec: number) => new Date(sec * 1000).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
 
 // What the prices on the page are: Financial Brain's quotes, or each broker's statement.
@@ -75,7 +79,7 @@ function Tile({ label, value, sub, className = "" }: { label: string; value: str
 function HoldingTable({ rows, options, spark, quotedPage }: { rows: StockHolding[]; options: boolean;
   spark?: Record<string, number[]> | null; quotedPage: boolean }) {
   return (
-    <div className="scroll-thin -mx-1 overflow-x-auto px-1">
+    <div tabIndex={0} role="region" aria-label={options ? "期权持仓" : "股票持仓"} className="route-table scroll-thin -mx-1 max-h-56 overflow-auto px-1">
       <table className="num w-full min-w-[640px] text-[12px] whitespace-nowrap">
         <thead>
           <tr className="text-left text-[10.5px] text-faint">
@@ -132,6 +136,7 @@ function SyncLine({ sync }: { sync: StockSync[] }) {
           <span key={s.provider} className="num whitespace-nowrap" title={s.message ?? undefined}>
             <span className="text-muted">{PROVIDER[s.provider] ?? s.provider}</span> <span className={cls}>{label}</span>
             <span className="text-faint"> · {when(s.checked_at)}</span>
+            {s.late_minutes != null && <span className="text-amber"> · 已 {silence(s.late_minutes)}没有同步</span>}
             {s.credential_expires_on && <span className="text-faint"> · 凭证到 {s.credential_expires_on}</span>}
           </span>
         );
@@ -235,7 +240,7 @@ function AccountDetail({ account: a }: { account: StockAccount }) {
 
 function AccountHoldings({ rows }: { rows: StockAccountHolding[] }) {
   return (
-    <div className="scroll-thin -mx-1 overflow-x-auto px-1">
+    <div tabIndex={0} role="region" aria-label="账户持仓" className="route-table scroll-thin -mx-1 max-h-56 overflow-auto px-1">
       <table className="num w-full min-w-[640px] text-[12px] whitespace-nowrap">
         <thead>
           <tr className="text-left text-[10.5px] text-faint">
@@ -271,7 +276,7 @@ function AccountHoldings({ rows }: { rows: StockAccountHolding[] }) {
   );
 }
 
-export default function Stocks() {
+export default function Stocks({ tab }: { tab: string }) {
   const d = useTopic<StocksTopic>("stocks");
   const [sort, setSort] = useState<SortKey>("value");
   const [desc, setDesc] = useState(true);
@@ -280,6 +285,7 @@ export default function Stocks() {
     return [sortRows(all.filter((h) => h.class !== "option"), sort, desc), sortRows(all.filter((h) => h.class === "option"), sort, desc)];
   }, [d, sort, desc]);
   const link = <a className="btn ml-auto" href={FB_URL} target="_blank" rel="noreferrer">在 Financial Brain 里打开 ↗</a>;
+  if (tab === "accounts") return <Accounts data={d} />;
   if (!d) return <div className="rise grid gap-4"><div className="card h-[320px] animate-pulse" /></div>;
   if (!d.ok || !d.totals) {
     return <div className="card mt-2 flex min-h-[140px] flex-col items-center justify-center gap-3 p-5 text-center">
@@ -288,13 +294,14 @@ export default function Stocks() {
     </div>;
   }
   const t = d.totals;
-  const sync = new Map(d.sync.map((s) => [s.provider, s]));
   const qs = quoteState(d.quotes);
   // Older caches (before quotes) have no statement_value: their value is the statement's.
   const stated = t.statement_value ?? t.value;
   const repriced = qs.quoted ? t.value - stated : 0;
   const failed = (d.failed ?? []).filter((f) => f !== "live" || d.quotes?.status !== "unreachable").map((f) => PART[f] ?? f);
   const minutes = Math.round((d.every ?? 300) / 60);
+  const intraday = d.intraday?.points.length ? d.intraday : null;
+  const hasAllocation = (d.holdings ?? []).length > 0;
   return (
     <div className="rise grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-12">
       <div className="flex flex-wrap items-center gap-2 text-[11.5px] lg:col-span-12">
@@ -304,73 +311,89 @@ export default function Stocks() {
           {failed.length > 0 && <span className="text-amber"> · 暂时读不到：{failed.join("、")}</span>}</span>
         {link}
       </div>
-      <div className={`grid grid-cols-2 gap-3 lg:col-span-12 ${t.cash_split ? "lg:grid-cols-5" : "lg:grid-cols-4"}`}>
-        <Tile label="总市值（含现金，扣除融资）" value={usd(t.value)} />
-        <Tile label="浮动盈亏" value={delta(t.unrealized)} sub={pct(t.unrealized, t.cost_basis)} className={tone(t.unrealized)} />
-        <Tile label="今日变动" value={delta(t.day_change)} className={tone(t.day_change)} />
-        {t.cash_split ? (
-          <>
-            <Tile label="现金余额" value={usd(t.cash_split.held)} />
-            <Tile label="融资借款（保证金账户欠款）" value={usd(t.cash_split.borrowed)} className={t.cash_split.borrowed < 0 ? "text-red" : ""} />
-          </>
-        ) : (
-          <Tile label="现金（含融资借款）" value={usd(t.cash)} className={t.cash < 0 ? "text-red" : ""} />
+      {tab === "overview" ? <>
+        <div className={`grid grid-cols-2 gap-3 lg:col-span-12 ${t.cash_split ? "lg:grid-cols-5" : "lg:grid-cols-4"}`}>
+          <Tile label="总市值（含现金，扣除融资）" value={usd(t.value)} />
+          <Tile label="浮动盈亏" value={delta(t.unrealized)} sub={pct(t.unrealized, t.cost_basis)} className={tone(t.unrealized)} />
+          <Tile label="今日变动" value={delta(t.day_change)} className={tone(t.day_change)} />
+          {t.cash_split ? (
+            <>
+              <Tile label="现金余额" value={usd(t.cash_split.held)} />
+              <Tile label="融资借款（保证金账户欠款）" value={usd(t.cash_split.borrowed)} className={t.cash_split.borrowed < 0 ? "text-red" : ""} />
+            </>
+          ) : (
+            <Tile label="现金（含融资借款）" value={usd(t.cash)} className={t.cash < 0 ? "text-red" : ""} />
+          )}
+        </div>
+        {t.accounts_sum !== stated && (
+          <div role="alert" className="-mt-2 text-[11px] text-red lg:col-span-12">
+            各账户合计 {usd(t.accounts_sum)} 与结单总额 {usd(stated)} 不一致（差 {delta(stated - t.accounts_sum)}），请以券商为准
+          </div>
         )}
-      </div>
-      {t.accounts_sum !== stated && (
-        <div role="alert" className="-mt-2 text-[11px] text-red lg:col-span-12">
-          各账户合计 {usd(t.accounts_sum)} 与结单总额 {usd(stated)} 不一致（差 {delta(stated - t.accounts_sum)}），请以券商为准
-        </div>
-      )}
-      {repriced !== 0 && (
-        <div className="-mt-2 text-[10.5px] text-faint lg:col-span-12">
-          总市值按报价重新计价：各账户结单合计 <span className="num">{usd(stated)}</span>，报价变动 <span className={`num ${tone(repriced)}`}>{delta(repriced)}</span>
-          {(d.quotes?.not_quoted ?? 0) > 0 && `；${d.quotes!.not_quoted} 个持仓没有报价，按结单价`}
-        </div>
-      )}
-      {(t.missing_cost > 0 || t.missing_day_change > 0) && (
-        <div className="-mt-2 text-[10.5px] text-faint lg:col-span-12">
-          {t.missing_cost > 0 && `${t.missing_cost} 个持仓没有成本，不计入浮动盈亏`}{t.missing_cost > 0 && t.missing_day_change > 0 && "；"}
-          {t.missing_day_change > 0 && `${t.missing_day_change} 个持仓没有当日变动，不计入今日变动`}
-        </div>
-      )}
-      {d.intraday && d.intraday.points.length > 0 && (
-        <Card id="stock-intraday" label={`today // 当日净值${d.intraday.session ? ` · ${d.intraday.session}` : ""}`} className="lg:col-span-12">
-          <NetValue points={d.intraday.points} previous={d.intraday.previous_close} session={d.intraday.session} />
+        {repriced !== 0 && (
+          <div className="-mt-2 text-[10.5px] text-faint lg:col-span-12">
+            总市值按报价重新计价：各账户结单合计 <span className="num">{usd(stated)}</span>，报价变动 <span className={`num ${tone(repriced)}`}>{delta(repriced)}</span>
+            {(d.quotes?.not_quoted ?? 0) > 0 && `；${d.quotes!.not_quoted} 个持仓没有报价，按结单价`}
+          </div>
+        )}
+        {(t.missing_cost > 0 || t.missing_day_change > 0) && (
+          <div className="-mt-2 text-[10.5px] text-faint lg:col-span-12">
+            {t.missing_cost > 0 && `${t.missing_cost} 个持仓没有成本，不计入浮动盈亏`}{t.missing_cost > 0 && t.missing_day_change > 0 && "；"}
+            {t.missing_day_change > 0 && `${t.missing_day_change} 个持仓没有当日变动，不计入今日变动`}
+          </div>
+        )}
+        {intraday && (
+          <Card id="stock-intraday" label={`today // 当日净值${intraday.session ? ` · ${intraday.session}` : ""}`}
+            className={hasAllocation ? "self-start lg:col-span-5" : "lg:col-span-12"}>
+            <NetValue points={intraday.points} previous={intraday.previous_close} session={intraday.session} />
+          </Card>
+        )}
+        {hasAllocation && (
+          <Card id="stock-allocation" label="allocation // 持仓分布（正股和期权合并）"
+            className={intraday ? "lg:col-span-7" : "lg:col-span-12"}>
+            <Allocation holdings={d.holdings} net={t.value} />
+          </Card>
+        )}
+      </> : <>
+        <Card id="stock-holdings" label={`holdings // ${stocks.length} 只`} className="lg:col-span-12"
+          aside={
+            <span className="flex items-center gap-1" role="group" aria-label="排序">
+              {SORTS.map(([k, label]) => (
+                <button key={k} type="button" className={`btn ${sort === k ? "text-ink" : ""}`} aria-pressed={sort === k}
+                  onClick={() => (sort === k ? setDesc(!desc) : (setSort(k), setDesc(true)))}>
+                  {label}{sort === k ? (desc ? " ↓" : " ↑") : ""}
+                </button>
+              ))}
+            </span>
+          }>
+          {stocks.length ? <HoldingTable rows={stocks} options={false} spark={d.sparklines?.series} quotedPage={qs.quoted} />
+            : <p className="text-[12px] text-faint">没有股票持仓</p>}
         </Card>
-      )}
-      <Card id="stock-accounts" label={`accounts // ${brokerCount(d.accounts)} 家券商 · ${d.accounts.length} 个账户`} className="lg:col-span-12">
-        {qs.quoted && <p className="mb-2 text-[10.5px] text-faint">账户金额是各券商最近一次结单的数（数据日见每个账户），不含之后的报价变动</p>}
-        <AccountBrowser accounts={d.accounts} sync={sync} />
-        <div className="mt-3 flex flex-wrap items-baseline gap-2 text-[11px]">
-          <span className="text-faint">同步状态</span>
-          <SyncLine sync={d.sync} />
-        </div>
-      </Card>
-      {(d.holdings ?? []).length > 0 && (
-        <Card id="stock-allocation" label="allocation // 持仓分布（按标的，正股和期权合并）" className="lg:col-span-12">
-          <Allocation holdings={d.holdings} net={t.value} />
-        </Card>
-      )}
-      <Card id="stock-holdings" label={`holdings // ${stocks.length} 只`} className="lg:col-span-12"
-        aside={
-          <span className="flex items-center gap-1" role="group" aria-label="排序">
-            {SORTS.map(([k, label]) => (
-              <button key={k} type="button" className={`btn ${sort === k ? "text-ink" : ""}`} aria-pressed={sort === k}
-                onClick={() => (sort === k ? setDesc(!desc) : (setSort(k), setDesc(true)))}>
-                {label}{sort === k ? (desc ? " ↓" : " ↑") : ""}
-              </button>
-            ))}
-          </span>
-        }>
-        {stocks.length ? <HoldingTable rows={stocks} options={false} spark={d.sparklines?.series} quotedPage={qs.quoted} />
-          : <p className="text-[12px] text-faint">没有股票持仓</p>}
-      </Card>
-      {options.length > 0 && (
-        <Card id="stock-options" label={`options // ${options.length} 个期权`} className="lg:col-span-12">
-          <HoldingTable rows={options} options quotedPage={qs.quoted} />
-        </Card>
-      )}
+        {options.length > 0 && (
+          <Card id="stock-options" label={`options // ${options.length} 个期权`} className="lg:col-span-12">
+            <HoldingTable rows={options} options quotedPage={qs.quoted} />
+          </Card>
+        )}
+      </>}
     </div>
+  );
+}
+
+function Accounts({ data }: { data?: StocksTopic }) {
+  const d = data?.ok && data.totals ? data : null;
+  const sync = d?.sync ?? [];
+  const byProvider = new Map(sync.map((row) => [row.provider, row]));
+  return (
+    <Card id="stock-accounts" label={d ? `accounts // ${brokerCount(d.accounts)} 家券商 · ${d.accounts.length} 个账户` : "accounts // 券商"}>
+      {d ? <>
+        {quoteState(d.quotes).quoted && <p className="text-[10.5px] text-faint">账户金额是各券商最近一次结单的数（数据日见每个账户），不含之后的报价变动</p>}
+        <AccountBrowser accounts={d.accounts} sync={byProvider} />
+        <div className="flex flex-wrap items-baseline gap-2 text-[11px]">
+          <span className="text-faint">同步状态</span>
+          <SyncLine sync={sync} />
+        </div>
+      </> : <p className="text-[12px] text-faint">{data ? "账户数据暂时不可用" : "正在读取账户数据…"}</p>}
+      <BrokerLogins sync={sync} />
+    </Card>
   );
 }

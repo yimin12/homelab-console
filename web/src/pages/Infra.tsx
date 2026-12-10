@@ -11,7 +11,7 @@ import { DisksCard, DnsCard, KumaCard, RadarCard } from "../widgets/infra/health
 
 const col = "flex min-w-0 flex-col gap-4 [&>*:last-child]:flex-1";
 
-export default function Infra() {
+export default function Infra({ tab }: { tab: string }) {
   const pve = useTopic<PveTopic>("pve");
   const nas = useTopic<NasTopic>("nas");
   const storage = useTopic<StorageTopic>("storage");
@@ -19,21 +19,26 @@ export default function Infra() {
   const cluster = useTopic<ClusterTopic>("cluster");
   const radar = useTopic<RadarTopic>("radar");
   return (
-    // Same arrangement as the old board's infra page: Proxmox | TrueNAS on top, then DNS, space and
-    // uptime, then cluster load and the version radar; the detail cards follow. Each card sits in a
-    // wrapper that sets its width and lets it fill the row's height.
     <div className="rise grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-12">
-      <div className={`${col} lg:col-span-5`}><Boundary label="PbsCard" className="card mt-2"><PbsCard data={pve} /></Boundary></div>
-      <div className={`${col} lg:col-span-7`}><Boundary label="NasCard" className="card mt-2"><NasCard data={nas} /></Boundary></div>
-      <div className={`${col} lg:col-span-4`}><Boundary label="DnsCard" className="card mt-2"><DnsCard data={health} /></Boundary></div>
-      <div className={`${col} lg:col-span-4`}><Boundary label="SpaceCard" className="card mt-2"><SpaceCard pve={pve} nas={nas} storage={storage} /></Boundary></div>
-      <div className={`${col} lg:col-span-4`}><Boundary label="KumaCard" className="card mt-2"><KumaCard data={health} /></Boundary></div>
-      <div className={`${col} lg:col-span-8`}><Boundary label="NodesCard" className="card mt-2"><NodesCard data={cluster} /></Boundary></div>
-      <div className={`${col} lg:col-span-4`}><Boundary label="RadarCard" className="card mt-2"><RadarCard data={radar} /></Boundary></div>
-      <div className={`${col} lg:col-span-7`}><Boundary label="GuestsCard" className="card mt-2"><GuestsCard data={pve} /></Boundary></div>
-      <div className={`${col} lg:col-span-5`}><Boundary label="PodsCard" className="card mt-2"><PodsCard data={cluster} /></Boundary></div>
-      <div className={`${col} lg:col-span-12`}><Boundary label="DisksCard" className="card mt-2"><DisksCard data={health} /></Boundary></div>
-      <div className={`${col} lg:col-span-12`}><Boundary label="PvcCard" className="card mt-2"><PvcCard data={storage} /></Boundary></div>
+      {tab === "proxmox" && <>
+        <div className={`${col} lg:col-span-6`}><Boundary label="PbsCard" className="card mt-2"><PbsCard data={pve} /></Boundary></div>
+        <div className={`${col} lg:col-span-6`}><Boundary label="SpaceCard" className="card mt-2"><SpaceCard pve={pve} nas={nas} storage={storage} /></Boundary></div>
+        <div className={`${col} lg:col-span-12`}><Boundary label="GuestsCard" className="card mt-2"><GuestsCard data={pve} /></Boundary></div>
+      </>}
+      {tab === "kubernetes" && <>
+        <div className={`${col} lg:col-span-7`}><Boundary label="NodesCard" className="card mt-2"><NodesCard data={cluster} /></Boundary></div>
+        <div className={`${col} lg:col-span-5`}><Boundary label="PodsCard" className="card mt-2"><PodsCard data={cluster} /></Boundary></div>
+        <div className={`${col} lg:col-span-12`}><Boundary label="PvcCard" className="card mt-2"><PvcCard data={storage} /></Boundary></div>
+      </>}
+      {tab === "storage" && <>
+        <div className={`${col} lg:col-span-7`}><Boundary label="NasCard" className="card mt-2"><NasCard data={nas} /></Boundary></div>
+        <div className={`${col} lg:col-span-5`}><Boundary label="DisksCard" className="card mt-2"><DisksCard data={health} /></Boundary></div>
+      </>}
+      {tab === "health" && <>
+        <div className={`${col} lg:col-span-4`}><Boundary label="DnsCard" className="card mt-2"><DnsCard data={health} /></Boundary></div>
+        <div className={`${col} lg:col-span-4`}><Boundary label="KumaCard" className="card mt-2"><KumaCard data={health} /></Boundary></div>
+        <div className={`${col} lg:col-span-4`}><Boundary label="RadarCard" className="card mt-2"><RadarCard data={radar} /></Boundary></div>
+      </>}
     </div>
   );
 }

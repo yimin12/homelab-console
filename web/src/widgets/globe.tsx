@@ -65,6 +65,15 @@ export function GlobeCard({ me, className = "" }: { me: MeTopic; className?: str
         c.enablePan = false;
         c.autoRotate = !still;
         c.autoRotateSpeed = 0.5;
+        // OrbitControls sets touch-action to none. On touch-first devices the canvas
+        // needs to pass vertical and horizontal gestures to the native scroll containers.
+        const coarse = matchMedia("(pointer: coarse)");
+        const syncPointer = () => {
+          c.enableRotate = !coarse.matches;
+          c.domElement.style.touchAction = coarse.matches ? "auto" : "none";
+        };
+        syncPointer();
+        coarse.addEventListener("change", syncPointer);
         const show = (lit: Place[], arcs: typeof ARCS) => g.pointsData(lit).ringsData(lit).labelsData(lit).arcsData(arcs);
         if (still) show(PLACES, ARCS);
         else {
@@ -81,6 +90,7 @@ export function GlobeCard({ me, className = "" }: { me: MeTopic; className?: str
         io.observe(el);
         setState("ready");
         cleanup = () => {
+          coarse.removeEventListener("change", syncPointer);
           ro.disconnect();
           io.disconnect();
           g._destructor?.();
@@ -99,9 +109,9 @@ export function GlobeCard({ me, className = "" }: { me: MeTopic; className?: str
 
   return (
     <Card id="globe" label="geo // rkv · nbo · akl · lim" className={className}
-      aside={<span className="text-[11px] text-faint">拖动旋转</span>}>
+      aside={<span className="text-[11px] text-faint pointer-coarse:invisible">拖动旋转</span>}>
       <div className="relative -mx-5 -mb-5 min-h-[290px] flex-1 overflow-hidden rounded-b-[10px]">
-        <motion.div ref={box} className="absolute inset-0 cursor-grab active:cursor-grabbing"
+        <motion.div ref={box} className="absolute inset-0 pointer-fine:cursor-grab pointer-fine:active:cursor-grabbing"
           initial={{ opacity: 0, scale: 0.92 }} animate={{ opacity: state === "ready" ? 1 : 0, scale: state === "ready" ? 1 : 0.92 }}
           transition={{ type: "spring", stiffness: 120, damping: 20 }} />
         {state !== "ready" && (
