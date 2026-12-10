@@ -107,7 +107,7 @@ class Policy(unittest.TestCase):
                   "web/src/cookie/consent.tsx", "web/src/use-cookies.ts", "web/src/cookies.py",
                   "proj/cookiecutter.json", "k8s/kubeconfig.go", "k8s/kubeconfig_test.py", "talos/talos.md",
                   "a/notes copy.md", "a/report 2.pdf", "a/photo (1).jpg", "a/Cookies (\u0661)", "a/valid_ids.py", "a/k3s.md",
-                  "a/authors copy.json", "a/rsa.py"]:  # RE2's [0-9] is ASCII, so Python's too
+                  "a/authors copy.json", "a/rsa.py", "a/copy of notes.txt", "a/cookbook.json", "a/Cookies.md"]:  # RE2's [0-9] is ASCII, so Python's too
             self.assertFalse(F.blocked(p), p)
         for p in ["cookies/site.json", "Downloads/cookies/youtube.txt", "Library/Cookies/HSTS.plist",
                   "Recipes/Cookies/chocolate chip.md", "web/node_modules/cookies/index.js",  # accepted false positives
@@ -127,6 +127,13 @@ class Policy(unittest.TestCase):
                   "a/auth copy.json", "a/cookies 2.sqlite", "a/k3s - Copy.yaml", "a/cookies - Copy.sqlite", "a/logins 2.json",
                   "a/wg0 copy.conf", "a/terraform copy.tfvars", "a/secrets 2.yaml", "a/wallet (1).dat", "a/github_id_rsa",
                   "a/deploy-id_ed25519", "a/k3s-homelab.yaml", "a/homelab-k3s.yaml", "a/rke2_prod.yml",
+                  "a/auth (copy).json", "a/auth (another copy).json", "a/Copy of auth.json", "a/auth copy copy.json",
+                  "a/Cookies - Copy - Copy", "a/auth copy (1).json", "a/Cookies-copy", "a/Cookies_copy", "a/Cookies2", "a/auth-1.json",
+                  "a/auth.json.bak.1", "a/auth.json.1.bak", "a/auth.json.bak~", "a/auth.json.new", "a/auth.json.gz",
+                  "a/auth.json.2026-12-10", "a/.auth.json.swp", "a/.netrc.swp", "a/logins-backup.json", "a/terraform.tfvars.json",
+                  "a/prod.auto.tfvars", "a/terraform.tfstate.1700000000.backup", "a/auth.json\u200b", "a/id_rsa\u200b",
+                  "a/cr\u00adedentials.json", "a/auth.json.backup", "a/auth.json.save", "a/auth.json.tmp", "a/auth_bak.json",
+                  "a/Cookies - Copy (2)", "a/auth copy 2.json", "a/.my copy.cnf", "a/terraform copy.rc", "a/.claude copy.json",
                   "a/cookie-jar.txt", "a/cookies.pkl", "Chrome/Default/Login Data For Account", "Chrome/Default/Cookies-journal",
                   "backup/ｉｄ_ｒｓａ/part1", "Recipes/christmas-cookies.txt", "Downloads/bilibili-cookies.txt", "Downloads/cookies.work.txt",
                   "Firefox/abc.default/cookies.sqlite-wal", ".directory_history/home/u/proj/history",
@@ -541,9 +548,9 @@ class Policy(unittest.TestCase):
         rules = "\n".join(F.rclone_filter()["FilterRule"])
         for r in [F.BLOCKED_FOLDER_NAMES, F.BLOCKED_FILE_FOLDERS]:
             self.assertIn(r.pattern.removeprefix("^").removesuffix("$").replace(".*", "[^/]*")[:40], rules)
-        folder_rules = [r for r in F.rclone_filter()["FilterRule"] if r.startswith("- {{(?i)(\\.homelab") and r.endswith("}}/**")]
+        folder_rules = [r for r in F.rclone_filter()["FilterRule"] if "\\.homelab" in r and r.endswith("}}/**")]
         self.assertEqual(len(folder_rules), 1)  # the folder rule itself (the file rule starts the same way)
-        self.assertIn("\\.[^/]*_history|", folder_rules[0])
+        self.assertIn("|\\.[^/]*_history|", folder_rules[0])
         self.assertIn("+ /{{[^/]*}}/{{[^/]*}}", F.rclone_filter(skill=True, plain_levels=2)["FilterRule"])
         one = F.rclone_filter(skill=True, plain_levels=1)["FilterRule"]
         self.assertIn("+ /{{[^/]*}}", one)
@@ -599,8 +606,11 @@ class Policy(unittest.TestCase):
         os.makedirs(os.path.join(self.tmp.name, "g", "sub"))
         with self.assertRaises(F.Blocked):
             F.rename({"s": "nas", "p": "g/sub", "name": "price_history"})
-        # folders named by KEY_FILES, as on main; a case-only rename keeps the name it has
-        self.assertEqual(F.make_dir({"s": "nas", "p": "g", "name": "kubeconfig-templates"})[1], "g/kubeconfig-templates")
+        # folders named by KEY_FILES too: a hidden key file of that name would answer (Fable 2026-12-10)
+        for n in ["kubeconfig-templates", "github_id_rsa"]:
+            with self.assertRaises(F.Blocked):
+                F.make_dir({"s": "nas", "p": "g", "name": n})
+        # a case-only rename keeps the name it has
         os.makedirs(os.path.join(self.tmp.name, "g", "price_history"))
         self.assertEqual(F.rename({"s": "nas", "p": "g/price_history", "name": "Price_History"})[2], "g/Price_History")
         # a hidden source folder is missing before the new name is judged: 404 whether it is there or not
@@ -808,9 +818,15 @@ class Policy(unittest.TestCase):
             F.DB.execute("INSERT INTO jobs(created,user,op,spec,state,bytes,total) VALUES(1,'t','copy',?,'queued',0,0)", (spec,))
             for _ in range(60):
                 F.DB.execute("INSERT INTO jobs(created,user,op,spec,state,bytes,total) VALUES(1,'t','copy',?,'done',0,0)", (spec,))
+            F.DB.execute("INSERT INTO jobs(created,user,op,spec,state,phase,bytes,total) VALUES(1,'t','copy',?,'running','count',0,0)", (spec,))
             F.JOBS.clear()
             F.load_jobs()
             self.assertEqual(F.JOBS[1]["state"], "queued")
+            self.assertEqual(F.DB.execute("SELECT state FROM jobs WHERE id=62").fetchone()[0], "queued")
+            F.JOBS.clear()
+            F.load_jobs()  # a second restart before a worker took it: still queued, not failed
+            self.assertEqual(F.JOBS[62]["state"], "queued")
+            self.assertEqual(json.loads(F.DB.execute("SELECT spec FROM jobs WHERE id=62").fetchone()[0])["count_restarts"], 1)
         finally:
             F.JOBS.clear()
             while not F.QUEUE.empty():
@@ -840,8 +856,14 @@ class Policy(unittest.TestCase):
                 F.plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": "y1/Report"}, {"s": "nas", "p": "y2/report"}],
                                       "dst": {"s": "nas", "p": "other"}})
             write(os.path.join(self.tmp.name, "f", "kubeconfigs"), "x")  # a file named like a hidden folder
-            with self.assertRaises(F.Blocked):
-                F.plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": "f/kubeconfigs"}], "dst": {"s": "nas", "p": "other"}})
+            write(os.path.join(self.tmp.name, "f", "\uff4bubeconfigs"), "x")  # ... in another spelling
+            os.makedirs(os.path.join(self.tmp.name, "f", "github_id_rsa"))  # a folder named like a key file
+            for n in ["kubeconfigs", "\uff4bubeconfigs", "github_id_rsa"]:
+                with self.assertRaises(F.Blocked, msg=n):
+                    F.plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": "f/" + n}], "dst": {"s": "nas", "p": "other"}})
+            write(os.path.join(self.tmp.name, "z", "out", "a.md"), "x")
+            with self.assertRaises(F.Refused):  # above a busy target ("out" holds the job's out/Proj)
+                F.plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": "z/out"}], "dst": {"s": "nas", "p": ""}})
         finally:
             F.JOBS.clear()
             while not F.QUEUE.empty():
@@ -1515,7 +1537,7 @@ class Transfers(unittest.TestCase):
 
     def test_agent_folders_go_along_into_the_nas_only(self):
         """Their skill state stays behind by the static rules too (what appears after the listing meets only those)."""
-        state = ["state.json", "README.session", "Makefile.state.json", "agents/openai.yaml"]
+        state = ["state.json", "README.session", "Makefile.state.json", "agents/openai.yaml", "tokenizer.json", "vocab.json"]
         for n in [".agents/skills/x/SKILL.md", ".agents/skills/x/LICENSE", ".agents/skills/x/requirements.txt",
                   "claude-config/README.md", "a.md"] + [".agents/skills/x/" + n for n in state]:
             write(os.path.join(self.a, "proj", n), "x")
@@ -1549,6 +1571,118 @@ class Transfers(unittest.TestCase):
         self.assertTrue(row[2].startswith(".trash/") and row[2].endswith("/photos"), row)
         self.assertEqual(row[3], "cancelled job 996")
 
+    def ask(self, method, path, body=None):
+        """Status, body (link names made equal) and the audit rows the request added."""
+        with F.DB_LOCK:
+            n = F.DB.execute("SELECT MAX(id) FROM audit").fetchone()[0] or 0
+        code, out = self.call(method, path, body, {"Content-Type": "application/json"})
+        with F.DB_LOCK:
+            rows = F.DB.execute("SELECT action, result FROM audit WHERE id > ? ORDER BY id", (n,)).fetchall()
+        return code, json.dumps(out, ensure_ascii=False).replace("l1", "L").replace("l2", "L"), rows
+
+    def test_links_answer_the_same_whatever_is_behind_them(self):
+        """/trash, /transfer and /file through a link: one answer whether something is behind it (Fable 2026-12-10)."""
+        full, empty = tempfile.mkdtemp(dir=self.tmp), tempfile.mkdtemp(dir=self.tmp)
+        write(os.path.join(full, "f.md"), "x")
+        os.makedirs(os.path.join(full, "kubeconfigs"))
+        os.makedirs(os.path.join(full, ".agents", "skills", "x", "state.json"))
+        os.symlink(full, os.path.join(self.a, "l1"))
+        os.symlink(empty, os.path.join(self.a, "l2"))
+        for p in ["f.md", "kubeconfigs", ".agents/skills/x/state.json"]:
+            got = [self.ask("POST", "/trash", json.dumps({"items": [{"s": "a", "p": f"{l}/{p}"}]})) for l in ("l1", "l2")]
+            self.assertEqual(got[0], got[1], p)
+            got = [self.ask("POST", "/transfer", json.dumps({"op": "copy", "items": [{"s": "a", "p": f"{l}/{p}"}], "dst": {"s": "b", "p": ""}}))
+                   for l in ("l1", "l2")]
+            self.assertEqual(got[0], got[1], p)
+            got = [self.ask("GET", "/file?" + urllib.parse.urlencode({"s": "a", "p": f"{l}/{p}"})) for l in ("l1", "l2")]
+            self.assertEqual(got[0], got[1], p)
+        self.assertEqual(sorted(os.listdir(full)), [".agents", "f.md", "kubeconfigs"])
+
+    def test_plans_at_once_for_one_target_queue_one_job(self):
+        write(os.path.join(self.a, "race", "a.md"), "x")
+        orig = F.new_job
+
+        def slow(*a):
+            time.sleep(0.1)
+            return orig(*a)
+        got = []
+
+        def plan():
+            try:
+                got.append(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "race"}], "dst": {"s": "b", "p": ""}}))
+            except F.Refused:
+                got.append(None)
+        F.new_job = slow
+        try:
+            threads = [threading.Thread(target=plan) for _ in range(4)]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join()
+        finally:
+            F.new_job = orig
+        ids = [g for g in got if g]
+        self.assertEqual(len(ids), 1, got)
+        self.wait(ids[0])
+
+    def test_a_cancelled_merge_keeps_the_target(self):
+        write(os.path.join(self.a, "m", "new.md"), "1")
+        write(os.path.join(self.b, "m", "mine.md"), "2")
+        old = F.rc_job
+
+        def cancel_copy(job, phase, method, args):
+            if phase == "copy":
+                raise F.Cancelled
+            return old(job, phase, method, args)
+        F.rc_job = cancel_copy
+        try:
+            job = {"id": 997, "op": "copy", "user": "t", "state": "running",
+                   "spec": {"src": {"s": "a", "p": "m"}, "dst": {"s": "b", "p": ""}, "dir": True, "overwrite": True}}
+            with self.assertRaises(F.Cancelled):
+                F.run_transfer(job)
+            self.assertFalse(job["created_target"])
+            self.assertFalse(F.drop_unverified_target(job))
+            self.assertEqual(self.tree(os.path.join(self.b, "m")), ["mine.md"])
+        finally:
+            F.rc_job = old
+
+    def test_a_failed_clean_up_after_a_cancel_says_so(self):
+        write(os.path.join(self.b, "photos", "part.jpg"), "1")
+        write(os.path.join(self.b, ".trash"), "not a folder")
+        job = {"id": 995, "user": "t", "created_target": True, "spec": {"src": {"s": "a", "p": "photos"}, "dst": {"s": "b", "p": ""}, "dir": True}}
+        self.assertIsNone(F.drop_unverified_target(job))
+        self.assertTrue(os.path.exists(os.path.join(self.b, "photos", "part.jpg")))
+        with F.DB_LOCK:
+            row = F.DB.execute("SELECT action, path, result FROM audit ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertEqual(row, ("trash", "photos", "failed"))
+
+    def test_a_queued_job_cancelled_is_audited(self):
+        F.JOBS[994] = {"id": 994, "user": "t", "op": "copy", "state": "queued", "created": 0, "bytes": 0, "total": 0,
+                       "spec": {"src": {"s": "a", "p": "q"}, "dst": {"s": "b", "p": ""}, "dir": True}}
+        try:
+            code, _, rows = self.ask("POST", "/cancel", json.dumps({"id": 994}))
+            self.assertEqual((code, rows), (200, [("copy", "cancelled")]))
+            self.assertEqual(F.JOBS[994]["state"], "cancelled")
+        finally:
+            F.JOBS.pop(994, None)
+            F.CANCEL.discard(994)
+
+    def test_an_upload_that_fails_after_trashing_is_audited(self):
+        write(os.path.join(self.a, "up", "f.txt"), "old")
+        old = F.same_storage_rename
+
+        def gone(s, src, dst, is_dir):
+            if posixpath.basename(src).startswith(".fh-upload"):
+                raise FileNotFoundError("directory not found")
+            return old(s, src, dst, is_dir)
+        F.same_storage_rename = gone
+        try:
+            code, _, rows = self.ask("PUT", "/upload?s=a&p=up&name=f.txt&overwrite=1", b"new")
+        finally:
+            F.same_storage_rename = old
+        self.assertEqual(code, 502)
+        self.assertEqual(rows, [("trash", "ok"), ("upload", "failed")])
+
     def test_a_finished_count_clears_the_restart_mark(self):
         write(os.path.join(self.a, "c", "a.md"), "1")
         os.makedirs(os.path.join(self.b, "cc"))
@@ -1556,6 +1690,8 @@ class Transfers(unittest.TestCase):
         self.wait([jid])
         job = {"id": jid, "op": "copy", "user": "t", "state": "running", "spec": {"src": {"s": "a", "p": "c"}, "dst": {"s": "b", "p": "cc"}, "dir": True,
                                                               "overwrite": True, "count_restarts": 1}}
+        with F.DB_LOCK:
+            F.DB.execute("UPDATE jobs SET spec=? WHERE id=?", (json.dumps(job["spec"]), jid))
         F.run_transfer(job)
         self.assertNotIn("count_restarts", job["spec"])
         with F.DB_LOCK:

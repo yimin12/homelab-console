@@ -124,16 +124,21 @@ BLOCKED_DIRS = {".ssh", ".gnupg", ".aws", ".kube", ".docker", ".password-store",
 # "x.pem.bak", ".zsh_history.bak", "cookies.txt~". PRE_TAIL is the same marks before an extension, where Finder
 # and Explorer put them, on every exact name that has one ("auth copy.json", "cookies 2.sqlite", "k3s - Copy.yaml",
 # "wg0 copy.conf": code-review 2026-12-10). [0-9], not \d: RE2's \d is ASCII, Python's any digit ("Cookies (١)").
-COPY_TAIL = r"( copy( [0-9]+)?| - copy( \([0-9]+\))?| \([0-9]+\)| [0-9]+|[._-](backup|bak[0-9]*|old|orig|save|tmp|[0-9]+)|~)?"
-PRE_TAIL = r"( copy( [0-9]+)?| - copy( \([0-9]+\))?| \([0-9]+\)| [0-9]+)?"
+# Up to three marks ("Cookies - Copy - Copy", "auth.json.bak.1", "auth.json.2026-12-10"), GNOME's "(copy)" and
+# "(another copy)", a bare number ("Cookies2"), compressed copies (".gz"), and "Copy of " in front (Fable
+# 2026-12-10). Bounded, and every repeated mark starts with a separator: no exponential backtracking.
+MARK = (r" copy( [0-9]+| \([0-9]+\))?| - copy( \([0-9]+\))?| \((another )?copy( [0-9]+)?\)| \([0-9]+\)| [0-9]+|"
+        r"[._-](backup|bak[0-9]*|old|orig|save|tmp|new|copy|[0-9]+)")
+COPY_TAIL = r"[0-9]*(" + MARK + r"|\.(gz|xz|bz2|zst|zip)|~){0,3}"
+PRE_TAIL = r"[0-9]*(" + MARK + r"){0,3}"
 COOKIE_FILES = (r"((extension )?cookies|cookies" + PRE_TAIL + r"\.sqlite3?)(-wal|-shm|-journal)?|.*\.binarycookies|"
                 r".*cookies?([^a-z/][^/]*)?\.(txt|json|db|pkl|jar|zip)")
 BLOCKED_FILES = re.compile(
-    r"^(\.homelab.*|\.env(\..*)?|\.credentials\.json|\.claude\.json|\.netrc|\.git-credentials|\.npmrc|\.pypirc|"
+    r"^(copy of )?(\.homelab.*|\.env(\..*)?|\.credentials\.json|\.claude\.json|\.netrc|\.git-credentials|\.npmrc|\.pypirc|"
     r"\.vault-token|\.pgpass|\.my" + PRE_TAIL + r"\.cnf|id_(rsa|dsa|ecdsa|ed25519)(_sk)?(-cert)?(\.pub)?|.*\.(pem|key|p12|pfx|kdbx|keychain-db)|"
     r"auth" + PRE_TAIL + r"\.json|credentials(" + PRE_TAIL + r"\.json)?|secrets?" + PRE_TAIL + r"\.(json|ya?ml|toml)|kubeconfig|"
-    r"(k3s|rke2)" + PRE_TAIL + r"\.yaml|talosconfig|.*\.tfstate(\.backup)?|"
-    r"terraform" + PRE_TAIL + r"\.tfvars|.*\.ovpn|wg[0-9]*" + PRE_TAIL + r"\.conf|.*_history|\.(bash|zsh)rc|\.profile|\.zshenv|\.zprofile|\.bash_profile|\.bash_login|(login data( for account)?|(account )?web data)(-journal)?|" + COOKIE_FILES + r"|key[34]" + PRE_TAIL + r"\.db|logins" + PRE_TAIL + r"\.json|"
+    r"(k3s|rke2)" + PRE_TAIL + r"\.yaml|talosconfig|.*\.tfstate(\.[0-9]+)?(\.backup)?|"
+    r"(terraform" + PRE_TAIL + r"|.*\.auto)\.tfvars(\.json)?|\..*\.sw[a-p]|.*\.ovpn|wg[0-9]*" + PRE_TAIL + r"\.conf|.*_history|\.(bash|zsh)rc|\.profile|\.zshenv|\.zprofile|\.bash_profile|\.bash_login|(login data( for account)?|(account )?web data)(-journal)?|" + COOKIE_FILES + r"|key[34]" + PRE_TAIL + r"\.db|logins" + PRE_TAIL + r"\.json|"
     # Exact file names and kinds (ignoring case): env files with any suffix (.env*, .envrc*, *.env, *.env.*),
     # key and key-store files, .terraformrc, .claude.json* and .credentials.json* (backups too), wallets.
     r"\.env.*|.*\.env|.*\.env[._-].*|.*\.(keyring|jks|keystore|gpg|age|asc|kdb|1pux|ppk|wallet)|\.s3cfg|\.boto|\.dockercfg|\.htpasswd|"
@@ -189,6 +194,7 @@ def fold(name):
     """For the credential rules: every name some disk or tool may treat as this one (NFKC, case). upper()
     first, so "ı" counts as "i" too: wider than any one disk (NTFS keeps "ı" apart, code-review 2026-12-09),
     which is the safe side for hiding. Same-name checks on a disk use disk_key()."""
+    name = "".join(c for c in name if unicodedata.category(c) != "Cf")  # "auth.json\u200b", "cr\u00adedentials" (Fable)
     return unicodedata.normalize("NFKC", name).upper().casefold()
 SAFE_EXT = re.compile(
     r"^.*\.(md|markdown|rst|py|ipynb|js|mjs|cjs|ts|tsx|jsx|go|rs|java|kt|c|h|cc|cpp|hpp|rb|php|swift|lua|r|html?|css|scss|"
@@ -747,17 +753,17 @@ def check_target(s, rel, is_dir):
     """A name typed for mkdir, rename or upload, after resolve_write() judged it as the kind written. A name
     blocked() hides as the other kind is refused too, so the answer does not depend on whether a hidden entry
     of that kind is there: a folder "fish_history" (the history file), a file "kubeconfigs" or "env.d"
-    (folders hidden by BLOCKED_FOLDER_NAMES). As on main for folders named like credential files.
-    Left (code-review and Fable 2026-12-09): copies and moves of an existing visible folder ("price_history/",
-    also out of the trash) and folders named by KEY_FILES ("kubeconfig-templates/"), which main allowed; a
+    (folders hidden by BLOCKED_FOLDER_NAMES). As on main for folders named like credential files; folders
+    named by KEY_FILES ("kubeconfig-templates/", "github_id_rsa/") too since Fable 2026-12-10, in transfers
+    as well. Left (code-review and Fable 2026-12-09): copies and moves of an existing visible folder
+    ("price_history/", also out of the trash), which main allowed; a
     code or doc file whose name has a credential word ("token_utils.py") next to a hidden folder of that
     name, since refusing those would refuse ordinary uploads."""
     name = posixpath.basename(rel)
     if not name:
         return
     if is_dir:
-        other = blocked(rel, is_dir=False, home=is_home(s), pool=is_pool(s)) \
-            and not (KEY_FILES.match(name) or KEY_FILES.match(fold(name)))
+        other = blocked(rel, is_dir=False, home=is_home(s), pool=is_pool(s))
     else:
         other = bool(BLOCKED_FOLDER_NAMES.match(name) or BLOCKED_FOLDER_NAMES.match(fold(name)))
     if other:
@@ -969,6 +975,8 @@ def rclone_filter(skill=False, src="", windows=False, plain_levels=0, agents=Tru
         odd += ["[^/]*[. ]", "[^/.~]{1,6}~[0-9]{1,6}(\\.[^/.]{1,3})?", "[^/]*:[^/]*",
                 "[^/]*\\\\[^/]*"]  # a backslash: a separator on Windows ("..\\Startup\\x.bat" is one name on ext4)
     rules = [r for o in odd for r in ("- {{" + o + "}}/**", "- {{" + o + "}}")] + rules
+    sk = "(?i)(\\.agents|claude-config)/skills/([^/]*/)*"
+    rules.append("- {{" + sk + rx(BLOCKED_ALLOW)[len("{{(?i)"):])  # 1b. not those names in a skill folder (5b) (Fable)
     if not skill:  # (in a skill folder none of these is a doc, code or media file)
         rules.append("+ " + rx(BLOCKED_ALLOW))                       # 2. model files by exact name
     else:  # ... but at a pool's own levels, plain files (claude/added_tokens.json): files only, root-anchored
@@ -979,7 +987,6 @@ def rclone_filter(skill=False, src="", windows=False, plain_levels=0, agents=Tru
     rules += ["- " + rx(CRED_WORDS), "- " + rx(KEY_FILES), "- " + rx(CAMEL_WORDS, "")]  # 5. credential words
     # 5b. skill folders at any depth (a project's .agents/skills, claude-config/skills; copies into the NAS
     # carry them): docs, code and media came in at 4, scripts and plain docs here, the state nothing (files only)
-    sk = "(?i)(\\.agents|claude-config)/skills/([^/]*/)*"
     rules += ["+ {{" + sk + "[^/]*\\.(" + "|".join(SKILL_SH + SKILL_DOC) + ")}}",
               "+ {{" + sk + SKILL_NAMES.pattern + "}}", "- {{" + sk + "[^/]*}}"]
     if skill:  # 6. skill folders: scripts too, then nothing else ({{…}} without "**": files only, dirs are walked)
@@ -1104,6 +1111,7 @@ def load_jobs():
                 DB.execute("UPDATE jobs SET spec=? WHERE id=?", (json.dumps(job["spec"], ensure_ascii=False), job["id"]))
         if job["state"] in ("queued", "running"):
             job.update(state="queued", phase=None, resumed=True)
+            save_job(job)  # a second restart before a worker takes it finds it queued, not "running" (Fable)
             QUEUE.put(job["id"])
 
 
@@ -1124,14 +1132,16 @@ def job_worker():
     while True:
         jid = QUEUE.get()
         job = JOBS.get(jid)
-        if not job or job["state"] != "queued":
+        with JOBS_LOCK:  # against /cancel: a job cancelled while queued never starts (Fable 2026-12-10)
+            state = job["state"] if job else None
+            if state == "queued":
+                job.update(state="cancelled", finished=int(time.time())) if jid in CANCEL else \
+                    job.update(state="running", started=int(time.time()), error=None)
+        if state != "queued" or job["state"] == "cancelled":
             CANCEL.discard(jid)
+            if state == "queued":
+                save_job(job)
             continue
-        if jid in CANCEL:
-            job.update(state="cancelled", finished=int(time.time()))
-            save_job(job)
-            continue
-        job.update(state="running", started=int(time.time()), error=None)
         save_job(job)
         sp = job["spec"]
         try:
@@ -1145,7 +1155,8 @@ def job_worker():
         except Cancelled:
             removed = drop_unverified_target(job)
             job.update(state="cancelled", phase=None, current=None, speed=None, eta=None,
-                       error="已取消，目标里未校验的副本已移到回收站" if removed else None)
+                       error="已取消，目标里未校验的副本已移到回收站" if removed else
+                       "已取消，但目标里未校验的副本没能移到回收站，还留在目标位置" if removed is None else None)
             audit(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "cancelled", sp["dst"]["s"], sp["dst"]["p"])
         except Exception as e:  # noqa: BLE001 - every failure ends the job with a message, not the worker
             msg = str(e)[:400] or e.__class__.__name__
@@ -1165,7 +1176,8 @@ class Cancelled(Exception):
 
 def drop_unverified_target(job):
     """After a cancel: move the copy this job created to the trash (the source is untouched at that point),
-    audited with where it went. True if something was moved. Never touches a target that existed before the
+    audited with where it went. True if something was moved, False if there was nothing to move, None if the
+    move failed (audited; the job says the copy is still there). Never touches a target that existed before the
     job or once a move began deleting its source."""
     if not job.get("created_target"):
         return False
@@ -1181,9 +1193,11 @@ def drop_unverified_target(job):
         index_forget(s2, dst)
         audit(job.get("user"), "trash", s2["id"], dst, "ok", s2["id"], moved, f"cancelled job {job['id']}")
         return True
-    except Exception as e:  # noqa: BLE001 - best effort; the job is cancelled either way
+    except Exception as e:  # noqa: BLE001 - the job is cancelled either way; it says what is left
         print(f"cancel cleanup job {job['id']}: {e}", flush=True)
-        return False
+        audit(job.get("user"), "trash", sp["dst"]["s"], (sp["dst"]["p"] + "/" + posixpath.basename(sp["src"]["p"])).lstrip("/"),
+              "failed", detail=f"cancelled job {job['id']}: {e}")
+        return None
 
 
 def rc_job(job, phase, method, args):
@@ -1639,6 +1653,8 @@ def _plan_transfer(user, body):
                 raise Refused(f"已有任务在写入 {name} 或它所在的位置：等它完成后再试")
             if k == "file" and (BLOCKED_FOLDER_NAMES.match(name) or BLOCKED_FOLDER_NAMES.match(fold(name))):
                 raise Blocked("blocked path")  # a file named like a hidden folder: the clash would say the folder is there
+            if k == "dir" and (KEY_FILES.match(name) or KEY_FILES.match(fold(name))):
+                raise Blocked("blocked path")  # a folder named like a key file: the clash would say the file is there
             if s1["id"] == s2["id"]:  # as a case-insensitive disk compares ("Proj" into "proj/sub")
                 if disk_key(target) == disk_key(src):
                     raise Refused("源和目标相同")
@@ -2371,13 +2387,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send_json(200, {"ok": True, **zip_plan(user, body)})
             if path == "/cancel":
                 jid = body.get("id")
-                job = JOBS.get(jid) if isinstance(jid, int) else None
-                if not job or job["state"] not in ("queued", "running"):
+                with JOBS_LOCK:  # one transition at a time with job_worker
+                    job = JOBS.get(jid) if isinstance(jid, int) else None
+                    state = job["state"] if job else None
+                    if state in ("queued", "running"):
+                        CANCEL.add(jid)
+                    if state == "queued":
+                        job.update(state="cancelled", finished=int(time.time()))
+                if state not in ("queued", "running"):
                     return self.send_json(404, {"ok": False, "error": "没有这个进行中的任务"})
-                CANCEL.add(jid)
-                if job["state"] == "queued":
-                    job.update(state="cancelled", finished=int(time.time()))
+                if state == "queued":  # a running job is audited by its worker
                     save_job(job)
+                    sp = job["spec"]
+                    self.audit(job["op"], sp["src"]["s"], sp["src"]["p"], "cancelled", sp["dst"]["s"], sp["dst"]["p"])
                 return self.send_json(200, {"ok": True})
             return self.send_json(404, {"ok": False, "error": "not found"})
         except Exception as e:  # noqa: BLE001 - refuse() re-raises what it does not know
