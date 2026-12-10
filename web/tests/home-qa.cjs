@@ -101,6 +101,7 @@ async function h1(browser, url) {
     await stopBackend();
     await rejected;
     await until(() => page.evaluate(() => window.testStream?.readyState === EventSource.CLOSED), "EventSource did not close");
+    await save(page, "h1-offline");
     console.log("H1 after backend stop and HTTP 502", { failures, readyState: 2, badge: await page.locator(badge).innerText() });
     // A longer outage: retries must back off (about 1 s, 2 s, 4 s...), not hammer the proxy.
     await delay(7500);
@@ -121,6 +122,7 @@ async function h1(browser, url) {
     await until(async () => Number(await page.locator(temperature).innerText()) > 0, "temperature missing");
     const first = await page.locator(temperature).innerText();
     await until(async () => (await page.locator(temperature).innerText()) !== first, "temperature stopped updating", 5_000);
+    await save(page, "h1-recovered");
     console.log("H1 recovered", { recoveryMs, temperature: [first, await page.locator(temperature).innerText()] });
 
     await page.evaluate(() => sessionStorage.setItem("hl_relogin_at", String(Date.now())));
