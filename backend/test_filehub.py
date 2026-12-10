@@ -109,7 +109,8 @@ class Policy(unittest.TestCase):
                   "web/src/cookie/consent.tsx", "web/src/use-cookies.ts", "web/src/cookies.py",
                   "proj/cookiecutter.json", "k8s/kubeconfig.go", "k8s/kubeconfig_test.py", "talos/talos.md",
                   "a/notes copy.md", "a/report 2.pdf", "a/photo (1).jpg", "a/Cookies (\u0661)", "a/valid_ids.py", "a/k3s.md",
-                  "a/authors copy.json", "a/rsa.py", "a/copy of notes.txt", "a/cookbook.json", "a/Cookies.md"]:  # RE2's [0-9] is ASCII, so Python's too
+                  "a/authors copy.json", "a/rsa.py", "a/copy of notes.txt", "a/cookbook.json", "a/Cookies.md", "a/report(1).pdf",
+                  "a/x.tar.gz", "a/photo.7z"]:  # RE2's [0-9] is ASCII, so Python's too
             self.assertFalse(F.blocked(p), p)
         for p in ["cookies/site.json", "Downloads/cookies/youtube.txt", "Library/Cookies/HSTS.plist",
                   "Recipes/Cookies/chocolate chip.md", "web/node_modules/cookies/index.js",  # accepted false positives
@@ -136,6 +137,11 @@ class Policy(unittest.TestCase):
                   "a/prod.auto.tfvars", "a/terraform.tfstate.1700000000.backup", "a/auth.json\u200b", "a/id_rsa\u200b",
                   "a/cr\u00adedentials.json", "a/auth.json.backup", "a/auth.json.save", "a/auth.json.tmp", "a/auth_bak.json",
                   "a/Cookies - Copy (2)", "a/auth copy 2.json", "a/.my copy.cnf", "a/terraform copy.rc", "a/.claude copy.json",
+                  "a/prod.auto copy.tfvars", "a/prod.auto (1).tfvars", "a/prod.auto.bak.tfvars", "a/auth.json.tar.gz", "a/auth.json.7z",
+                  "a/Cookies.7z", "a/Login Data.tar.gz", "a/auth(1).json", "a/auth (3rd copy).json", "a/auth (copy 2).json",
+                  "a/auth.json.2026-12-10.bak", "a/auth.json.txt", "a/auth.json.enc", "a/auth.json.b64", "a/auth.json\ufe0f",
+                  "a/auth\u034f.json", "a/id_rsa\ufe0f", "a/auth.json\u3164", "a/.netrc\u115f", "a/cookies\U000e0100.sqlite",
+                  "a/auth2.json", "a/auth.json.xz", "a/auth.json.zst",
                   "a/cookie-jar.txt", "a/cookies.pkl", "Chrome/Default/Login Data For Account", "Chrome/Default/Cookies-journal",
                   "backup/ｉｄ_ｒｓａ/part1", "Recipes/christmas-cookies.txt", "Downloads/bilibili-cookies.txt", "Downloads/cookies.work.txt",
                   "Firefox/abc.default/cookies.sqlite-wal", ".directory_history/home/u/proj/history",
@@ -651,6 +657,77 @@ class Policy(unittest.TestCase):
             with self.assertRaises(FileNotFoundError, msg=p):
                 F.plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": p}], "dst": {"s": "nas", "p": "out"}})
 
+    def test_merge_targets_are_checked_for_links_at_every_level(self):
+        nas = F.STORAGES["nas"]
+        outside = os.path.join(self.tmp.name, "outside")
+        os.makedirs(os.path.join(self.tmp.name, "t", "m", "sub", "deep"))
+        os.makedirs(outside)
+        os.symlink(outside, os.path.join(self.tmp.name, "t", "m", "l"))
+        os.symlink(outside, os.path.join(self.tmp.name, "t", "m", "sub", "l2"))
+        os.mkfifo(os.path.join(self.tmp.name, "t", "m", "sub", "fifo"))
+        into, cache = (nas, "t"), {}
+        for p in ["m/l", "m/L", "m/sub/l2", "m/sub/fifo"]:
+            self.assertTrue(F.lands_on_link(into, p, cache), p)
+        for p in ["m/sub/deep", "m/new", "m/new/x", "m/sub/deep/x"]:
+            self.assertFalse(F.lands_on_link(into, p, cache), p)
+        box = {"id": "box", "type": "sftp", "root": "/x"}
+        old = F.real_entries, F.sftp_links
+        calls = []
+
+        def down(s, rel, fresh=False):
+            calls.append(rel)
+            raise IOError("timed out")
+        F.real_entries = down
+        try:  # a listing that fails: once per folder, every entry left out
+            cache = {}
+            self.assertTrue(all(F.lands_on_link((box, "t"), f"m/x{i}", cache) for i in range(50)))
+            self.assertEqual(calls, ["t/m"])
+            F.real_entries, F.sftp_links = (lambda s, rel, fresh=False: {"a": True}), (lambda s, rel: ["conf"])
+            self.assertTrue(F.lands_on_link((box, "t"), "m/conf", {}))  # over SFTP the links come from sftp_links
+            self.assertTrue(F.lands_on_link((box, "t"), "m/Conf", {}))  # one name where case may fold
+            box["case_sensitive"] = True
+            self.assertFalse(F.lands_on_link((box, "t"), "m/Conf", {}))  # two names on ext4
+        finally:
+            F.real_entries, F.sftp_links = old
+
+    def test_trash_spellings_and_links(self):
+        nas = F.STORAGES["nas"]
+        F.STORAGES["nas"]["readonly"] = False
+        self.assertTrue(F.in_trash(".Trash/x", nas))
+        self.assertFalse(F.in_trash(".Trash/x", dict(nas, case_sensitive=True)))  # someone's own folder on ext4
+        os.makedirs(os.path.join(self.tmp.name, ".trash"))
+        for p in [".trash", ".Trash", "\uff0etrash"]:  # the trash itself never moves
+            with self.assertRaises(F.Refused, msg=p):
+                F.resolve_write("nas", p, allow_trash=True)
+        os.rmdir(os.path.join(self.tmp.name, ".trash"))
+        outside = os.path.join(self.tmp.name, "..", os.path.basename(self.tmp.name) + "-outside")
+        os.makedirs(outside)
+        try:
+            os.symlink(outside, os.path.join(self.tmp.name, ".trash"))
+            write(os.path.join(self.tmp.name, "doc.md"), "x")
+            with self.assertRaises(F.Refused):
+                F.move_to_trash(nas, "doc.md", F.trash_batch())
+            self.assertEqual(os.listdir(outside), [])
+        finally:
+            shutil.rmtree(outside)
+
+    def test_renames_and_deletes_hold_their_paths(self):
+        F.STORAGES["nas"]["readonly"] = False
+        os.makedirs(os.path.join(self.tmp.name, "dst", "bar"))
+        write(os.path.join(self.tmp.name, "proj", "a.md"), "x")
+        F.JOBS[991] = {"id": 991, "op": "copy", "state": "queued", "spec": {"src": {"s": "nas", "p": "x/foo"}, "dst": {"s": "nas", "p": "dst"}}}
+        try:
+            with self.assertRaises(F.Refused):  # renamed into a queued job's target
+                F.rename({"s": "nas", "p": "dst/bar", "name": "foo"})
+            with self.assertRaises(F.Refused):  # a folder made inside it
+                F.make_dir({"s": "nas", "p": "dst", "name": "foo"})
+            with F.holding([(F.STORAGES["nas"], "proj")]):  # a rename or delete in progress
+                with self.assertRaises(F.Refused):
+                    F.plan_transfer("t", {"op": "move", "items": [{"s": "nas", "p": "proj"}], "dst": {"s": "nas", "p": "dst"}})
+            self.assertEqual(F.HELD, {})
+        finally:
+            F.JOBS.clear()
+
     def test_a_count_that_misses_a_folder_is_a_lower_bound(self):
         for n in ["t/a/x.md", "t/a/.env", "t/b/y.md", "t/.env"]:
             write(os.path.join(self.tmp.name, n), "x")
@@ -837,7 +914,7 @@ class Policy(unittest.TestCase):
             F.DB = None
 
     def test_one_job_per_target_and_not_into_itself(self):
-        F.STORAGES["nas"].update(readonly=False, case_insensitive=True)  # compared as APFS does
+        F.STORAGES["nas"]["readonly"] = False  # not known to be case-sensitive: compared as APFS does
         write(os.path.join(self.tmp.name, "Proj", "sub", "a.md"), "x")
         os.makedirs(os.path.join(self.tmp.name, "proj", "sub"), exist_ok=True)
         os.makedirs(os.path.join(self.tmp.name, "out"))
@@ -873,7 +950,7 @@ class Policy(unittest.TestCase):
             os.makedirs(os.path.join(self.tmp.name, "c2"))
             self.assertEqual(len(F.plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": "Proj"}],
                                                        "dst": {"s": "nas", "p": "c2"}})), 1)  # two copies may read one source
-            F.STORAGES["nas"]["case_insensitive"] = False  # ZFS, ext4: twins are two folders
+            F.STORAGES["nas"]["case_sensitive"] = True  # ext4: twins are two folders
             os.makedirs(os.path.join(self.tmp.name, "c3"))
             self.assertEqual(len(F.plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": "y1/Report"}, {"s": "nas", "p": "y2/report"}],
                                                        "dst": {"s": "nas", "p": "c3"}})), 2)
@@ -1757,6 +1834,84 @@ class Transfers(unittest.TestCase):
         self.assertIn("没有逐个统计", F.left_out_note({"op": "move", "left_out": None, "left_out_min": True}))
         self.assertIsNone(F.left_out_note({"op": "move", "left_out": 0, "left_out_min": False}))
         self.assertTrue(F.in_trash(".Trash/20261210-000000-abcdef/x"))  # APFS: the same folder
+
+    def test_a_job_cancelled_while_queued_never_starts(self):
+        ran = []
+        old = F.run_transfer
+        F.run_transfer = lambda job: ran.append(job["id"])
+        F.JOBS[993] = {"id": 993, "user": "t", "op": "copy", "state": "queued", "created": 0, "bytes": 0, "total": 0,
+                       "spec": {"src": {"s": "a", "p": "q"}, "dst": {"s": "b", "p": ""}, "dir": True}}
+        F.JOBS[992] = dict(F.JOBS[993], id=992, state="running")
+        try:
+            self.assertEqual(self.ask("POST", "/cancel", json.dumps({"id": 993}))[0], 200)
+            F.run_job(993)
+            self.assertEqual((ran, F.JOBS[993]["state"]), ([], "cancelled"))
+            self.assertEqual(self.ask("POST", "/cancel", json.dumps({"id": 992}))[0], 200)
+            self.assertIn(992, F.CANCEL)  # a running job stops at its next check
+        finally:
+            F.run_transfer = old
+            for j in (992, 993):
+                F.JOBS.pop(j, None)
+                F.CANCEL.discard(j)
+
+    def test_a_worker_outlives_a_failing_job(self):
+        old, hits = F.run_job, []
+
+        def boom(jid):
+            if jid >= 10 ** 9:
+                hits.append(jid)
+                raise RuntimeError("boom")
+            return old(jid)
+        F.run_job = boom
+        try:
+            for i in range(2 * F.JOB_SLOTS):
+                F.QUEUE.put(10 ** 9 + i)
+            for _ in range(100):
+                if len(hits) == 2 * F.JOB_SLOTS:
+                    break
+                time.sleep(0.05)
+            write(os.path.join(self.a, "wf", "a.md"), "x")
+            [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "wf"}], "dst": {"s": "b", "p": ""}}))
+            self.assertEqual(job["state"], "done")
+        finally:
+            F.run_job = old
+
+    def test_unsaved_rows_are_written_later(self):
+        old = F.save_job, F.audit
+
+        def full(*a, **k):
+            raise sqlite3.OperationalError("database or disk is full")
+        F.save_job, F.audit = full, full
+        try:
+            job = {"id": 990, "state": "cancelled", "spec": {}}
+            F.save_final(job)
+            F.audit_quiet("t", "copy", "a", "q", "cancelled")
+        finally:
+            F.save_job, F.audit = old
+        self.assertIn(990, F.UNSAVED["jobs"])
+        F.flush_unsaved()
+        self.assertEqual(F.UNSAVED, {"jobs": {}, "audit": []})
+        with F.DB_LOCK:
+            self.assertEqual(F.DB.execute("SELECT action, path, result FROM audit ORDER BY id DESC LIMIT 1").fetchone(), ("copy", "q", "cancelled"))
+        sp = {"src": {"s": "a", "p": "x"}, "dst": {"s": "b", "p": ""}}
+        self.assertEqual(F.without_roots(f"mkdir {self.b}/proj/x: not a directory", sp), "mkdir proj/x: not a directory")
+
+    def test_entries_named_like_the_other_kind_stay_out_of_folder_copies(self):
+        """A merge answers the same whether the target hides such a name or not (Fable 2026-12-10)."""
+        got = []
+        for hidden in (False, True):
+            src, dst = f"p{int(hidden)}", f"d{int(hidden)}"
+            write(os.path.join(self.a, src, "proj", "github_id_rsa", "notes.md"), "x")
+            write(os.path.join(self.a, src, "proj", "kubeconfigs"), "x")
+            write(os.path.join(self.a, src, "proj", "ok.md"), "x")
+            os.makedirs(os.path.join(self.b, dst, "proj"))
+            if hidden:
+                write(os.path.join(self.b, dst, "proj", "github_id_rsa"), "key")
+                write(os.path.join(self.b, dst, "proj", "kubeconfigs", "prod.yaml"), "k")
+            [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": f"{src}/proj"}], "dst": {"s": "b", "p": dst},
+                                                    "overwrite": True}))
+            got.append((job["state"], job.get("error"), job.get("left_out")))
+        self.assertEqual(got, [("done", None, 2)] * 2)
 
     def test_a_finished_count_clears_the_restart_mark(self):
         write(os.path.join(self.a, "c", "a.md"), "1")

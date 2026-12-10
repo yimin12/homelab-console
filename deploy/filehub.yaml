@@ -106,6 +106,7 @@ data:
       },
       {
         "id": "orca01-home",
+        "case_sensitive": true,
         "home": true,
         "label": "orca01 ~",
         "group": "orca01",
@@ -118,6 +119,7 @@ data:
       },
       {
         "id": "orca02-home",
+        "case_sensitive": true,
         "home": true,
         "label": "orca02 ~",
         "group": "orca02",
@@ -130,6 +132,7 @@ data:
       },
       {
         "id": "media01-home",
+        "case_sensitive": true,
         "home": true,
         "label": "media01 ~",
         "group": "media01",
@@ -142,6 +145,7 @@ data:
       },
       {
         "id": "ubuntu-5090-home",
+        "case_sensitive": true,
         "home": true,
         "label": "ubuntu-5090 ~",
         "group": "ubuntu-5090",
@@ -166,7 +170,6 @@ data:
       {
         "id": "macmini-home",
         "home": true,
-        "case_insensitive": true,
         "label": "macmini ~",
         "group": "macmini",
         "type": "sftp",
@@ -215,7 +218,6 @@ data:
       {
         "id": "mbp-home",
         "home": true,
-        "case_insensitive": true,
         "label": "MacBook ~",
         "group": "mbp",
         "type": "sftp",

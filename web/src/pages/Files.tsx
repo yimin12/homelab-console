@@ -38,8 +38,8 @@ const SKILL_ANY = /(^|\/)(\.claude\/skills|\.codex\/skills|\.claude\/plugins\/(c
 // What a move may take away: as noWriteHere, except that anything but a skill folder may leave the trash
 // (backend resolve_write with allow_trash), and a drag offers no move the server refuses (code-review 2026-12-10).
 const noMoveFrom = (path: string) =>
-  path === ".trash" || path.startsWith(".trash/")
-    ? path === ".trash" || SKILL_ANY.test(path) || /^(\.agents|claude-config)$/i.test(base(path)) // its target would be write-blocked
+  path.split("/")[0].toLowerCase() === ".trash" // in any spelling: on a Mac it is ~/.Trash
+    ? !path.includes("/") || SKILL_ANY.test(path) || /^(\.agents|claude-config)$/i.test(base(path)) // its target would be write-blocked
     : noWriteHere(path);
 // One level up, skipping the blocked folders above a skill folder (straight to the storage root).
 const upOf = (p: string) => (p.split("/").length <= skillFloor(p) ? "" : parent(p));
