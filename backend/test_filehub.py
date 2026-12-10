@@ -105,7 +105,7 @@ class Policy(unittest.TestCase):
         # folders named for credential files are hidden; ordinary folders that only look like a blocked file are not
         for p in [".envs/.production/.postgres", "kubeconfig/prod.yaml", ".directory_history/home/u/history", "my.env.d/a.txt", ".env.d/db.conf"]:
             self.assertTrue(F.blocked(p), p)
-        for p in ["price_history/AAPL.csv", "chat_history/2026.md", "web/node_modules/cookie/index.js",
+        for p in ["prices/AAPL.csv", "chat/2026.md", "web/node_modules/cookie/index.js",
                   "web/src/cookie/consent.tsx", "web/src/use-cookies.ts", "web/src/cookies.py",
                   "proj/cookiecutter.json", "k8s/kubeconfig.go", "k8s/kubeconfig_test.py", "talos/talos.md",
                   "a/notes copy.md", "a/report 2.pdf", "a/photo (1).jpg", "a/Cookies (\u0661)", "a/valid_ids.py", "a/k3s.md",
@@ -175,14 +175,12 @@ class Policy(unittest.TestCase):
             self.assertTrue(F.blocked(p), p)
         for p in [".github/workflows/ci.yml", ".gitignore", "repos/foo.git/HEAD", "Vault copy/note.md", "Obsidian/Vault/a.md",
                   "proj/vercel.json", "proj/.git-blame-ignore-revs", "notes/meeting 副本.md", "a/...", ".config.bak/nvim/init.lua",
-                  "notes/#todo#.md", "proj/increments.md", "data/order_history", "data/user_history", "git/push_history",
-                  "quant/price_history"]:
+                  "notes/#todo#.md", "proj/increments.md", "data/history.md", "git/history/log.txt"]:
             self.assertFalse(F.blocked(p), p)  # not copies of a credential folder
         # a folder's own name is judged by the folder rules (as copies judge it)
-        for p in ["Documents/price_history", "Documents/chat_history"]:  # ordinary data, as file or folder
-            self.assertFalse(F.blocked(p, True), p)
-            self.assertFalse(F.blocked(p, None), p)
-        for p in [".local/share/fish/fish_history", "old/.python_history", "x/bash_history"]:  # history, as file or folder
+        for p in ["Documents/price_history", "Documents/chat_history", ".local/share/fish/fish_history", "old/.python_history",
+                  "x/bash_history", ".cassandra/cqlsh_history", ".local/share/lftp/rl_history", ".rlwrap/sqlplus_history",
+                  "AppData/Local/clink/clink_history"]:  # every *_history, file or folder, as on main (code-review 2026-12-10)
             self.assertTrue(F.blocked(p, True), p)
             self.assertTrue(F.blocked(p, None), p)
         self.assertTrue(F.blocked("proj/cookies", True))
@@ -537,31 +535,30 @@ class Policy(unittest.TestCase):
 
     def test_folders_named_like_blocked_files_can_be_opened(self):
         root = self.tmp.name
-        write(os.path.join(root, "fn", "price_history", "AAPL.csv"), "1")
+        write(os.path.join(root, "fn", "kubeconfig-templates", "AAPL.csv"), "1")
         write(os.path.join(root, "fn", ".env", "lib", "site.py"), "x")
         write(os.path.join(root, "fn", "secret.env"), "x")
         nas = F.STORAGES["nas"]
         write(os.path.join(root, "fn", "id_rsa"), "k")
         write(os.path.join(root, "fn", "plain", ".env"), "TOKEN=1")
         names = [e["name"] for e in F.list_dir(nas, "fn", True)]
-        self.assertEqual(sorted(names), ["plain", "price_history"])
-        self.assertEqual(F.resolve("nas", "fn/price_history")[1], "fn/price_history")
+        self.assertEqual(sorted(names), ["kubeconfig-templates", "plain"])
+        self.assertEqual(F.resolve("nas", "fn/kubeconfig-templates")[1], "fn/kubeconfig-templates")
         # existing files and the .env folder: still refused (only a folder passes the kind check)
-        for p in ["fn/secret.env", "fn/gone.env", "fn/price_history/.env", "fn/.env", "fn/id_rsa", "fn/plain/.env"]:
+        for p in ["fn/secret.env", "fn/gone.env", "fn/kubeconfig-templates/.env", "fn/.env", "fn/id_rsa", "fn/plain/.env"]:
             with self.assertRaises(F.Blocked, msg=p):
                 F.resolve("nas", p)
         batch = F.trash_batch()
-        F.move_to_trash(nas, "fn/price_history", batch)
-        self.assertFalse(os.path.exists(os.path.join(root, "fn", "price_history")))
+        F.move_to_trash(nas, "fn/plain", batch)
+        self.assertFalse(os.path.exists(os.path.join(root, "fn", "plain")))
 
     def test_names_are_judged_as_what_they_will_be(self):
         """mkdir says the kind it means: a folder named for credentials cannot be made (it would vanish), nor
-        one named like a history file; an existing price_history folder shows. A missing protected name is Hidden
-        (the same 403 and audit row)."""
+        one named like a history file. A missing protected name is Hidden (the same 403 and audit row)."""
         F.STORAGES["nas"]["readonly"] = False
         os.makedirs(os.path.join(self.tmp.name, "q"))
-        os.makedirs(os.path.join(self.tmp.name, "q", "chat_history"))
-        self.assertEqual(F.resolve("nas", "q/chat_history")[1], "q/chat_history")
+        os.makedirs(os.path.join(self.tmp.name, "q", "chat"))
+        self.assertEqual(F.resolve("nas", "q/chat")[1], "q/chat")
         for name in ["kubeconfigs", ".envs", ".directory_history", "fish_history"]:
             with self.assertRaises(F.Blocked, msg=name):
                 F.make_dir({"s": "nas", "p": "q", "name": name})
@@ -587,7 +584,7 @@ class Policy(unittest.TestCase):
             self.assertIn(r.pattern.removeprefix("^").removesuffix("$").replace(".*", "[^/]*")[:40], rules)
         folder_rules = [r for r in F.rclone_filter()["FilterRule"] if "\\.homelab" in r and r.endswith("}}/**")]
         self.assertEqual(len(folder_rules), 1)  # the folder rule itself (the file rule starts the same way)
-        self.assertIn("|\\.[^/]*_history|", folder_rules[0])
+        self.assertIn("|[^/]*_history|", folder_rules[0])
         self.assertIn("+ /{{[^/]*}}/{{[^/]*}}", F.rclone_filter(skill=True, plain_levels=2)["FilterRule"])
         one = F.rclone_filter(skill=True, plain_levels=1)["FilterRule"]
         self.assertIn("+ /{{[^/]*}}", one)
@@ -643,14 +640,15 @@ class Policy(unittest.TestCase):
         os.makedirs(os.path.join(self.tmp.name, "g", "sub"))
         with self.assertRaises(F.Blocked):
             F.rename({"s": "nas", "p": "g/sub", "name": "fish_history"})
-        self.assertEqual(F.rename({"s": "nas", "p": "g/sub", "name": "price_history2"})[2], "g/price_history2")
+        with self.assertRaises(F.Blocked):
+            F.rename({"s": "nas", "p": "g/sub", "name": "price_history2"})
         # folders named by KEY_FILES too: a hidden key file of that name would answer (Fable 2026-12-10)
         for n in ["kubeconfig-templates", "github_id_rsa"]:
             with self.assertRaises(F.Blocked):
                 F.make_dir({"s": "nas", "p": "g", "name": n})
         # a case-only rename keeps the name it has
-        os.makedirs(os.path.join(self.tmp.name, "g", "price_history"))
-        self.assertEqual(F.rename({"s": "nas", "p": "g/price_history", "name": "Price_History"})[2], "g/Price_History")
+        os.makedirs(os.path.join(self.tmp.name, "g", "prices"))
+        self.assertEqual(F.rename({"s": "nas", "p": "g/prices", "name": "Prices"})[2], "g/Prices")
         # a hidden source folder is missing before the new name is judged: 404 whether it is there or not
         os.makedirs(os.path.join(self.tmp.name, "n", "secrets.md"))
         os.makedirs(os.path.join(self.tmp.name, "m"))
@@ -777,18 +775,16 @@ class Policy(unittest.TestCase):
         nas = F.STORAGES["nas"]
         nas["readonly"] = False
         write(os.path.join(self.tmp.name, "src", "price_history", "a.md"), "x")
+        got = []
         for there in (False, True):
             dst = f"fish{int(there)}"
             os.makedirs(os.path.join(self.tmp.name, dst))
-            if there:  # a file of that name is as visible as the folder: a plain conflict, nothing hidden to tell
+            if there:
                 write(os.path.join(self.tmp.name, dst, "price_history"), "data")
-                self.assertTrue(any(e["name"] == "price_history" for e in F.list_dir(nas, dst, hidden=False)))
-                with self.assertRaises(F.Refused):
-                    F.plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": "src/price_history"}], "dst": {"s": "nas", "p": dst}})
-            else:
-                _, plans = F._plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": "src/price_history"}],
-                                                  "dst": {"s": "nas", "p": dst}})
-                self.assertEqual(len(plans), 1)
+            with self.assertRaises(F.Blocked) as c:  # the folder is hidden itself: the same answer either way
+                F._plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": "src/price_history"}], "dst": {"s": "nas", "p": dst}})
+            got.append(type(c.exception))
+        self.assertEqual(got[0], got[1])
         with self.assertRaises(F.Blocked):  # "env.d" with an ideographic space: hidden as a folder, refused by name
             F.check_target(nas, "x/env.d\u3000", False)
         self.assertTrue(F.name_only("x/env.d\u3000", False))
@@ -823,6 +819,25 @@ class Policy(unittest.TestCase):
         self.assertEqual(gone, [("nas", "20200101-000000-abcdef")])  # not the busy one; the odd names are not ours
         self.assertEqual(sorted(os.listdir(os.path.join(self.tmp.name, ".trash"))),
                          sorted(["20261301-000000-abcdef", "20200102-000000-abcdef", "2020010１-000000-abcdef"]))
+
+    def test_sftp_trash_check_follows_no_root_link(self):
+        """Over SFTP the trash is judged by its own name: a links-skipped root listing, then .trash itself (code-review)."""
+        sf = {"id": "sf", "type": "sftp", "root": "/x"}
+        old = F.real_entries, F.listing_or_none
+        try:
+            for root, there, ok in [({"docs": True}, None, True), ({"docs": True}, ["a"], False), ({".Trash": True}, None, True),
+                                    ({".trash": False}, None, False)]:
+                F.TRASH_CHECKED.clear()
+                F.real_entries = lambda s, rel, fresh=False, root=root: root
+                F.listing_or_none = lambda s, rel, dirs_only, there=there: there
+                if ok:
+                    F.check_trash_folder(sf, "b")
+                else:
+                    with self.assertRaises(F.Refused, msg=repr(root)):
+                        F.check_trash_folder(sf, "b")
+        finally:
+            F.real_entries, F.listing_or_none = old
+            F.TRASH_CHECKED.clear()
 
     def test_trash_spellings_and_links(self):
         nas = F.STORAGES["nas"]
@@ -981,7 +996,7 @@ class Policy(unittest.TestCase):
             F.rename({"s": "nas", "p": "q/notes.txt", "name": "zsh_history"})
         F.open_db(os.path.join(self.tmp.name, "state", "fh.db"))
         try:
-            F.DB.execute("INSERT INTO jobs(created,user,op,spec,state,phase,bytes,total) VALUES(1,'t','copy',?,'running','count',0,0)",
+            F.DB.execute("INSERT INTO jobs(created,user,op,spec,state,phase,bytes,total) VALUES(CAST(strftime('%s','now') AS INTEGER),'t','copy',?,'running','count',0,0)",
                          (json.dumps({"src": {"s": "nas", "p": "q"}, "dst": {"s": "nas", "p": "r"}, "dir": True}),))
             F.JOBS.clear()
             F.load_jobs()
@@ -1028,14 +1043,34 @@ class Policy(unittest.TestCase):
             F.DB.close()
             F.DB = None
 
+    def test_old_and_cancelled_rows_are_not_resumed(self):
+        F.open_db(os.path.join(self.tmp.name, "state", "fh2.db"))
+        try:
+            spec = {"src": {"s": "nas", "p": "q"}, "dst": {"s": "nas", "p": "r"}, "dir": True}
+            F.DB.execute("INSERT INTO jobs(id,created,user,op,spec,state,bytes,total) VALUES(1,1,'t','move',?,'queued',0,0)", (json.dumps(spec),))
+            F.DB.execute("INSERT INTO jobs(id,created,user,op,spec,state,bytes,total) VALUES(2,CAST(strftime('%s','now') AS INTEGER),'t','move',?,'running',0,0)",
+                         (json.dumps({**spec, "cancel": 1}),))
+            F.JOBS.clear()
+            q, F.QUEUE = F.QUEUE, queue.Queue()
+            try:
+                F.load_jobs()
+                self.assertEqual(list(F.QUEUE.queue), [])  # neither runs
+            finally:
+                F.QUEUE = q
+            self.assertEqual((F.JOBS[1]["state"], F.JOBS[2]["state"]), ("failed", "cancelled"))
+        finally:
+            F.DB.close()
+            F.DB = None
+            F.JOBS.clear()
+
     def test_unfinished_jobs_are_loaded_however_many_came_after(self):
         F.open_db(os.path.join(self.tmp.name, "state", "fh.db"))
         try:
             spec = json.dumps({"src": {"s": "nas", "p": "q"}, "dst": {"s": "nas", "p": "r"}, "dir": True})
-            F.DB.execute("INSERT INTO jobs(created,user,op,spec,state,bytes,total) VALUES(1,'t','copy',?,'queued',0,0)", (spec,))
+            F.DB.execute("INSERT INTO jobs(created,user,op,spec,state,bytes,total) VALUES(CAST(strftime('%s','now') AS INTEGER),'t','copy',?,'queued',0,0)", (spec,))
             for _ in range(60):
-                F.DB.execute("INSERT INTO jobs(created,user,op,spec,state,bytes,total) VALUES(1,'t','copy',?,'done',0,0)", (spec,))
-            F.DB.execute("INSERT INTO jobs(created,user,op,spec,state,phase,bytes,total) VALUES(1,'t','copy',?,'running','count',0,0)", (spec,))
+                F.DB.execute("INSERT INTO jobs(created,user,op,spec,state,bytes,total) VALUES(CAST(strftime('%s','now') AS INTEGER),'t','copy',?,'done',0,0)", (spec,))
+            F.DB.execute("INSERT INTO jobs(created,user,op,spec,state,phase,bytes,total) VALUES(CAST(strftime('%s','now') AS INTEGER),'t','copy',?,'running','count',0,0)", (spec,))
             F.JOBS.clear()
             F.load_jobs()
             self.assertEqual(F.JOBS[1]["state"], "queued")
@@ -1757,16 +1792,21 @@ class Transfers(unittest.TestCase):
         finally:
             F.STORAGES["a"].pop("skills")
 
-    def test_copy_of_a_folder_named_like_a_history_file(self):
-        write(os.path.join(self.a, "Documents", "price_history", "AAPL.csv"), "1")
-        [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "Documents/price_history"}], "dst": {"s": "b", "p": ""}}))
+    def test_a_deleted_folder_goes_back_where_it_was(self):
+        """~/.local/share holds nvim/ (write-blocked below it): deleted, it may go back exactly there (code-review)."""
+        write(os.path.join(self.b, ".local", "share", "nvim", "site", "x.lua"), "1")
+        write(os.path.join(self.b, ".local", "share", "notes.md"), "1")
+        F.move_to_trash(F.STORAGES["b"], ".local/share", "20261210-000000-abcdef")
+        with self.assertRaises(F.WriteBlocked):  # anywhere else it forms .local/share/nvim: refused
+            F.plan_transfer("t", {"op": "copy", "items": [{"s": "b", "p": ".trash/20261210-000000-abcdef/.local/share"}],
+                                  "dst": {"s": "b", "p": ".local"}})
+        [job] = self.wait(F.plan_transfer("t", {"op": "move", "items": [{"s": "b", "p": ".trash/20261210-000000-abcdef/.local/share"}],
+                                                "dst": {"s": "b", "p": ".local"}}))
         self.assertEqual(job["state"], "done", job.get("error"))
-        self.assertEqual(self.tree(os.path.join(self.b, "price_history")), ["AAPL.csv"])
-        # trashed and moved back out (Fable 2026-12-09: refused for a while)
-        F.move_to_trash(F.STORAGES["b"], "price_history", "b1")
-        [job] = self.wait(F.plan_transfer("t", {"op": "move", "items": [{"s": "b", "p": ".trash/b1/price_history"}], "dst": {"s": "b", "p": ""}}))
-        self.assertEqual(job["state"], "done", job.get("error"))
-        self.assertEqual(self.tree(os.path.join(self.b, "price_history")), ["AAPL.csv"])
+        self.assertTrue(os.path.exists(os.path.join(self.b, ".local", "share", "nvim", "site", "x.lua")))
+        write(os.path.join(self.b, "cfg", ".config", "tmux", "tmux.conf"), "x")
+        with self.assertRaises(F.WriteBlocked):  # renamed away, it could not be renamed back
+            F.rename({"s": "b", "p": "cfg/.config", "name": "config-old"})
 
     def test_an_unreadable_folder_is_left_out_not_fatal(self):
         """The copy could not read it either: it is left out and counted, the rest is copied."""
@@ -2131,9 +2171,9 @@ class Transfers(unittest.TestCase):
         path = os.path.join(self.tmp, f"ro-{time.time_ns()}.db")
         old_db, old_q = F.DB, F.QUEUE
         F.open_db(path)
-        F.DB.execute("INSERT INTO jobs(id,created,user,op,spec,state,phase,bytes,total) VALUES(5001,0,'t','copy',?,'queued',NULL,0,0)",
+        F.DB.execute("INSERT INTO jobs(id,created,user,op,spec,state,phase,bytes,total) VALUES(5001,CAST(strftime('%s','now') AS INTEGER),'t','copy',?,'queued',NULL,0,0)",
                      (json.dumps({"src": {"s": "a", "p": "q"}, "dst": {"s": "b", "p": ""}, "dir": True}),))
-        F.DB.execute("INSERT INTO jobs(id,created,user,op,spec,state,phase,bytes,total) VALUES(5002,0,'t','copy',?,'running','count',0,0)",
+        F.DB.execute("INSERT INTO jobs(id,created,user,op,spec,state,phase,bytes,total) VALUES(5002,CAST(strftime('%s','now') AS INTEGER),'t','copy',?,'running','count',0,0)",
                      (json.dumps({"src": {"s": "a", "p": "r"}, "dst": {"s": "b", "p": ""}, "dir": True}),))
         F.DB.close()
         F.DB = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False, isolation_level=None)
@@ -2457,7 +2497,7 @@ class Transfers(unittest.TestCase):
             self.assertTrue(F.blocked("Documents/" + n), repr(n))
         ordinary = ["app-2026-12-09T10:30:00.log", "foo_1.2-1~22.04_amd64.deb", "photo~2.jpg", "Acme Ltd./x.md",
                     "web/node_modules/cookie/index.js",
-                    "a\\b.txt", "..\\..\\Startup\\evil.bat", "price_history/AAPL.csv"]
+                    "a\\b.txt", "..\\..\\Startup\\evil.bat", "prices/AAPL.csv"]
         for n in ordinary:
             write(os.path.join(self.a, "Documents", n), "x")
         # Into a Windows storage the aliases stay behind too; anywhere else they are ordinary names.
@@ -2468,7 +2508,7 @@ class Transfers(unittest.TestCase):
             F.STORAGES["b"].pop("windows")
         self.assertEqual(job["state"], "done", job.get("error"))
         self.assertEqual(self.tree(os.path.join(self.b, "backup", "Documents")),
-                         ["foo_1.2-1~22.04_amd64.deb", "notes.md", "price_history/AAPL.csv", "sub/ok.py",
+                         ["foo_1.2-1~22.04_amd64.deb", "notes.md", "prices/AAPL.csv", "sub/ok.py",
                           "web/node_modules/cookie/index.js"])
         os.makedirs(os.path.join(self.b, "plain"))
         [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "Documents"}], "dst": {"s": "b", "p": "plain"}}))

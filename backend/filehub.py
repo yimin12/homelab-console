@@ -112,6 +112,9 @@ BLOCKED_DIRS = {".ssh", ".gnupg", ".aws", ".kube", ".docker", ".password-store",
                 # their Windows and macOS homes, Copilot's token, Playwright's saved logins (code-review 2026-12-10)
                 "roaming/rclone", "roaming/github cli", "application support/doctl", "application support/rclone",
                 ".config/github-copilot", "github-copilot", ".auth",
+                # shell sessions and history databases, Syncthing's keys (code-review 2026-12-10)
+                ".zsh_sessions", ".bash_sessions", ".local/share/atuin", "application support/syncthing", ".config/syncthing",
+                ".local/state/syncthing", "local/syncthing",
                 # Windows credential stores, matched by their last two components so a legacy junction
                 # ("Application Data", "Local Settings") cannot reach them under another name; the
                 # junctions themselves are refused too.
@@ -149,28 +152,28 @@ BLOCKED_FILES = re.compile(
     r"\.vault-token|\.pgpass|\.my" + PRE_TAIL + r"\.cnf|id_(rsa|dsa|ecdsa|ed25519)(_sk)?(-cert)?(\.pub)?|.*\.(pem|key|p12|pfx|kdbx|keychain-db)|"
     r"auth" + PRE_TAIL + r"\.json|credentials(" + PRE_TAIL + r"\.json)?|secrets?" + PRE_TAIL + r"\.(json|ya?ml|toml)|kubeconfig|"
     r"(k3s|rke2)" + PRE_TAIL + r"\.yaml|talosconfig|.*\.tfstate(\.[0-9]+)?(\.backup)?|"
-    r"(terraform|.*\.auto)" + PRE_TAIL + r"\.tfvars(\.json)?|\..*\.sw[a-p]|.*\.ovpn|wg[0-9]*" + PRE_TAIL + r"\.conf|\..*_history|(.*[._ -])?(fish|bash|zsh|ksh|mksh|sh|csh|tcsh|dash|ash|python|node_repl|psql|mysql|sqlite|rediscli|redis|irb|pry|"
-    r"php|psysh|ghci|mongosh_repl|mongo|dbshell|gdb|lldb|octave|lua|julia|scala|sbt|erl|iex|guile|clisp|R|.*host)_history|\.(bash|zsh)rc|\.profile|\.zshenv|\.zprofile|\.bash_profile|\.bash_login|(login data( for account)?|(account )?web data)(-journal)?|" + COOKIE_FILES + r"|key[34]" + PRE_TAIL + r"\.db|logins" + PRE_TAIL + r"\.json|"
+    r"(terraform|.*\.auto)" + PRE_TAIL + r"\.tfvars(\.json)?|\..*\.sw[a-p]|.*\.ovpn|wg[0-9]*" + PRE_TAIL + r"\.conf|.*_history|\.(bash|zsh)rc|\.profile|\.zshenv|\.zprofile|\.bash_profile|\.bash_login|(login data( for account)?|(account )?web data)(-journal)?|" + COOKIE_FILES + r"|key[34]" + PRE_TAIL + r"\.db|logins" + PRE_TAIL + r"\.json|"
     # Exact file names and kinds (ignoring case): env files with any suffix (.env*, .envrc*, *.env, *.env.*),
     # key and key-store files, .terraformrc, .claude.json* and .credentials.json* (backups too), wallets.
     r"\.env.*|.*\.env|.*\.env[._-].*|.*\.(keyring|jks|keystore|gpg|age|asc|kdb|1pux|ppk|wallet)|\.s3cfg|\.boto|\.dockercfg|\.htpasswd|"
     r"\.git-credentials.*|\.terraformrc|terraform" + PRE_TAIL + r"\.rc|\.claude" + PRE_TAIL + r"\.json.*|\.credentials" + PRE_TAIL + r"\.json.*|"
-    r"wallet" + PRE_TAIL + r"\.dat|rclone" + PRE_TAIL + r"\.conf|\.yarnrc(\.yml)?|(.*[._ -])?creds?" + PRE_TAIL + r"\.(json|ya?ml|toml|txt|env|ini))" +
+    r"wallet" + PRE_TAIL + r"\.dat|rclone" + PRE_TAIL + r"\.conf|\.yarnrc(\.yml)?|_netrc|\.authinfo(\.gpg)?|\.mylogin\.cnf|kaggle\.json|\.viminfo|\.lesshst|"
+    r"history\.sqlite|(.*[._ -])?creds?" + PRE_TAIL + r"\.(json|ya?ml|toml|txt|env|ini))" +
     COPY_TAIL + "$", re.I)
 # Folders named for the credential files they hold (cookiecutter's ".envs/.production/.postgres", an
 # "env.d", a "kubeconfig/" folder): hidden with all they hold.
 # Folders named like a credential file (".env.production/", ".environments/", "id_rsa/", "office.ovpn/", a
 # ".env/" holding env files): hidden with all they hold ("cookies.db/", "x.binarycookies/" too: Fable 2026-12-09).
 # A virtualenv called ".env" is hidden too (it does not move to another machine anyway; a copy says what it left
-# out). History files are the shells' and REPLs' own names (".x_history", "fish_history"), for files and folders
-# alike: "price_history" and "chat_history" are ordinary data either way. A file rule wider than the folder rule
-# let a copy of a visible "price_history/" say whether a hidden file of that name was at the target
-# (code-review 2026-12-10). Code-review/Fable 2026-12-09.
+# out). Every "*_history" name is hidden, file or folder, as on main: a list of tools' names missed
+# cqlsh, lftp, rlwrap and PowerShell histories, and a file rule wider than the folder rule let a copy of a
+# visible "price_history/" say whether a hidden file of that name was at the target (code-review and Fable
+# 2026-12-10). Accepted: data folders such as "price_history/" stay hidden, as they were on main.
 BLOCKED_FILE_FOLDERS = BLOCKED_FILES
 # ... and "cookies/" (a yt-dlp or Playwright cookie jar: cookies/<site>.json), everywhere. Accepted false
 # positives: a notes folder "Recipes/Cookies" and the "cookies" npm package in node_modules (an exception
 # for node_modules let a rename into one show the jar; code-review and Fable 2026-12-09).
-BLOCKED_FOLDER_NAMES = re.compile(r"^(\.envs|\.?env\.d|[^/]+\.env\.d|kubeconfigs?|cookies)$", re.I)
+BLOCKED_FOLDER_NAMES = re.compile(r"^(\.envs|\.?env\.d|[^/]+\.env\.d|kubeconfigs?|cookies|local storage|session storage|indexeddb)$", re.I)
 # Kubeconfigs and SSH keys saved under another name ("homelab-kubeconfig.yaml", "kube_config_cluster.yml",
 # "kubeconfig~", "id_rsa.bak", "id_rsa2", "id_ed25519_github", "id_rsa (1)", "k3s.yaml.bak", "talosconfig.yaml"): files only, after the code/media exception, so "kubeconfig.go" or "kubeconfig_test.py" in a
 # source tree stay (code-review 2026-12-09).
@@ -370,15 +373,19 @@ WRITE_BLOCKED_DIRS = [tuple(p.split("/")) for p in (
     ".config/systemd", ".config/autostart", ".config/environment.d", ".config/fish", ".config/git", ".config/nvim",
     ".config/upstart", ".local/bin", ".vim", ".oh-my-zsh", ".bashrc.d", ".profile.d", ".cargo", ".ipython",
     ".local/lib", "library/python",
-    # the XDG and newer homes of the same (code-review 2026-12-10)
+    # the XDG and newer homes of the same, and tools that run their config (code-review 2026-12-10)
     ".local/share/systemd", ".config/tmux", ".local/share/nvim", ".config/vim", ".config/powershell",
+    ".jupyter", ".ipython", ".config/ghostty", ".config/direnv", ".config/wezterm", ".hammerspoon",
+    "library/application support/iterm2/scripts", "library/application support/com.mitchellh.ghostty",
     "appdata/roaming/microsoft/windows/start menu/programs/startup",
     "documents/windowspowershell", "documents/powershell")]
 WRITE_BLOCKED_FILES = re.compile(
     r"^(\.bash_logout|\.zlogin|\.zlogout|\.xprofile|\.xinitrc|\.xsession(rc)?|\.pam_environment|\.gitconfig|"
     r"\.vimrc|\.gvimrc|\.exrc|\.tmux\.conf|\.inputrc|\.wgetrc|\.curlrc|\.zshenv|\.zlogin|\.mkshrc|\.kshrc|\.cshrc|\.tcshrc|"
     r"\.condarc|\.pythonrc(\.py)?|\.irbrc|\.?lesskey|\.mailcap|authorized_keys2?|environment|rc|crontab|"
-    r"\.bash_aliases|\.bash_functions|\.aliases|\.zshrc\.local|\.zprofile\.local|usercustomize\.py|sitecustomize\.py)$", re.I)
+    r"\.bash_aliases|\.bash_functions|\.aliases|\.zshrc\.local|\.zprofile\.local|usercustomize\.py|sitecustomize\.py|"
+    # agents read these as instructions; edited through the 上下文 list (admin mode) or on the host (code-review 2026-12-10)
+    r"claude\.md|claude\.local\.md|agents\.md|\.mcp\.json|\.wezterm\.lua|direnvrc)$", re.I)
 # Python runs *.pth files only from site-packages (any venv); elsewhere .pth is a PyTorch checkpoint.
 PTH_DIRS = ("site-packages", "dist-packages")
 
@@ -892,7 +899,7 @@ def subtree_has(s, base, rest, _left=None, hide=True):
     names = listing_or_none(s, base, dirs_only=bool(more))
     # as blocked() reads names: hide_fold, and copies ("gh (1)", "rclone.bak") stand for the entry (code-review)
     return any(subtree_has(s, (base + "/" + n).lstrip("/"), more, left, hide) for n in names or []
-               if (comp in dir_bases(hide_fold(n)) if hide else fold(n) == comp))
+               if ((comp in dir_bases(hide_fold(n)) or comp in dir_bases(n.lower())) if hide else fold(n) == comp))
 
 
 EXPOSE_MSG = "这个文件夹里有受保护的凭据目录，不能改名，也不能以别的名字移动或复制"
@@ -905,6 +912,7 @@ def exposes_blocked(s_src, src, target):
     src's last components start a multi-component BLOCKED_DIRS entry that continues inside src and the
     target does not keep those components."""
     sparts = [hide_fold(p) for p in src.split("/") if p]
+    lsparts = [p.lower() for p in src.split("/") if p]  # ... and as rclone reads it (blocked() reads both: code-review)
     # The target keeps the components only if rclone's filter (Go (?i): no NFKC, no ı) still matches them,
     # so lower() here, not fold(): ".config" -> "．config" would otherwise pass and carry .config/gh on.
     tparts = [p.lower() for p in target.split("/") if p]
@@ -912,7 +920,8 @@ def exposes_blocked(s_src, src, target):
     for entry in BLOCKED_DIRS:
         pat = tuple(entry.split("/"))
         for k in range(1, len(pat)):
-            if starts_entry(sparts[-k:], pat[:k]) and not (starts_entry(tparts[-k:], pat[:k]) and starts_entry(hparts[-k:], pat[:k])) \
+            if (starts_entry(sparts[-k:], pat[:k]) or starts_entry(lsparts[-k:], pat[:k])) \
+                    and not (starts_entry(tparts[-k:], pat[:k]) and starts_entry(hparts[-k:], pat[:k])) \
                     and subtree_has(s_src, src, pat[k:]):
                 return True
     return False
@@ -1024,7 +1033,7 @@ def rclone_filter(skill=False, src="", windows=False, plain_levels=0, agents=Tru
     must stay case-sensitive). Name rules are made path-segment-only: rclone anchors {{re}} as (^|/)re$.
     land: where the folder lands on the target (dst/name), for the write rules that start above it."""
     # trailing dots and blanks, as hide_fold() drops them (literal characters: RE2 and Python read them alike)
-    trail = "[\\s.\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*"
+    trail = "[\\s.\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*"
 
     def rx(r, flags="(?i)", tail=True):
         body = r.pattern.removeprefix("^").removesuffix("$")
@@ -1077,19 +1086,19 @@ def rclone_filter(skill=False, src="", windows=False, plain_levels=0, agents=Tru
     sk = "(?i)(\\.agents|claude-config)/skills/([^/]*/)*"
     rules.append("- {{" + sk + rx(SKILL_HIDDEN_ALLOW)[len("{{(?i)"):])  # 1b. not those names in a skill folder (5b) (Fable)
     if not skill:  # (in a skill folder none of these is a doc, code or media file)
-        rules.append("+ " + rx(BLOCKED_ALLOW))                       # 2. model files by exact name
+        rules.append("+ " + rx(BLOCKED_ALLOW, tail=False))           # 2. model files by exact name (no trail on "+": code-review)
     else:  # ... but at a pool's own levels, plain files (claude/added_tokens.json): files only, root-anchored
-        rules += ["+ /" + "{{[^/]*}}/" * k + rx(BLOCKED_ALLOW) for k in range(plain_levels)]
+        rules += ["+ /" + "{{[^/]*}}/" * k + rx(BLOCKED_ALLOW, tail=False) for k in range(plain_levels)]
     rules += ["- " + rx(r) for r in (BLOCKED_COMPONENT, BLOCKED_FILES, WRITE_BLOCKED_FILES)]  # 3. exact names
     rules += ["- {{(?i)(" + "|".join(PTH_DIRS) + ")/[^/]*\\.pth}}"]
-    rules.append("+ " + rx(SAFE_EXT))                                # 4. code and media files
+    rules.append("+ " + rx(SAFE_EXT, tail=False))                    # 4. code and media files
     rules += ["- " + rx(CRED_WORDS), "- " + rx(KEY_FILES), "- " + rx(CAMEL_WORDS, "")]  # 5. credential words
     # 5b. skill folders at any depth (a project's .agents/skills, claude-config/skills; copies into the NAS
     # carry them): docs, code and media came in at 4, scripts and plain docs here, the state nothing (files only)
     rules += ["+ {{" + sk + "[^/]*\\.(" + "|".join(SKILL_SH + SKILL_DOC) + ")}}",
               "+ {{" + sk + SKILL_NAMES.pattern + "}}", "- {{" + sk + "[^/]*}}"]
     if skill:  # 6. skill folders: scripts too, then nothing else ({{…}} without "**": files only, dirs are walked)
-        rules += ["+ {{(?i)[^/]*\\.(" + "|".join(SKILL_SH + SKILL_DOC) + ")}}", "+ " + rx(SKILL_NAMES)]
+        rules += ["+ {{(?i)[^/]*\\.(" + "|".join(SKILL_SH + SKILL_DOC) + ")}}", "+ " + rx(SKILL_NAMES, tail=False)]
         rules += ["+ /" + "/".join(["{{[^/]*}}"] * k) for k in range(1, plain_levels + 1)]  # root-anchored, files only
         rules += ["- {{[^/]*}}"]
     return {"FilterRule": rules}
@@ -1115,20 +1124,22 @@ def open_db(path):
         print(f"state database: {e!r}", flush=True)
 
 
+DB_READY = [False]
+
+
 def setup_db():
     DB.execute("PRAGMA journal_mode=WAL")
     DB.execute("CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at INTEGER, user TEXT, action TEXT, storage TEXT,"
                " path TEXT, dst_storage TEXT, dst_path TEXT, result TEXT, detail TEXT)")
     DB.execute("CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, created INTEGER, user TEXT, op TEXT, spec TEXT,"
                " state TEXT, phase TEXT, error TEXT, bytes INTEGER, total INTEGER, started INTEGER, finished INTEGER)")
-    try:
-        DB.execute("ALTER TABLE jobs ADD COLUMN left_out INTEGER")  # databases from before the column
-    except sqlite3.OperationalError:
-        pass
-    try:
-        DB.execute("ALTER TABLE jobs ADD COLUMN left_out_min INTEGER")  # 1: left_out is a lower bound
-    except sqlite3.OperationalError:
-        pass
+    for col in ("left_out INTEGER", "left_out_min INTEGER"):  # databases from before the columns; left_out_min 1: a lower bound
+        try:
+            DB.execute(f"ALTER TABLE jobs ADD COLUMN {col}")
+        except sqlite3.OperationalError as e:
+            if "duplicate column" not in str(e):  # full or read-only: setup_db() is tried again (flush_loop)
+                raise
+    DB_READY[0] = True
 
 
 def audit(user, action, sid, rel, result, dst_sid=None, dst_rel=None, detail=None):
@@ -1191,6 +1202,29 @@ def save_job(job):
     notify()
 
 
+def new_jobs(user, op, specs):
+    """All of a request's jobs, or none (one transaction): a database error midway queued the first half."""
+    now = int(time.time())
+    with DB_LOCK:
+        DB.execute("BEGIN")
+        try:
+            ids = [DB.execute("INSERT INTO jobs(created,user,op,spec,state,bytes,total) VALUES(?,?,?,?,?,0,0)",
+                              (now, user, op, json.dumps(sp, ensure_ascii=False), "queued")).lastrowid for sp in specs]
+            DB.execute("COMMIT")
+        except BaseException:
+            DB.execute("ROLLBACK")
+            raise
+    jobs = [{"id": i, "created": now, "user": user, "op": op, "spec": sp, "state": "queued", "bytes": 0, "total": 0}
+            for i, sp in zip(ids, specs)]
+    with JOBS_LOCK:
+        for j in jobs:
+            JOBS[j["id"]] = j
+    for j in jobs:
+        QUEUE.put(j["id"])
+    notify()
+    return jobs
+
+
 def new_job(user, op, spec):
     with DB_LOCK:
         cur = DB.execute("INSERT INTO jobs(created,user,op,spec,state,bytes,total) VALUES(?,?,?,?,?,0,0)",
@@ -1202,6 +1236,9 @@ def new_job(user, op, spec):
     QUEUE.put(jid)
     notify()
     return job
+
+
+RESUME_MAX_AGE = 3 * 86400  # a job interrupted by a restart resumes if it was started within this
 
 
 def load_jobs():
@@ -1230,6 +1267,20 @@ def load_jobs():
                     DB.execute("UPDATE jobs SET spec=? WHERE id=?", (json.dumps(job["spec"], ensure_ascii=False), job["id"]))
             except sqlite3.Error as e:  # read-only or full: start all the same (code-review 2026-12-10)
                 print(f"load job {job['id']}: {e!r}", flush=True)
+        if job["state"] in ("queued", "running") and job["spec"].get("cancel"):  # cancelled, then restarted (code-review)
+            job.update(state="cancelled", phase=None, finished=int(time.time()),
+                       error="已取消（取消后文件服务重启了：目标里可能留有未校验的部分副本）")
+            save_final(job)
+            sp = job["spec"]
+            audit(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "cancelled", sp["dst"]["s"], sp["dst"]["p"], job["error"])
+            continue
+        if job["state"] in ("queued", "running") and (job.get("created") or 0) < time.time() - RESUME_MAX_AGE:
+            msg = "中断太久，没有自动恢复：请重新开始"  # rows an older version left behind (code-review 2026-12-10)
+            job.update(state="failed", phase=None, error=msg, finished=int(time.time()))
+            save_final(job)
+            sp = job["spec"]
+            audit(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "failed", sp["dst"]["s"], sp["dst"]["p"], msg)
+            continue
         if job["state"] in ("queued", "running"):
             job.update(state="queued", phase=None, resumed=True)
             save_final(job)  # a second restart before a worker takes it finds it queued, not "running" (Fable)
@@ -1244,7 +1295,7 @@ def jobs_view(now=None):
     with JOBS_LOCK:
         items = sorted((j for j in JOBS.values() if j.get("state") not in ("failed", "cancelled")
                         or (j.get("finished") or j.get("created") or 0) >= cutoff),
-                       key=lambda j: j["id"], reverse=True)[:40]
+                       key=lambda j: (j.get("state") not in ("running", "queued"), -j["id"]))[:40]  # active first (code-review)
         return [{k: j.get(k) for k in ("id", "created", "user", "op", "state", "phase", "error", "bytes", "total", "speed",
                                        "eta", "current", "started", "finished", "spec", "left_out", "left_out_min")} for j in items]
 
@@ -1502,7 +1553,7 @@ def file_digest(s, rel, job=None):
 
 def same_storage_rename(s, src, dst, is_dir):
     """Rename within one storage (server side; nothing is copied). dst must not exist."""
-    if s["type"] != "local" and src != dst and posixpath.dirname(src) == posixpath.dirname(dst) \
+    if s["type"] != "local" and case_insensitive(s) and src != dst and posixpath.dirname(src) == posixpath.dirname(dst) \
             and disk_key(posixpath.basename(src)) == disk_key(posixpath.basename(dst)):
         # Only the case (or normalisation) changes. On a case-insensitive disk rclone finds src when it looks
         # for dst, takes it for an up-to-date copy and deletes src: the only copy (code-review 2026-12-09).
@@ -1801,7 +1852,8 @@ def run_transfer(job):
     if job.get("resumed") and job["op"] == "move" and kind_of(s1, src) is None and kind_of(s2, dst):
         return  # moved before the restart; only the job's state was not saved
     check_no_links(s1, src, want_dir=is_dir)
-    if forms_write_blocked(s1, src, dst):
+    back = job["op"] == "move" and s1["id"] == s2["id"] and trash_origin(src) == dst  # put back where it was (as planned)
+    if write_blocked(dst) or (not back and forms_write_blocked(s1, src, dst)):
         raise WriteBlocked(SKILL_WRITE_MSG if skill_write(dst) else WRITE_BLOCKED_MSG)
     if exposes_blocked(s1, src, dst):
         raise Refused(EXPOSE_MSG)
@@ -1987,7 +2039,7 @@ def plan_transfer(user, body):
                 e.item = (p["src"]["s"], p["src"]["p"])
                 raise e
             busy |= {("w", p["dst"]["s"], tk), (sm, p["src"]["s"], sk)}
-        return [new_job(user, op, p)["id"] for p in plans]
+        return [j["id"] for j in new_jobs(user, op, plans)]
 
 
 def _plan_transfer(user, body):
@@ -2026,7 +2078,8 @@ def _plan_transfer(user, body):
             target = (dst_dir + "/" + name).lstrip("/")
             if blocked(target, k == "dir", home=is_home(s2), pool=is_pool(s2)):
                 raise Blocked("blocked path")
-            if forms_write_blocked(s1, src, target):
+            back = op == "move" and s1["id"] == s2["id"] and trash_origin(src) == target  # put back where it was
+            if write_blocked(target) or (not back and forms_write_blocked(s1, src, target)):
                 raise WriteBlocked(SKILL_WRITE_MSG if skill_write(target) else WRITE_BLOCKED_MSG)
             if exposes_blocked(s1, src, target):
                 raise Refused(EXPOSE_MSG)
@@ -2097,6 +2150,8 @@ def rename(body):
             raise Conflict([name])
         if forms_write_blocked(s, src, dst):
             raise WriteBlocked(WRITE_BLOCKED_MSG)
+        if k == "dir" and forms_write_blocked(s, src, src):  # the way back would be refused: one-way (code-review)
+            raise WriteBlocked("这个文件夹里有开机自启动或会被自动执行的配置，改名后改不回来：请在主机上操作")
         if exposes_blocked(s, src, dst):
             raise Refused(EXPOSE_MSG)
         same_storage_rename(s, src, dst, k == "dir")
@@ -2104,26 +2159,40 @@ def rename(body):
     return s, src, dst
 
 
-TRASH_CHECKED = {}  # (storage, batch) -> True once the trash folder was found real for that batch
+TRASH_CHECKED = {}  # storage -> time the trash folder was last found real
+TRASH_CHECK_S = 30
+
+
+def trash_origin(rel):
+    """Where an item in the trash was deleted from (.trash/<batch>/<rel> -> <rel>), or None. Putting it back there
+    puts back only what was there (nothing writes into the trash), so a folder holding .config/tmux or
+    .local/share/nvim may go back (code-review 2026-12-10: deleting ~/.local/share was one-way)."""
+    parts = rel.split("/", 2)
+    if len(parts) == 3 and disk_key(parts[0]) == TRASH and TRASH_BATCH.match(parts[1]):
+        return parts[2]
+    return None
 
 
 def check_trash_folder(s, batch):
     """The trash must be a real folder of the storage, or absent: a link named ".trash" (in any spelling the
     disk folds) would take the deleted item out of the storage (Fable 2026-12-10)."""
-    if TRASH_CHECKED.get((s["id"], batch)):
-        return
+    if s["type"] != "local" and time.monotonic() - TRASH_CHECKED.get(s["id"], -1e9) < TRASH_CHECK_S:
+        return  # SFTP: two stats a storage every TRASH_CHECK_S at most
     if s["type"] == "local":
         try:
             if not stat.S_ISDIR(os.lstat(os.path.join(s["root"], TRASH)).st_mode):
                 raise Refused("回收站 .trash 不是文件夹：请在主机上处理")
         except FileNotFoundError:
             pass
-    elif real_entries(s, "", fresh=True) is not None and \
-            any(n == TRASH or (case_insensitive(s) and disk_key(n) == TRASH) for n in sftp_links(s, "")):
-        raise Refused("回收站 .trash 是符号链接：请在主机上处理")
-    if len(TRASH_CHECKED) > 1000:
-        TRASH_CHECKED.clear()
-    TRASH_CHECKED[(s["id"], batch)] = True
+    else:  # no link-following listing of the root: it would stat every link there (a hung NFS mount: code-review)
+        real = real_entries(s, "", fresh=True)  # links skipped, none followed
+        names = [n for n in real if n == TRASH or (case_insensitive(s) and disk_key(n) == TRASH)]
+        if any(not real[n] for n in names):
+            raise Refused("回收站 .trash 不是文件夹：请在主机上处理")
+        # not in that listing: missing, or a link (skipped). A link to a folder lists; a missing name does not.
+        if not names and listing_or_none(s, TRASH, dirs_only=False) is not None:
+            raise Refused("回收站 .trash 是符号链接：请在主机上处理")
+        TRASH_CHECKED[s["id"]] = time.monotonic()
 
 
 def move_to_trash(s, rel, batch):
@@ -2199,6 +2268,8 @@ def flush_loop():
     while True:
         time.sleep(60)
         try:
+            if not DB_READY[0] and DB is not None:  # a start on a full or read-only volume (code-review 2026-12-10)
+                setup_db()
             flush_unsaved()
         except Exception as e:  # noqa: BLE001
             print(f"flush: {e!r}", flush=True)
@@ -2692,6 +2763,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """Map a policy or I/O error to a response, and log refusals."""
         if isinstance(e, Conflict):
             return self.send_json(409, {"ok": False, "error": "目标已存在", "conflicts": e.names})
+        if isinstance(e, sqlite3.Error):  # nothing was started (new_jobs is one transaction)
+            return self.send_json(503, {"ok": False, "error": "状态数据库写不进去（磁盘满或只读）：没有开始任何操作"})
         if isinstance(e, Stale):
             self.audit(action, sid, rel, "refused", *rest, detail="changed since read" if e.current else "gone since read")
             return self.send_json(409, {"ok": False, "stale": True, "version": e.current,
@@ -2824,6 +2897,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         job.update(state="cancelled", finished=int(time.time()))
                 if state not in ("queued", "running"):
                     return self.send_json(404, {"ok": False, "error": "没有这个进行中的任务"})
+                if state == "running":  # written down, so a restart before the worker ends it does not run it on
+                    job["spec"]["cancel"] = 1
+                    try:
+                        with DB_LOCK:
+                            DB.execute("UPDATE jobs SET spec=? WHERE id=?", (json.dumps(job["spec"], ensure_ascii=False), jid))
+                    except sqlite3.Error as e:
+                        print(f"cancel {jid}: {e!r}", flush=True)
                 if state == "queued":  # a running job is audited by its worker
                     save_final(job)  # a full disk keeps it for later; the cancel stands
                     sp = job["spec"]
@@ -2887,6 +2967,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if asked and not sids:  # only unknown storages: nothing, not every storage
                 return self.send_json(200, {"ok": True, "hits": []})
             sids = sids or None
+            if IDX is None:
+                return self.send_json(503, {"ok": False, "error": "搜索索引不可用（状态卷只读或已满）"})
             hits = [h for h in IDX.search(q.get("q", ""), sids, limit=400) if not index_blocked(h["path"], h.get("dir", False), STORAGES.get(h["storage"]))][:200]
             return self.send_json(200, {"ok": True, "hits": hits})  # filtered again: rows indexed under an older blocklist
         if url.path == "/space":
@@ -3205,7 +3287,10 @@ def main():
     global IDX
     STORAGES.update(load_storages())
     open_db(STATE_DB)
-    IDX = FX.Index(os.path.join(os.path.dirname(STATE_DB), "index.db"))
+    try:
+        IDX = FX.Index(os.path.join(os.path.dirname(STATE_DB), "index.db"))
+    except sqlite3.Error as e:  # read-only or full: files are served, search answers 503 (code-review 2026-12-10)
+        print(f"search index: {e!r}", flush=True)
     global RCLONE_PROC
     RCLONE_PROC = start_rclone()  # copy/move/check run through rclone for local storages too
     if any(s["type"] == "sftp" for s in STORAGES.values()):

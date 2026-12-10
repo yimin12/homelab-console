@@ -24,6 +24,7 @@ data:
     [
       {
         "id": "nas-media",
+        "case_sensitive": true,
         "label": "media · 影音",
         "group": "TrueNAS",
         "type": "local",
@@ -33,6 +34,7 @@ data:
       },
       {
         "id": "nas-a",
+        "case_sensitive": true,
         "label": "nas-a",
         "group": "TrueNAS",
         "type": "local",
@@ -42,6 +44,7 @@ data:
       },
       {
         "id": "nas-b",
+        "case_sensitive": true,
         "label": "nas-b",
         "group": "TrueNAS",
         "type": "local",
@@ -51,6 +54,7 @@ data:
       },
       {
         "id": "nas-c",
+        "case_sensitive": true,
         "label": "nas-c",
         "group": "TrueNAS",
         "type": "local",
@@ -60,6 +64,7 @@ data:
       },
       {
         "id": "nas-reports",
+        "case_sensitive": true,
         "label": "reports · 研究报告",
         "group": "TrueNAS",
         "type": "local",
@@ -69,6 +74,7 @@ data:
       },
       {
         "id": "nas-obsidian",
+        "case_sensitive": true,
         "label": "obsidian · 笔记库",
         "group": "TrueNAS",
         "type": "local",
@@ -78,6 +84,7 @@ data:
       },
       {
         "id": "nas-skills",
+        "case_sensitive": true,
         "skills": true,
         "label": "sync/skills",
         "group": "TrueNAS",
@@ -88,6 +95,7 @@ data:
       },
       {
         "id": "app-immich",
+        "case_sensitive": true,
         "label": "Immich 照片库",
         "group": "TrueNAS",
         "type": "local",
@@ -97,6 +105,7 @@ data:
       },
       {
         "id": "app-paperless",
+        "case_sensitive": true,
         "label": "Paperless 文档",
         "group": "TrueNAS",
         "type": "local",
