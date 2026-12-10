@@ -8,6 +8,8 @@ const path = require("node:path");
 const { chromium } = require(process.env.PLAYWRIGHT_PATH || "playwright");
 
 const selected = new Set((process.argv[2] || "H1").split(","));
+const shots = process.env.HOME_QA_SHOTS;
+const tag = process.env.HOME_QA_TAG || "test";
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(predicate, message, timeout = 10_000) {
   const end = Date.now() + timeout;
@@ -61,6 +63,10 @@ const proxy = http.createServer((req, res) => {
   res.on("close", () => upstream.destroy());
   req.pipe(upstream);
 });
+
+async function save(page, name, options) {
+  if (shots) await page.screenshot({ path: path.join(shots, `${tag}-${name}.png`), ...options });
+}
 
 async function h1(browser, url) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
@@ -255,6 +261,48 @@ async function m4(browser, url) {
   }
 }
 
+async function m5(browser, url) {
+  const problems = [];
+  for (const mobile of [false, true]) {
+    const page = await openHome(browser, url, mobile);
+    try {
+      const truncated = await page.locator("a.tile").evaluateAll((tiles) => tiles.flatMap((a) => {
+        const name = a.querySelector("div > span.text-blue");
+        return name && (name.scrollWidth > name.clientWidth + 1 || name.scrollHeight > name.clientHeight + 1)
+          ? [name.textContent] : [];
+      }));
+      const subtitle = tile(page, "Forgejo").getByText(/git\.dev\.example/).first();
+      const clippedSubtitle = await subtitle.evaluate((el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1);
+      console.log("M5", mobile ? 390 : 1440, { truncated, clippedSubtitle });
+      if (truncated.length || clippedSubtitle) problems.push(mobile ? 390 : 1440);
+    } finally {
+      await page.close();
+    }
+  }
+  assert.deepEqual(problems, []);
+}
+
+async function layout(browser, url) {
+  for (const mobile of [false, true]) {
+    const page = await openHome(browser, url, mobile, true);
+    try {
+      await card(page, "globe").locator("canvas").waitFor();
+      await delay(1500);
+      const width = mobile ? 390 : 1440;
+      await save(page, `home-${width}`);
+      await save(page, `home-${width}-full`, { fullPage: true });
+      const cards = await page.locator("[data-card], .tile, section.card:has(> .chip)").evaluateAll((elements) =>
+        elements.map((el) => {
+          const { x, y, width, height } = el.getBoundingClientRect();
+          return [el.dataset.card || el.querySelector("span")?.textContent, ...[x, y, width, height].map(Math.round)];
+        }));
+      console.log("LAYOUT", width, JSON.stringify(cards));
+    } finally {
+      await page.close();
+    }
+  }
+}
+
 (async () => {
   await startBackend();
   proxy.listen(0, "127.0.0.1");
@@ -262,7 +310,7 @@ async function m4(browser, url) {
   const browser = await chromium.launch({ channel: process.env.HOME_QA_BROWSER, args: ["--enable-unsafe-swiftshader"] });
   try {
     const url = `http://127.0.0.1:${proxy.address().port}/`;
-    for (const [name, run] of Object.entries({ H1: h1, M1: m1, M2: m2, M3: m3, M4: m4 })) {
+    for (const [name, run] of Object.entries({ H1: h1, M1: m1, M2: m2, M3: m3, M4: m4, M5: m5, layout })) {
       if (!selected.has(name)) continue;
       try {
         await run(browser, url);

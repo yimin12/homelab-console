@@ -155,10 +155,14 @@ function Tile({ app, color, info, fill = false }: { app: App; color: string; inf
         aria-describedby={peek ? `peek-${app.id}` : undefined}
         className={`card lift tile flex min-w-0 flex-col gap-1 overflow-hidden p-2.5 ${fill ? "h-full min-h-[104px]" : "aspect-square"}`}
       >
-        <div className="flex min-w-0 items-center gap-1.5">
-          <img src={app.icon} alt="" loading="lazy" className="tile-icon h-[18px] w-[18px] shrink-0 object-contain" />
-          <span className="min-w-0 flex-1 truncate text-[12px] text-blue">{app.name}</span>
-          {s && <span className={`h-2 w-2 shrink-0 rounded-full ${s.up ? "bg-green shadow-[0_0_6px_var(--color-green)]" : "bg-red shadow-[0_0_6px_var(--color-red)]"}`} />}
+        {/* The status dot sits on the icon so the name has the whole row, and wraps to a second line
+            instead of being cut (QA M5: "AdGuard A" and "AdGuard B" both read "AdGuard…"). */}
+        <div className="flex min-w-0 items-center gap-1">
+          <span className="relative shrink-0">
+            <img src={app.icon} alt="" loading="lazy" className="tile-icon block h-[18px] w-[18px] object-contain" />
+            {s && <span className={`absolute -top-1 -left-1 h-2 w-2 rounded-full ring-2 ring-bg ${s.up ? "bg-green shadow-[0_0_6px_var(--color-green)]" : "bg-red shadow-[0_0_6px_var(--color-red)]"}`} />}
+          </span>
+          <span className="line-clamp-2 min-w-0 flex-1 text-[12px] tracking-tight text-blue [overflow-wrap:anywhere]">{app.name}</span>
         </div>
         {m.length ? (
           // Only the key number on the tile; everything else is in the card that opens on hover.
@@ -177,7 +181,7 @@ function Tile({ app, color, info, fill = false }: { app: App; color: string; inf
               <img src={app.icon} alt="" loading="lazy" className={`tile-icon object-contain ${fill ? "h-12 w-12" : "h-[44%] w-[44%]"}`}
                 style={{ filter: `drop-shadow(0 6px 14px ${color})` }} />
             </div>
-            <div className="truncate text-center text-[10px] text-faint">{app.title}</div>
+            <div className="line-clamp-2 text-center text-[10px] text-faint [overflow-wrap:anywhere]">{app.title}</div>
           </>
         )}
       </a>
