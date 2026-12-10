@@ -149,7 +149,8 @@ BLOCKED_FILES = re.compile(
     r"\.vault-token|\.pgpass|\.my" + PRE_TAIL + r"\.cnf|id_(rsa|dsa|ecdsa|ed25519)(_sk)?(-cert)?(\.pub)?|.*\.(pem|key|p12|pfx|kdbx|keychain-db)|"
     r"auth" + PRE_TAIL + r"\.json|credentials(" + PRE_TAIL + r"\.json)?|secrets?" + PRE_TAIL + r"\.(json|ya?ml|toml)|kubeconfig|"
     r"(k3s|rke2)" + PRE_TAIL + r"\.yaml|talosconfig|.*\.tfstate(\.[0-9]+)?(\.backup)?|"
-    r"(terraform|.*\.auto)" + PRE_TAIL + r"\.tfvars(\.json)?|\..*\.sw[a-p]|.*\.ovpn|wg[0-9]*" + PRE_TAIL + r"\.conf|\..*_history|(fish|bash|zsh|ksh|sh|python|node_repl|psql|mysql|sqlite|rediscli|irb|php)_history|\.(bash|zsh)rc|\.profile|\.zshenv|\.zprofile|\.bash_profile|\.bash_login|(login data( for account)?|(account )?web data)(-journal)?|" + COOKIE_FILES + r"|key[34]" + PRE_TAIL + r"\.db|logins" + PRE_TAIL + r"\.json|"
+    r"(terraform|.*\.auto)" + PRE_TAIL + r"\.tfvars(\.json)?|\..*\.sw[a-p]|.*\.ovpn|wg[0-9]*" + PRE_TAIL + r"\.conf|\..*_history|(.*[._ -])?(fish|bash|zsh|ksh|mksh|sh|csh|tcsh|dash|ash|python|node_repl|psql|mysql|sqlite|rediscli|redis|irb|pry|"
+    r"php|psysh|ghci|mongosh_repl|mongo|dbshell|gdb|lldb|octave|lua|julia|scala|sbt|erl|iex|guile|clisp|R|.*host)_history|\.(bash|zsh)rc|\.profile|\.zshenv|\.zprofile|\.bash_profile|\.bash_login|(login data( for account)?|(account )?web data)(-journal)?|" + COOKIE_FILES + r"|key[34]" + PRE_TAIL + r"\.db|logins" + PRE_TAIL + r"\.json|"
     # Exact file names and kinds (ignoring case): env files with any suffix (.env*, .envrc*, *.env, *.env.*),
     # key and key-store files, .terraformrc, .claude.json* and .credentials.json* (backups too), wallets.
     r"\.env.*|.*\.env|.*\.env[._-].*|.*\.(keyring|jks|keystore|gpg|age|asc|kdb|1pux|ppk|wallet)|\.s3cfg|\.boto|\.dockercfg|\.htpasswd|"
@@ -445,7 +446,9 @@ def blocked(rel, is_dir=False, home=False, pool=False):
         if i == 0 and exempt:  # the ".claude" / ".codex" of a skill folder (SKILL_DIRS)
             continue
         if any("/".join(c) in BLOCKED_DIRS for j in range(max(0, i - 3), i + 1)
-               for c in itertools.product(*(dir_bases(x) for x in parts[j:i + 1]))):
+               # both readings: hide_fold (NFKC) and lower() (rclone's (?i)); a mark's wildcard can take a character
+               # NFKC turns into "(" or "/" (".config (（conflicted copy)": Fable 2026-12-10)
+               for c in itertools.product(*(dir_bases(x) | dir_bases(o.lower()) for x, o in zip(parts[j:i + 1], orig[j:i + 1])))):
             return True
     if any(BLOCKED_COMPONENT.match(p) or BLOCKED_COMPONENT.match(o.lower()) for p, o in zip(parts, orig)):  # password managers, key stores
         return True
@@ -905,10 +908,12 @@ def exposes_blocked(s_src, src, target):
     # The target keeps the components only if rclone's filter (Go (?i): no NFKC, no ı) still matches them,
     # so lower() here, not fold(): ".config" -> "．config" would otherwise pass and carry .config/gh on.
     tparts = [p.lower() for p in target.split("/") if p]
+    hparts = [hide_fold(p) for p in target.split("/") if p]  # ... and blocked() too (Fable 2026-12-10)
     for entry in BLOCKED_DIRS:
         pat = tuple(entry.split("/"))
         for k in range(1, len(pat)):
-            if starts_entry(sparts[-k:], pat[:k]) and not starts_entry(tparts[-k:], pat[:k]) and subtree_has(s_src, src, pat[k:]):
+            if starts_entry(sparts[-k:], pat[:k]) and not (starts_entry(tparts[-k:], pat[:k]) and starts_entry(hparts[-k:], pat[:k])) \
+                    and subtree_has(s_src, src, pat[k:]):
                 return True
     return False
 
@@ -1018,11 +1023,14 @@ def rclone_filter(skill=False, src="", windows=False, plain_levels=0, agents=Tru
     folders above <source>/<skill>/). Every rule carries its own case flag (no global IgnoreCase: the camelCase rule
     must stay case-sensitive). Name rules are made path-segment-only: rclone anchors {{re}} as (^|/)re$.
     land: where the folder lands on the target (dst/name), for the write rules that start above it."""
-    def rx(r, flags="(?i)"):
+    # trailing dots and blanks, as hide_fold() drops them (literal characters: RE2 and Python read them alike)
+    trail = "[\\s.\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*"
+
+    def rx(r, flags="(?i)", tail=True):
         body = r.pattern.removeprefix("^").removesuffix("$")
         body = body.replace(".*", "[^/]*")  # never across "/": nor may any negated class match it
         body = re.sub(r"\[\^([^\]]*)\]", lambda m: "[^" + m.group(1) + ("" if "/" in m.group(1) else "/") + "]", body)
-        return "{{" + flags + body + "}}"
+        return "{{" + flags + "(?:" + body + ")" + (trail if tail else "") + "}}"
 
     def esc(path):  # RE2 rejects escaped spaces
         return re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", path)
@@ -1035,8 +1043,8 @@ def rclone_filter(skill=False, src="", windows=False, plain_levels=0, agents=Tru
         for path in paths:
             head, _, last = path.rpartition("/")
             heads.setdefault(head, set()).add(last)
-        return ["{{(?i)" + "".join("(copy of )?" + esc(c) + COPY_TAIL + "/" for c in h.split("/") if h) +
-                "(copy of )?(" + "|".join(esc(x) for x in sorted(ls)) + ")" + COPY_TAIL + "}}" for h, ls in sorted(heads.items())]
+        return ["{{(?i)" + "".join("(copy of )?" + esc(c) + COPY_TAIL + trail + "/" for c in h.split("/") if h) +
+                "(copy of )?(" + "|".join(esc(x) for x in sorted(ls)) + ")" + COPY_TAIL + trail + "}}" for h, ls in sorted(heads.items())]
     wdirs = [p for p in WRITE_BLOCKED_DIRS if agents or p not in AGENT_DIRS]  # agents: the target runs agents
     folders = copies(BLOCKED_DIRS) + [lit("/".join(p)) for p in wdirs]
     folders += [rx(BLOCKED_COMPONENT), rx(CRED_WORDS), rx(CAMEL_WORDS, ""), rx(BLOCKED_FOLDER_NAMES), rx(BLOCKED_FILE_FOLDERS)]
@@ -1101,6 +1109,13 @@ def open_db(path):
     global DB
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     DB = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+    try:
+        setup_db()
+    except sqlite3.Error as e:  # read-only or full: start, serve reads; writes keep rows for later (Fable 2026-12-10)
+        print(f"state database: {e!r}", flush=True)
+
+
+def setup_db():
     DB.execute("PRAGMA journal_mode=WAL")
     DB.execute("CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at INTEGER, user TEXT, action TEXT, storage TEXT,"
                " path TEXT, dst_storage TEXT, dst_path TEXT, result TEXT, detail TEXT)")
@@ -1136,6 +1151,8 @@ def audit(user, action, sid, rel, result, dst_sid=None, dst_rel=None, detail=Non
         with UNSAVED_LOCK:
             if len(UNSAVED["audit"]) < 1000:
                 UNSAVED["audit"].append(vals)
+            else:  # in the pod log only: counted, and a row says so once the database takes rows again (Fable)
+                UNSAVED["dropped"] = UNSAVED.get("dropped", 0) + 1
 
 
 def write_audit(vals):
@@ -1260,7 +1277,7 @@ def without_roots(msg, sp):
     return msg
 
 
-UNSAVED = {"jobs": {}, "audit": []}  # what a database error kept from being written; written on the next success
+UNSAVED = {"jobs": {}, "audit": [], "dropped": 0}  # what a database error kept from being written; written on the next success
 UNSAVED_LOCK = threading.Lock()
 
 
@@ -1288,8 +1305,11 @@ def flush_unsaved():
     """Write what was kept back, by one worker at a time: the lists are taken out under the lock, and what still
     fails goes back in order (two workers flushing at once wrote rows twice and lost a job: code-review)."""
     with UNSAVED_LOCK:
-        jobs, rows = UNSAVED["jobs"], UNSAVED["audit"]
-        UNSAVED["jobs"], UNSAVED["audit"] = {}, []
+        jobs, rows, dropped = UNSAVED["jobs"], UNSAVED["audit"], UNSAVED.get("dropped", 0)
+        UNSAVED["jobs"], UNSAVED["audit"], UNSAVED["dropped"] = {}, [], 0
+    if dropped:
+        rows = rows + [(int(time.time()), "filehub", "audit", "", "", None, None, "failed",
+                        f"{dropped} 条操作记录只在 pod 日志里（数据库当时写不进去）")]
     left_jobs, left_rows = {}, []
     for jid, job in jobs.items():
         try:
@@ -1307,6 +1327,9 @@ def flush_unsaved():
     with UNSAVED_LOCK:
         for jid, job in left_jobs.items():
             UNSAVED["jobs"].setdefault(jid, job)
+        if dropped and left_rows and left_rows[-1][2] == "audit" and left_rows[-1][1] == "filehub":
+            left_rows.pop()  # the count goes back as a count
+            UNSAVED["dropped"] = UNSAVED.get("dropped", 0) + dropped
         UNSAVED["audit"][:0] = left_rows
 
 
@@ -1351,13 +1374,13 @@ def run_job(jid):
             removed = drop_unverified_target(job)
             msg = ("已取消，目标里未校验的副本已移到回收站（30 天后清理）" if removed else
                    "已取消，但目标里未校验的副本没能移到回收站，还留在目标位置" if removed is None else None)
-            if job.get("backup"):
+            if backup_there(job):
                 msg = (msg or "已取消") + f"；已被覆盖的旧文件在回收站 {job['backup']}"
             job.update(state="cancelled", phase=None, current=None, speed=None, eta=None, error=msg)
             audit_quiet(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "cancelled", sp["dst"]["s"], sp["dst"]["p"], msg)
         except Exception as e:  # noqa: BLE001 - every failure ends the job with a message, not the worker
             msg = without_roots(str(e), sp)[:400] or e.__class__.__name__
-            if job.get("backup"):
+            if backup_there(job):
                 msg += f"；已被覆盖的旧文件在回收站 {job['backup']}"
             job.update(state="failed", error=msg, current=None, speed=None, eta=None)
             audit_quiet(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "failed", sp["dst"]["s"], sp["dst"]["p"], msg)
@@ -1371,6 +1394,16 @@ def run_job(jid):
 
 class Cancelled(Exception):
     pass
+
+
+def backup_there(job):
+    """Did the overwrite put anything in its trash batch? (Fable 2026-12-10: the note named a folder never made.)"""
+    if not job.get("backup"):
+        return False
+    try:
+        return kind_or_none(STORAGES[job["spec"]["dst"]["s"]], job["backup"]) == "dir"
+    except Exception:  # noqa: BLE001 - cannot tell: say nothing rather than point at nothing
+        return False
 
 
 def drop_unverified_target(job):
@@ -2667,7 +2700,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.audit(action, sid, rel, "blocked", *rest)
             return self.send_json(403, {"ok": False, "error": BLOCKED_MSG})
         if isinstance(e, PermissionError):  # the storage itself refused (file permissions)
-            self.audit(action, sid, rel, "failed", *rest, detail=str(e))
+            self.audit(action, sid, rel, "failed", *rest, detail=no_roots(str(e)))
             return self.send_json(403, {"ok": False, "error": "存储拒绝了这个操作（没有权限）"})
         if isinstance(e, Refused):
             self.audit(action, sid, rel, "refused", *rest, detail=str(e))
@@ -2866,7 +2899,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except ValueError as e:
                 return self.send_json(400, {"ok": False, "error": str(e)})
             except (IOError, OSError) as e:
-                return self.send_json(502, {"ok": False, "error": str(e)[:300] or "读取失败"})
+                return self.send_json(502, {"ok": False, "error": no_roots(str(e))[:300] or "读取失败"})
             if rel and blocked(rel, is_dir=True, home=is_home(s), pool=is_pool(s)):  # "kubeconfigs/": as /list (code-review)
                 return self.send_json(404, {"ok": False, "error": "不存在"})
             sp = IDX.space(s["id"], rel)
@@ -2894,7 +2927,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except PermissionError:
             return self.send_json(403, {"ok": False, "error": "存储拒绝了这个操作（没有权限）"})
         except (IOError, OSError) as e:  # SFTP down while checking the kind
-            return self.send_json(502, {"ok": False, "error": str(e)[:300] or "读取失败"})
+            return self.send_json(502, {"ok": False, "error": no_roots(str(e))[:300] or "读取失败"})
         except ValueError as e:
             return self.send_json(400, {"ok": False, "error": str(e)})
         try:
@@ -3177,7 +3210,10 @@ def main():
     RCLONE_PROC = start_rclone()  # copy/move/check run through rclone for local storages too
     if any(s["type"] == "sftp" for s in STORAGES.values()):
         threading.Thread(target=probe_loop, daemon=True).start()
-    load_jobs()
+    try:
+        load_jobs()
+    except sqlite3.Error as e:  # no job list then; the files are served all the same
+        print(f"load jobs: {e!r}", flush=True)
     for _ in range(JOB_SLOTS):
         threading.Thread(target=job_worker, daemon=True).start()
     threading.Thread(target=purge_loop, daemon=True).start()

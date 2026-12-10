@@ -158,6 +158,11 @@ class Policy(unittest.TestCase):
                   "Library/Application Support/doctl/config.yaml", ".config/github-copilot/apps.json", "proj/playwright/.auth/user.json",
                   "x/rclone.conf", "x/creds.json", "x/gcp-creds.json", "x/.yarnrc.yml", "x/#.netrc#", "x/.netrc.~1~",
                   ".config.bak/gh/hosts.yml", "AppData/Microsoft.bak/Protect/x", ".local (1)/share/keyrings/x", "copy of .config/gh/hosts.yml",
+                  # Fable round 12 (2026-12-10)
+                  ".ssh (\uff08conflicted copy)/id", ".config (\u2474 conflicted copy)/rclone/x", ".ssh./id", ".config /gh/hosts.yml",
+                  "AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine/ConsoleHost_history.txt", ".mongodb/mongosh/mongosh_repl_history",
+                  ".ghc/ghci_history", ".config/psysh/psysh_history", ".local/share/pry/pry_history", "x/dot_bash_history",
+                  "x/root_bash_history", "x/_bash_history", "x/node_repl_history", "AppData/Roaming/rclone/other.json", "a/auth的副本.json",
                   "a/cookie-jar.txt", "a/cookies.pkl", "Chrome/Default/Login Data For Account", "Chrome/Default/Cookies-journal",
                   "backup/ｉｄ_ｒｓａ/part1", "Recipes/christmas-cookies.txt", "Downloads/bilibili-cookies.txt", "Downloads/cookies.work.txt",
                   "Firefox/abc.default/cookies.sqlite-wal", ".directory_history/home/u/proj/history",
@@ -170,7 +175,8 @@ class Policy(unittest.TestCase):
             self.assertTrue(F.blocked(p), p)
         for p in [".github/workflows/ci.yml", ".gitignore", "repos/foo.git/HEAD", "Vault copy/note.md", "Obsidian/Vault/a.md",
                   "proj/vercel.json", "proj/.git-blame-ignore-revs", "notes/meeting 副本.md", "a/...", ".config.bak/nvim/init.lua",
-                  "notes/#todo#.md", "proj/increments.md"]:
+                  "notes/#todo#.md", "proj/increments.md", "data/order_history", "data/user_history", "git/push_history",
+                  "quant/price_history"]:
             self.assertFalse(F.blocked(p), p)  # not copies of a credential folder
         # a folder's own name is judged by the folder rules (as copies judge it)
         for p in ["Documents/price_history", "Documents/chat_history"]:  # ordinary data, as file or folder
@@ -751,6 +757,14 @@ class Policy(unittest.TestCase):
     def test_copies_of_credential_folders_are_not_exposed_by_a_rename(self):
         nas = F.STORAGES["nas"]
         nas["readonly"] = False
+        write(os.path.join(self.tmp.name, "home", ".config", "gh", "hosts.yml"), "t")
+        for name in [".config (\uff08conflicted copy)", ".config (\u2474 conflicted copy)", "config"]:
+            with self.assertRaises(F.Refused, msg=name):  # read either way, the new name must keep .config
+                F.rename({"s": "nas", "p": "home/.config", "name": name})
+        F.rename({"s": "nas", "p": "home/.config", "name": ".config.bak"})  # a copy's name keeps it hidden
+        self.assertTrue(F.blocked("home/.config.bak/gh/hosts.yml"))
+        self.assertIsNone(F.TRASH_BATCH.match("20200101-000000-abcdef\n"))
+        self.assertIsNone(F.TRASH_BATCH.match("2020010\uff11-000000-abcdef"))
         write(os.path.join(self.tmp.name, "backup", ".config", "gh (1)", "hosts.yml"), "t")
         write(os.path.join(self.tmp.name, "backup", ".config", "nvim", "init.lua"), "x")
         write(os.path.join(self.tmp.name, "backup", ".config.bak", "gh", "hosts.yml"), "t")
@@ -781,6 +795,9 @@ class Policy(unittest.TestCase):
 
     def test_merge_checks_list_each_target_folder_once(self):
         nas = F.STORAGES["nas"]
+        os.makedirs(os.path.join(self.tmp.name, "lk"))
+        os.symlink(self.tmp.name, os.path.join(self.tmp.name, "lk", "Conf"))
+        self.assertTrue(F.lands_on_link((nas, "lk"), "conf", {}))  # a twin of a link, where the disk folds case
         names = [f"f{i:05d}.md" for i in range(5000)]
         os.makedirs(os.path.join(self.tmp.name, "big"))
         for n in names:
@@ -932,6 +949,7 @@ class Policy(unittest.TestCase):
         into = (F.STORAGES["nas"], "dst")
         seen = {}
         self.assertTrue(F.lands_on_hidden(into, "x/sshkeys", seen))
+        self.assertTrue(F.lands_on_hidden(into, "x/SSHKEYS", seen))  # by disk_key, not as spelled
         self.assertFalse(F.lands_on_hidden(into, "x/sshKeys2", seen))
         self.assertFalse(F.lands_on_hidden(into, "x/notes", seen))
         self.assertFalse(F.lands_on_hidden(into, "y/sshkeys", seen))  # nothing there
@@ -1447,6 +1465,33 @@ class LocalWrites(unittest.TestCase):
         self.assertLess(len(rules), 80)  # one rule a head, not one a folder name (main: one a folder, 150)
         self.assertIn("- {{(?i)library/launchagents}}/**", rules)
         self.assertNotIn("IgnoreCase", flt)  # each rule has its own case flag (camelCase is case-sensitive)
+
+    def test_static_rules_take_trailing_blanks(self):
+        """rclone's own rules hide what hide_fold() hides at a name's end, not only the snapshot (Fable 2026-12-10)."""
+        rules = F.rclone_filter()["FilterRule"]
+        files = [re.compile(r[len("- {{"):-len("}}")]) for r in rules if r.startswith("- {{(?i)(?:(copy of |#)?") and not r.endswith("/**")]
+        self.assertEqual(len(files), 1)
+        for n in ["auth.json", "auth.json.", "auth.json\u00a0", "server.pem \u3000", "fish_history ."]:
+            self.assertTrue(files[0].fullmatch(n), repr(n))
+        dirs = [re.compile(r[len("- {{"):-len("}}/**")]) for r in rules if r.startswith("- {{(?i)(copy of )?(") and r.endswith("}}/**")]
+        self.assertTrue(any(d.fullmatch(".ssh\u00a0") for d in dirs))
+
+    def test_a_read_only_state_volume_still_starts(self):
+        if os.geteuid() == 0:
+            self.skipTest("root writes anyway")
+        old = F.DB
+        d = os.path.join(self.tmp, "ro-state")
+        F.open_db(os.path.join(d, "fh.db"))
+        F.DB.close()
+        for n in os.listdir(d):
+            os.chmod(os.path.join(d, n), 0o444)
+        os.chmod(d, 0o555)
+        try:
+            F.open_db(os.path.join(d, "fh.db"))  # no exception: reads are served, writes kept for later
+            F.DB.close()
+        finally:
+            os.chmod(d, 0o755)
+            F.DB = old
 
     def test_write_blocked(self):
         """Auto-start and auto-executed locations: readable, never writable, at any depth."""
@@ -1996,6 +2041,30 @@ class Transfers(unittest.TestCase):
         with open(os.path.join(self.b, "doc.txt")) as fh:
             self.assertEqual(fh.read(), "old")
 
+    def test_rows_past_the_cap_are_counted(self):
+        old = F.write_audit
+
+        def full(*a, **k):
+            raise sqlite3.OperationalError("database or disk is full")
+        F.write_audit = full
+        try:
+            for i in range(1003):
+                F.audit("t", "read", "a", f"cap{i}", "ok")
+            self.assertEqual((len(F.UNSAVED["audit"]), F.UNSAVED["dropped"]), (1000, 3))
+            F.flush_unsaved()  # still full: the count stays a count
+            self.assertEqual((len(F.UNSAVED["audit"]), F.UNSAVED["dropped"]), (1000, 3))
+        finally:
+            F.write_audit = old
+        F.flush_unsaved()
+        self.assertEqual((F.UNSAVED["audit"], F.UNSAVED["dropped"]), ([], 0))
+        with F.DB_LOCK:
+            self.assertEqual(F.DB.execute("SELECT detail FROM audit ORDER BY id DESC LIMIT 1").fetchone()[0],
+                             "3 条操作记录只在 pod 日志里（数据库当时写不进去）")
+        job = {"id": 0, "backup": ".trash/nothing-here", "spec": {"dst": {"s": "b", "p": ""}}}
+        self.assertFalse(F.backup_there(job))  # the note names only a folder that is there
+        os.makedirs(os.path.join(self.b, ".trash", "nothing-here"))
+        self.assertTrue(F.backup_there(job))
+
     def test_flushes_at_once_write_each_row_once(self):
         F.UNSAVED["audit"].append((1, "t", "copy", "a", "flushed", None, None, "ok", None))
         threads = [threading.Thread(target=F.flush_unsaved) for _ in range(4)]
@@ -2162,7 +2231,7 @@ class Transfers(unittest.TestCase):
         self.assertIn(990, F.UNSAVED["jobs"])
         kept_at = F.UNSAVED["audit"][0][0]
         F.flush_unsaved()
-        self.assertEqual(F.UNSAVED, {"jobs": {}, "audit": []})
+        self.assertEqual(F.UNSAVED, {"jobs": {}, "audit": [], "dropped": 0})
         with F.DB_LOCK:
             rows = F.DB.execute("SELECT path, at FROM audit WHERE path IN ('q1','q2','q3') ORDER BY id").fetchall()
         self.assertEqual([r[0] for r in rows], ["q3", "q1", "q2"])
