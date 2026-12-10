@@ -95,7 +95,8 @@ class Policy(unittest.TestCase):
                   "claude-config/skills/x/Makefile"]:  # what skills ship beside SKILL.md
             self.assertFalse(F.blocked(p, False), p)
         for p in [".agents/skills/x/state.json", ".agents/skills/x/.mcp.json", ".agents/skills/x/NOTES", ".agents/skills/x/token.txt",
-                  ".agents/skills/x/agents/openai.yaml", ".agents/skills/x/pyproject.toml"]:
+                  ".agents/skills/x/agents/openai.yaml", ".agents/skills/x/pyproject.toml", ".agents/skills/x/README.session",
+                  "p/claude-config/skills/x/Makefile.state.json"]:
             self.assertTrue(F.blocked(p, False), p)
         for p in ["a\nb.md", "id_rsa\n", "notes/x\ty.py", "dir\x7f/a.md"]:  # control characters: Python and RE2 disagree
             self.assertTrue(F.blocked(p), repr(p))
@@ -104,7 +105,8 @@ class Policy(unittest.TestCase):
             self.assertTrue(F.blocked(p), p)
         for p in ["price_history/AAPL.csv", "chat_history/2026.md", "web/node_modules/cookie/index.js",
                   "web/src/cookie/consent.tsx", "web/src/use-cookies.ts", "web/src/cookies.py",
-                  "proj/cookiecutter.json", "k8s/kubeconfig.go", "k8s/kubeconfig_test.py", "talos/talos.md"]:
+                  "proj/cookiecutter.json", "k8s/kubeconfig.go", "k8s/kubeconfig_test.py", "talos/talos.md",
+                  "a/notes copy.md", "a/report 2.pdf", "a/photo (1).jpg", "a/Cookies (\u0661)"]:  # RE2's [0-9] is ASCII, so Python's too
             self.assertFalse(F.blocked(p), p)
         for p in ["cookies/site.json", "Downloads/cookies/youtube.txt", "Library/Cookies/HSTS.plist",
                   "Recipes/Cookies/chocolate chip.md", "web/node_modules/cookies/index.js",  # accepted false positives
@@ -117,6 +119,10 @@ class Policy(unittest.TestCase):
                   "a/cookies.txt~", "a/cookies.zip", "a/k3s.yaml.bak", "a/rke2.yaml.bak", "a/talosconfig.yaml", "a/kubeconfig~",
                   "a/kubeconfig2", "a/kube_config_cluster.yml", "a/id_rsa2", "Backups/cookies.db/000003.log",
                   "x/Safari.binarycookies/data", "yt/www.youtube.com_cookies.txt/netscape", "a/x\ufffd.md", "a/" + "x" * 256,
+                  "a/" + "\ufdfa" * 255,  # 255 characters that NFKC makes 4590
+                  "a/Cookies copy", "a/Cookies 2", "a/Cookies - Copy", "a/Login Data - Copy", "a/Web Data copy", "a/cookies (1).sqlite",
+                  "a/cookies copy.sqlite", "a/cookies.sqlite3", "a/logins (1).json", "a/logins.json.bak", "a/db.kdbx.bak", "a/x.pem.bak",
+                  "a/.netrc.bak", "a/auth.json.bak", "a/terraform.tfvars.bak", "a/.zsh_history.bak", "a/talosconfig2", "a/k3s (1).yaml",
                   "a/cookie-jar.txt", "a/cookies.pkl", "Chrome/Default/Login Data For Account", "Chrome/Default/Cookies-journal",
                   "backup/ｉｄ_ｒｓａ/part1", "Recipes/christmas-cookies.txt", "Downloads/bilibili-cookies.txt", "Downloads/cookies.work.txt",
                   "Firefox/abc.default/cookies.sqlite-wal", ".directory_history/home/u/proj/history",
@@ -541,8 +547,21 @@ class Policy(unittest.TestCase):
         # .agents and claude-config: left out only of copies into storages that run agents
         self.assertIn("- {{(?i)claude-config}}/**", F.rclone_filter()["FilterRule"])
         self.assertNotIn("- {{(?i)claude-config}}/**", F.rclone_filter(agents=False)["FilterRule"])
-        self.assertTrue(F.write_blocked(".agents/x"))
-        self.assertFalse(F.write_blocked(".agents/x", agents=False))
+        self.assertTrue(F.write_blocked(".agents/x"))  # everywhere: renamed on the NAS, a skill folder would show its state
+        nas = F.rclone_filter(agents=False)["FilterRule"]
+        self.assertIn("- {{(?i)library/launchagents}}/**", nas)  # only the agent folders go along
+        self.assertIn("- {{(?i)(\\.agents|claude-config)/skills/([^/]*/)*[^/]*}}", nas)  # and their state does not
+        one = F.rclone_filter(skill=True, plain_levels=1)["FilterRule"]
+        self.assertEqual(sum(1 for r in one if r.startswith("+ /") and "tokeniz" in r), 1)
+        self.assertFalse(any(r.startswith("+ /{{[^/]*}}/{{(?i)(tokeniz") for r in one))
+        base = F.blocklist_fingerprint()
+        for name, val in [("KEY_FILES", re.compile("x")), ("SKILL_DOC", ("md",)), ("SKILL_NAMES", re.compile("x"))]:
+            old = getattr(F, name)
+            setattr(F, name, val)
+            try:
+                self.assertNotEqual(F.blocklist_fingerprint(), base, name)
+            finally:
+                setattr(F, name, old)
         self.assertEqual(F.glob_literal("a{b}[c]*?\\d"), "a\\{b\\}\\[c\\]\\*\\?\\\\d")
 
     def test_name_rules_take_linear_time(self):
@@ -709,6 +728,23 @@ class Policy(unittest.TestCase):
             F.DB.close()
             F.DB = None
 
+    def test_unfinished_jobs_are_loaded_however_many_came_after(self):
+        F.open_db(os.path.join(self.tmp.name, "state", "fh.db"))
+        try:
+            spec = json.dumps({"src": {"s": "nas", "p": "q"}, "dst": {"s": "nas", "p": "r"}, "dir": True})
+            F.DB.execute("INSERT INTO jobs(created,user,op,spec,state,bytes,total) VALUES(1,'t','copy',?,'queued',0,0)", (spec,))
+            for _ in range(60):
+                F.DB.execute("INSERT INTO jobs(created,user,op,spec,state,bytes,total) VALUES(1,'t','copy',?,'done',0,0)", (spec,))
+            F.JOBS.clear()
+            F.load_jobs()
+            self.assertEqual(F.JOBS[1]["state"], "queued")
+        finally:
+            F.JOBS.clear()
+            while not F.QUEUE.empty():
+                F.QUEUE.get_nowait()
+            F.DB.close()
+            F.DB = None
+
     def test_one_job_per_target_and_not_into_itself(self):
         F.STORAGES["nas"]["readonly"] = False
         write(os.path.join(self.tmp.name, "Proj", "sub", "a.md"), "x")
@@ -719,8 +755,20 @@ class Policy(unittest.TestCase):
         F.open_db(os.path.join(self.tmp.name, "state", "fh.db"))
         try:
             F.plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": "Proj"}], "dst": {"s": "nas", "p": "out"}})
-            with self.assertRaises(F.Refused):  # a cancel of the first would delete what the second put there
+            with self.assertRaises(F.Refused):  # a cancel of the first would trash what the second put there
                 F.plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": "proj"}], "dst": {"s": "nas", "p": "out"}})
+            write(os.path.join(self.tmp.name, "other", "x.md"), "x")
+            os.makedirs(os.path.join(self.tmp.name, "out", "Proj"), exist_ok=True)
+            with self.assertRaises(F.Refused):  # below a busy target as well
+                F.plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": "other/x.md"}], "dst": {"s": "nas", "p": "out/Proj"}})
+            write(os.path.join(self.tmp.name, "y1", "Report", "a.md"), "x")
+            write(os.path.join(self.tmp.name, "y2", "report", "b.md"), "x")
+            with self.assertRaises(F.Refused):  # twins in one request are one folder on APFS and NTFS
+                F.plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": "y1/Report"}, {"s": "nas", "p": "y2/report"}],
+                                      "dst": {"s": "nas", "p": "other"}})
+            write(os.path.join(self.tmp.name, "f", "kubeconfigs"), "x")  # a file named like a hidden folder
+            with self.assertRaises(F.Blocked):
+                F.plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": "f/kubeconfigs"}], "dst": {"s": "nas", "p": "other"}})
         finally:
             F.JOBS.clear()
             while not F.QUEUE.empty():
@@ -1082,7 +1130,8 @@ class LocalWrites(unittest.TestCase):
         flt = F.rclone_filter()
         rules = flt["FilterRule"]
         allow = [i for i, r in enumerate(rules) if r.startswith("+ ")]
-        self.assertEqual(len(allow), 2)  # model files, then code/media files: both after every folder rule
+        self.assertEqual(len(allow), 4)  # model files, code/media files, then a skill folder's scripts and plain docs:
+        # all after every folder rule
         self.assertTrue(all(not r.endswith("/**") for r in rules[allow[0]:]))
         self.assertIn("- {{(?i)\\.ssh}}/**", rules)
         self.assertIn("- {{(?i)library/launchagents}}/**", rules)
@@ -1392,11 +1441,19 @@ class Transfers(unittest.TestCase):
                 shutil.rmtree(p) if os.path.isdir(p) else os.unlink(p)
 
     def test_agent_folders_go_along_into_the_nas_only(self):
-        for n in [".agents/skills/x/SKILL.md", ".agents/skills/x/state.json", "claude-config/README.md", "a.md"]:
+        """Their skill state stays behind by the static rules too (what appears after the listing meets only those)."""
+        state = ["state.json", "README.session", "Makefile.state.json", "agents/openai.yaml"]
+        for n in [".agents/skills/x/SKILL.md", ".agents/skills/x/LICENSE", ".agents/skills/x/requirements.txt",
+                  "claude-config/README.md", "a.md"] + [".agents/skills/x/" + n for n in state]:
             write(os.path.join(self.a, "proj", n), "x")
+        kept = [p for p, d in F.kept_entries({"id": 0}, F.STORAGES["a"], "proj", F.rclone_filter(src="proj", agents=False)) if not d]
+        self.assertEqual(sorted(kept), [".agents/skills/x/LICENSE", ".agents/skills/x/SKILL.md", ".agents/skills/x/requirements.txt",
+                                        "a.md", "claude-config/README.md"])
         [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "proj"}], "dst": {"s": "b", "p": ""}}))
         self.assertEqual(job["state"], "done", job.get("error"))
-        self.assertEqual(self.tree(os.path.join(self.b, "proj")), [".agents/skills/x/SKILL.md", "a.md", "claude-config/README.md"])
+        self.assertEqual(self.tree(os.path.join(self.b, "proj")), sorted(kept))
+        with self.assertRaises(F.WriteBlocked):  # but not renamed there: the state would show under the new name
+            F.rename({"s": "b", "p": "proj/.agents", "name": "agents"})
         F.STORAGES["b"]["kind"] = "host"
         try:
             os.makedirs(os.path.join(self.b, "h"))
@@ -1405,6 +1462,27 @@ class Transfers(unittest.TestCase):
             self.assertEqual(self.tree(os.path.join(self.b, "h", "proj")), ["a.md"])
         finally:
             F.STORAGES["b"]["kind"] = "data"
+
+    def test_a_cancel_trashes_the_target_instead_of_deleting_it(self):
+        write(os.path.join(self.b, "photos", "theirs.jpg"), "2")
+        job = {"id": 996, "created_target": True, "spec": {"src": {"s": "a", "p": "photos"}, "dst": {"s": "b", "p": ""}, "dir": True}}
+        self.assertTrue(F.drop_unverified_target(job))
+        self.assertFalse(os.path.exists(os.path.join(self.b, "photos")))
+        self.assertEqual([p for p in self.tree(os.path.join(self.b, ".trash"))], [p for p in self.tree(os.path.join(self.b, ".trash"))
+                                                                                     if p.endswith("photos/theirs.jpg")])
+        self.assertEqual(len(self.tree(os.path.join(self.b, ".trash"))), 1)
+
+    def test_a_finished_count_clears_the_restart_mark(self):
+        write(os.path.join(self.a, "c", "a.md"), "1")
+        os.makedirs(os.path.join(self.b, "cc"))
+        [jid] = F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "c"}], "dst": {"s": "b", "p": "cc"}})
+        self.wait([jid])
+        job = {"id": jid, "op": "copy", "user": "t", "state": "running", "spec": {"src": {"s": "a", "p": "c"}, "dst": {"s": "b", "p": "cc"}, "dir": True,
+                                                              "overwrite": True, "count_restarts": 1}}
+        F.run_transfer(job)
+        self.assertNotIn("count_restarts", job["spec"])
+        with F.DB_LOCK:
+            self.assertNotIn("count_restarts", F.DB.execute("SELECT spec FROM jobs WHERE id=?", (jid,)).fetchone()[0])
 
     def test_a_cancel_while_counting_deletes_nothing(self):
         """The target is this job's only once its copy starts: one made meanwhile by someone else stays."""
@@ -1579,12 +1657,12 @@ class Transfers(unittest.TestCase):
         names = ["WindowsPowerShell./profile.ps1", "WINDOW~1/x.ps1", "WindowsPowerShell /y.ps1", "ctl\nname/a.md",
                  "id_rsa\n", "bell\x07.md", ".envs/.production/.postgres", "kubeconfig/prod.yaml", ".directory_history/u/history",
                  ".env.d/db.conf", "notes.md", "sub/ok.py", "ｔｏｋｅｎ.txt", "API\u00a0Key.txt", "ｓｅｃｒｅｔｓ/x.md",
-                 "ｔｏｋｅｎ*[1].txt", "kubeconﬁg", "Recipes/Cookies/x.md", "ｔｏｋｅｎ{a,b}.txt", "ｔｏｋｅｎ}}x.txt",
+                 "ｔｏｋｅｎ*[1].txt", "nfkc/kubeconﬁg", "Recipes/Cookies/x.md", "ｔｏｋｅｎ{a,b}.txt", "ｔｏｋｅｎ}}x.txt",
                  "ｔｏｋｅｎ\\y.txt"]
         for n in names:
             write(os.path.join(self.a, "Documents", n), "x")
         for n in [".envs/.production/.postgres", "kubeconfig/prod.yaml", ".directory_history/u/history", ".env.d/db.conf",
-                  "ctl\nname/a.md", "ｔｏｋｅｎ.txt", "API\u00a0Key.txt", "ｓｅｃｒｅｔｓ/x.md", "ｔｏｋｅｎ*[1].txt", "kubeconﬁg"]:
+                  "ctl\nname/a.md", "ｔｏｋｅｎ.txt", "API\u00a0Key.txt", "ｓｅｃｒｅｔｓ/x.md", "ｔｏｋｅｎ*[1].txt", "nfkc/kubeconﬁg"]:
             self.assertTrue(F.blocked("Documents/" + n), repr(n))
         ordinary = ["app-2026-12-09T10:30:00.log", "foo_1.2-1~22.04_amd64.deb", "photo~2.jpg", "Acme Ltd./x.md",
                     "web/node_modules/cookie/index.js",
