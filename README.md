@@ -50,6 +50,13 @@ lock in another tab takes effect. Locking clears the financial topics from the b
 without it the financial pages stay locked. `scripts/admin-gate.sh off|on|status` turns the password
 step off or on (ConfigMap `admin-gate`, `ADMIN_GATE`); off means admins see them at once, as before.
 Wrong passwords: 5 per user per 5 min per replica.
+**Passkey** (`backend/passkeys.py`, py_webauthn from `backend/requirements.txt`): after typing the password
+once, the dialog adds a passkey (Google Password Manager, iCloud Keychain, security key); from then on it asks
+for the passkey as soon as it opens, and the password stays as the other way in. User verification (fingerprint,
+face or screen lock) is required, a challenge works once, and adding a passkey always takes the password.
+Public keys and challenges are in filehub's state database (`passkey_store.py`; only dashboard pods reach
+filehub), so with filehub down only the password works. Changing the admin password or session key voids every
+passkey: that is how to revoke a lost one. `PASSKEY_RP_ID` / `PASSKEY_ORIGIN` default to `home.dev.example.com`.
 
 **Cache first.** Every topic snapshot is also kept in `localStorage` (`topic:<build>:<name>`,
 written at most every 2 s), so a reload paints the last known data at once and the stream replaces

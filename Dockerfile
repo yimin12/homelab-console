@@ -24,9 +24,13 @@ RUN go get golang.org/x/net@v0.62.0 github.com/klauspost/compress@v1.20.3 && \
     /out/rclone version | head -1
 
 FROM python:3.13-alpine
-# The backend uses only the standard library: drop pip, setuptools and their vendored packages
+# The backend uses the standard library and, for admin-mode passkeys, py_webauthn (pinned with hashes in
+# backend/requirements.txt). After installing it, drop pip, setuptools and their vendored packages
 # (msgpack, urllib3, …), which only add CVEs to the image. apk upgrade takes Alpine fixes published
 # after the base image was built (busybox and openssl HIGH CVEs blocked the 2026-12-06 deploy).
+COPY backend/requirements.txt /tmp/requirements.txt
+RUN python3 -m pip install -q --no-cache-dir --only-binary=:all: --require-hashes -r /tmp/requirements.txt && \
+    python3 -c "import webauthn" && rm /tmp/requirements.txt
 RUN python3 -m pip uninstall -y -q pip setuptools wheel 2>/dev/null; \
     rm -rf /usr/local/lib/python3.*/ensurepip /usr/local/lib/python3.*/site-packages/pip* \
            /usr/local/lib/python3.*/site-packages/setuptools* /usr/local/bin/pip* && \

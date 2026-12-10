@@ -1,10 +1,13 @@
-// Admin mode: the password dialog that unlocks the financial pages, and the sidebar button that
+// Admin mode: the passkey / password dialog that unlocks the financial pages, and the sidebar button that
 // opens it (or locks again). No username: the Authentik login already says who is asking.
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { AnimatePresence, motion } from "motion/react";
 import { spring } from "../lib/motion";
-import { ADMIN_EVENT, lockAdmin, showAdminUnlock, unlockAdmin, useAdmin } from "../lib/admin";
+import {
+  ADMIN_EVENT, addPasskey, lockAdmin, passkeyOptions, passkeySupported, preparePasskey, showAdminUnlock, unlockAdmin,
+  unlockWithPasskey, useAdmin,
+} from "../lib/admin";
 import { navigate, usePage } from "../lib/router";
 import { IconLock, IconUnlock } from "./icons";
 
@@ -13,12 +16,49 @@ export function AdminDialog() {
   const [pw, setPw] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [passkey, setPasskey] = useState<PublicKeyCredentialRequestOptionsJSON | null>(null);
+  const [add, setAdd] = useState(false); // after the password, also add a passkey
+  const [adding, setAdding] = useState<PublicKeyCredentialCreationOptionsJSON | null>(null); // second step
+  const sheet = useRef<AbortController | null>(null); // the browser's passkey sheet, while it is open
+  const round = useRef(0); // answers that arrive after the dialog closed or reopened are dropped
+
+  const close = () => {
+    round.current++;
+    sheet.current?.abort();
+    setOpen(false);
+  };
+
+  const usePasskey = async (options: PublicKeyCredentialRequestOptionsJSON) => {
+    const mine = round.current;
+    sheet.current?.abort();
+    const ctl = (sheet.current = new AbortController());
+    setErr(null);
+    const msg = await unlockWithPasskey(options, ctl.signal);
+    if (mine !== round.current || ctl !== sheet.current) return;
+    if (msg === null) return close();
+    if (!msg) return; // dismissed: the same options still work for the button
+    setErr(msg);
+    const next = await passkeyOptions(); // that challenge is spent
+    if (mine === round.current) setPasskey(next);
+  };
 
   useEffect(() => {
-    const show = () => {
+    const show = async () => {
+      const mine = ++round.current;
+      sheet.current?.abort();
       setPw("");
       setErr(null);
+      setBusy(false);
+      setPasskey(null);
+      setAdding(null);
+      setAdd(false);
       setOpen(true);
+      if (!passkeySupported()) return;
+      const options = await passkeyOptions();
+      if (mine !== round.current) return;
+      setPasskey(options);
+      setAdd(!options);
+      if (options) usePasskey(options); // ask at once: one touch, nothing to type
     };
     window.addEventListener(ADMIN_EVENT, show);
     return () => window.removeEventListener(ADMIN_EVENT, show);
@@ -27,16 +67,38 @@ export function AdminDialog() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (busy || !pw) return;
+    const mine = round.current;
+    sheet.current?.abort();
     setBusy(true);
+    setErr(null);
     const msg = await unlockAdmin(pw);
+    // Fetched now, so that the button of the second step opens the browser's sheet at once.
+    const next = !msg && add && passkeySupported() ? await preparePasskey(pw) : null;
+    if (mine !== round.current) return;
     setBusy(false);
     setPw("");
     if (msg) setErr(msg);
-    else setOpen(false);
+    else if (next?.options) setAdding(next.options);
+    else close(); // unlocked; a passkey that could not be prepared can be added next time
   };
 
+  const enroll = async () => {
+    if (busy || !adding) return;
+    const mine = round.current;
+    setBusy(true);
+    setErr(null);
+    const msg = await addPasskey(adding);
+    if (mine !== round.current) return;
+    setBusy(false);
+    if (msg) setErr(msg);
+    else close();
+  };
+
+  const primary = "rounded-md bg-violet/80 px-4 py-1.5 text-[13px] font-semibold text-[#0b0817] hover:bg-violet disabled:opacity-40";
+  const secondary = "rounded-md px-3 py-1.5 text-[13px] text-muted hover:bg-white/5 hover:text-ink";
+
   return (
-    <Dialog.Root open={open} onOpenChange={setOpen}>
+    <Dialog.Root open={open} onOpenChange={(o) => !o && close()}>
       <AnimatePresence>
         {open && (
           <Dialog.Portal forceMount>
@@ -53,20 +115,39 @@ export function AdminDialog() {
               >
                 <form onSubmit={submit} className="card flex flex-col gap-4 bg-[#140f2a]/95 p-5">
                   <Dialog.Title className="flex items-center gap-2 text-[15px] font-semibold text-ink">
-                    <IconLock size={18} className="text-violet" />管理员模式
+                    <IconLock size={18} className="text-violet" />{adding ? "添加 passkey" : "管理员模式"}
                   </Dialog.Title>
-                  <p className="text-[12.5px] text-muted">信用卡、Financial Brain 这些财务信息只在管理员模式下显示。</p>
-                  <input type="password" autoFocus autoComplete="current-password" aria-label="管理员密码" placeholder="管理员密码"
-                    value={pw} onChange={(e) => setPw(e.target.value)}
-                    className="h-11 rounded-md border border-line bg-white/[0.04] px-3 text-[14px] text-ink outline-none placeholder:text-faint focus:border-violet/60" />
-                  {err && <span role="alert" className="text-[12.5px] text-red">{err}</span>}
-                  <div className="flex justify-end gap-2">
-                    <Dialog.Close className="rounded-md px-3 py-1.5 text-[13px] text-muted hover:bg-white/5 hover:text-ink">取消</Dialog.Close>
-                    <button type="submit" disabled={busy || !pw}
-                      className="rounded-md bg-violet/80 px-4 py-1.5 text-[13px] font-semibold text-[#0b0817] hover:bg-violet disabled:opacity-40">
-                      {busy ? "验证中…" : "解锁"}
-                    </button>
-                  </div>
+                  {adding ? (
+                    <>
+                      <p className="text-[12.5px] text-muted">已经解锁。添加一个 passkey（可以存进 Google 密码管理器），下次不用输密码。</p>
+                      {err && <span role="alert" className="text-[12.5px] text-red">{err}</span>}
+                      <div className="flex justify-end gap-2">
+                        <Dialog.Close className={secondary}>以后再说</Dialog.Close>
+                        <button type="button" autoFocus onClick={enroll} disabled={busy} className={primary}>{busy ? "添加中…" : "添加"}</button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-[12.5px] text-muted">信用卡、Financial Brain 这些财务信息只在管理员模式下显示。</p>
+                      {passkey && (
+                        <button type="button" onClick={() => usePasskey(passkey)} className={`h-11 ${primary}`}>用 passkey 解锁</button>
+                      )}
+                      <input type="password" autoFocus autoComplete="current-password" aria-label="管理员密码" placeholder={passkey ? "或者输入管理员密码" : "管理员密码"}
+                        value={pw} onChange={(e) => setPw(e.target.value)}
+                        className="h-11 rounded-md border border-line bg-white/[0.04] px-3 text-[14px] text-ink outline-none placeholder:text-faint focus:border-violet/60" />
+                      {passkeySupported() && (
+                        <label className="flex items-center gap-2 text-[12.5px] text-muted">
+                          <input type="checkbox" checked={add} onChange={(e) => setAdd(e.target.checked)} className="accent-violet" />
+                          解锁后添加 passkey
+                        </label>
+                      )}
+                      {err && <span role="alert" className="text-[12.5px] text-red">{err}</span>}
+                      <div className="flex justify-end gap-2">
+                        <Dialog.Close className={secondary}>取消</Dialog.Close>
+                        <button type="submit" disabled={busy || !pw} className={primary}>{busy ? "验证中…" : "解锁"}</button>
+                      </div>
+                    </>
+                  )}
                 </form>
               </motion.div>
             </Dialog.Content>

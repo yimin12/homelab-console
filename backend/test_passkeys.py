@@ -1,0 +1,236 @@
+"""Admin mode with a passkey, end to end: the real app and the real filehub store over HTTP, and a
+software authenticator that signs like a browser would."""
+import hashlib
+import json
+import os
+import shutil
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from unittest import mock
+
+import cbor2
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from webauthn.helpers import base64url_to_bytes, bytes_to_base64url as b64
+
+import app
+import filehub
+import passkey_store
+import passkeys
+
+RP, ORIGIN = "home.dev.example.com", "https://home.dev.example.com"
+UP, UV, AT = 0x01, 0x04, 0x40
+
+
+class Authenticator:
+    def __init__(self):
+        self.key = ec.generate_private_key(ec.SECP256R1())
+        self.id = os.urandom(32)
+
+    def client_data(self, kind, options, origin):
+        return json.dumps({"type": kind, "challenge": options["challenge"], "origin": origin}).encode()
+
+    def auth_data(self, rp, flags, count):
+        return hashlib.sha256(rp.encode()).digest() + bytes([flags]) + count.to_bytes(4, "big")
+
+    def create(self, options, origin=ORIGIN, rp=RP, flags=UP | UV):
+        n = self.key.public_key().public_numbers()
+        cose = cbor2.dumps({1: 2, 3: -7, -1: 1, -2: n.x.to_bytes(32, "big"), -3: n.y.to_bytes(32, "big")})
+        data = self.auth_data(rp, flags | AT, 0) + bytes(16) + len(self.id).to_bytes(2, "big") + self.id + cose
+        return {"id": b64(self.id), "rawId": b64(self.id), "type": "public-key",
+                "response": {"clientDataJSON": b64(self.client_data("webauthn.create", options, origin)),
+                             "attestationObject": b64(cbor2.dumps({"fmt": "none", "attStmt": {}, "authData": data}))}}
+
+    def get(self, options, origin=ORIGIN, rp=RP, flags=UP | UV, count=0):
+        client, data = self.client_data("webauthn.get", options, origin), self.auth_data(rp, flags, count)
+        sig = self.key.sign(data + hashlib.sha256(client).digest(), ec.ECDSA(hashes.SHA256()))
+        return {"id": b64(self.id), "rawId": b64(self.id), "type": "public-key",
+                "response": {"clientDataJSON": b64(client), "authenticatorData": b64(data), "signature": b64(sig)}}
+
+
+class Passkeys(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.saved_db = filehub.DB
+        filehub.open_db(os.path.join(cls.tmp, "fh.db"))
+        cls.servers = [filehub.Server(("127.0.0.1", 0), filehub.Handler), app.Server(("127.0.0.1", 0), app.Handler)]
+        for s in cls.servers:
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        cls.store, cls.port = (s.server_address[1] for s in cls.servers)
+
+    @classmethod
+    def tearDownClass(cls):
+        for s in cls.servers:
+            s.shutdown()
+            s.server_close()
+        filehub.DB.close()
+        filehub.DB = cls.saved_db
+        shutil.rmtree(cls.tmp)
+
+    def setUp(self):
+        for p in (mock.patch.object(app, "ADMIN_PASSWORD", "pw-for-tests"), mock.patch.object(app, "ADMIN_GATE", True),
+                  mock.patch.object(app, "ADMIN_SESSION_KEY", b"k" * 32), mock.patch.object(app, "DEV_NO_AUTH", False),
+                  mock.patch.object(passkeys, "STORE", f"http://127.0.0.1:{self.store}"),
+                  mock.patch.object(passkeys, "RP_ID", RP), mock.patch.object(passkeys, "ORIGIN", ORIGIN)):
+            p.start()
+            self.addCleanup(p.stop)
+        app._ADMIN_FAILS.clear()
+        filehub.DB.execute("DELETE FROM passkeys")
+        filehub.DB.execute("DELETE FROM passkey_challenges")
+
+    def post(self, step, body=None, user="alice", groups="homelab-admins", raw=None):
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/admin/passkey/{step}", method="POST",
+            data=raw if raw is not None else json.dumps(body or {}).encode(),
+            headers={"X-Authentik-Username": user, "X-Authentik-Groups": groups, "X-Requested-With": "dashboard",
+                     "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, json.loads(r.read()), r.headers.get("Set-Cookie")
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read()), e.headers.get("Set-Cookie")
+
+    def enroll(self, user="alice"):
+        auth = Authenticator()
+        options = self.post("register-options", {"password": "pw-for-tests"}, user=user)[1]["options"]
+        self.assertEqual(self.post("register", {"credential": auth.create(options)}, user=user)[0], 200)
+        return auth
+
+    def login_options(self, **kw):
+        return self.post("options", **kw)[1]["options"]
+
+    def assert_refused(self, credential, **kw):
+        code, _, cookie = self.post("unlock", {"credential": credential}, **kw)
+        self.assertEqual((code, cookie), (401, None))
+
+    def test_register_then_unlock(self):
+        self.assertIsNone(self.login_options())
+        auth = self.enroll()
+        options = self.login_options()
+        self.assertEqual((options["rpId"], options["userVerification"]), (RP, "required"))
+        self.assertEqual([c["id"] for c in options["allowCredentials"]], [b64(auth.id)])
+        code, out, cookie = self.post("unlock", {"credential": auth.get(options)})
+        self.assertEqual((code, out["unlocked"]), (200, True))
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=Strict", cookie)
+        self.assertGreater(app.admin_until("alice", cookie.split(";")[0]), time.time())
+
+    def test_a_signature_works_once(self):
+        auth = self.enroll()
+        credential = auth.get(self.login_options())
+        self.assertEqual(self.post("unlock", {"credential": credential})[0], 200)
+        self.assert_refused(credential)
+
+    def test_wrong_origin_site_or_unverified_user(self):
+        auth = self.enroll()
+        for wrong in ({"origin": "https://evil.example.com"}, {"rp": "evil.example.com"}, {"flags": UP}, {"flags": UV}):
+            self.assert_refused(auth.get(self.login_options(), **wrong))
+
+    def test_unknown_key_forged_challenge_and_garbage(self):
+        auth = self.enroll()
+        self.assert_refused(Authenticator().get(self.login_options()))
+        stranger = Authenticator()
+        stranger.id = auth.id  # right id, wrong private key
+        self.assert_refused(stranger.get(self.login_options()))
+        self.assert_refused(auth.get({"challenge": b64(os.urandom(32))}))
+        for junk in (None, 5, "x", [], {}, {"id": b64(auth.id)}, {"id": b64(auth.id), "response": 5},
+                     {"id": b64(auth.id), "response": {"clientDataJSON": "!!"}},
+                     {"id": b64(auth.id), "response": {"clientDataJSON": b64(b"[1]")}}):
+            self.assert_refused(junk)
+        self.assertEqual(self.post("unlock", raw=b"[1]")[0], 400)
+        self.assertEqual(self.post("nothing")[0], 404)
+
+    def test_expired_challenge(self):
+        auth = self.enroll()
+        options = self.login_options()
+        filehub.DB.execute("UPDATE passkey_challenges SET expires=?", (int(time.time()) - 1,))
+        self.assert_refused(auth.get(options))
+
+    def test_adding_a_passkey_needs_the_password(self):
+        auth = Authenticator()
+        self.assertEqual(self.post("register-options", {"password": "nope"})[0], 401)
+        self.assertEqual(self.post("register-options", {})[0], 400)
+        self.assertEqual(self.post("register", {"credential": auth.create({"challenge": b64(os.urandom(32))})})[0], 400)
+        self.enroll()
+        # a login challenge (issued without the password) cannot register anything
+        self.assertEqual(self.post("register", {"credential": auth.create(self.login_options())})[0], 400)
+        self.assertEqual(len(self.login_options()["allowCredentials"]), 1)
+
+    def test_registration_checks_origin_and_user_verification(self):
+        for wrong in ({"origin": "https://evil.example.com"}, {"flags": UP}):
+            options = self.post("register-options", {"password": "pw-for-tests"})[1]["options"]
+            self.assertEqual(self.post("register", {"credential": Authenticator().create(options, **wrong)})[0], 400)
+        self.assertIsNone(self.login_options())
+
+    def test_wrong_passwords_are_limited_here_too(self):
+        for _ in range(app.ADMIN_TRIES):
+            self.post("register-options", {"password": "nope"})
+        self.assertEqual(self.post("register-options", {"password": "pw-for-tests"})[0], 429)
+
+    def test_a_passkey_belongs_to_one_user(self):
+        auth = self.enroll()
+        self.assertIsNone(self.login_options(user="bob"))
+        self.assert_refused(auth.get(self.login_options()), user="bob")
+        options = self.post("register-options", {"password": "pw-for-tests"}, user="bob")[1]["options"]
+        self.assertEqual(self.post("register", {"credential": auth.create(options)}, user="bob")[0], 400)
+        self.assertEqual(self.post("unlock", {"credential": auth.get(self.login_options())})[0], 200)
+
+    def test_a_new_password_retires_the_passkeys(self):
+        auth = self.enroll()
+        credential = auth.get(self.login_options())
+        with mock.patch.object(app, "ADMIN_PASSWORD", "another"):
+            self.assertIsNone(self.login_options())
+            self.assert_refused(credential)
+
+    def test_only_admins(self):
+        auth = self.enroll()
+        credential = auth.get(self.login_options())
+        for step, body in (("options", {}), ("unlock", {"credential": credential}),
+                           ("register-options", {"password": "pw-for-tests"}), ("register", {})):
+            code, _, cookie = self.post(step, body, groups="users")
+            self.assertEqual((code, cookie), (403, None), step)
+
+    def test_without_filehub_or_the_library_it_stays_locked(self):
+        auth = self.enroll()
+        credential = auth.get(self.login_options())
+        for broken in (mock.patch.object(passkeys, "STORE", "http://127.0.0.1:1"),
+                       mock.patch.object(passkeys, "webauthn", None)):
+            with broken:
+                code, _, cookie = self.post("unlock", {"credential": credential})
+                self.assertEqual((code, cookie), (503, None))
+                self.assertEqual(self.post("options")[0], 503)
+
+    def test_not_configured(self):
+        with mock.patch.object(app, "ADMIN_SESSION_KEY", b""):
+            self.assertEqual(self.post("options")[0], 503)
+
+    def test_the_file_page_has_no_way_to_the_store(self):
+        self.assertNotIn("/passkeys/add", app.Handler.FILES_WRITES)
+        for path in ("/api/files/passkeys/add", "/api/files/passkeys/list"):
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}{path}", data=b"{}", method="POST",
+                headers={"X-Authentik-Username": "alice", "X-Authentik-Groups": "homelab-admins",
+                         "X-Requested-With": "dashboard", "Content-Type": "application/json"})
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(req, timeout=5)
+            self.assertEqual(e.exception.code, 404)
+
+    def test_store_keeps_its_limits(self):
+        lock, db = filehub.DB_LOCK, filehub.DB
+        for i in range(passkey_store.MAX_CHALLENGES + 3):
+            passkey_store.handle(db, lock, "challenge", {"user": "u", "purpose": "login", "challenge": f"c{i}"})
+        self.assertEqual(db.execute("SELECT count(*) FROM passkey_challenges").fetchone()[0], passkey_store.MAX_CHALLENGES)
+        for i in range(passkey_store.MAX_KEYS + 3):
+            passkey_store.handle(db, lock, "add", {"user": "u", "id": f"k{i}", "public_key": "p", "sign_count": 0, "pw": "f"})
+        keys = passkey_store.handle(db, lock, "list", {"user": "u"})[1]["keys"]
+        self.assertEqual(len(keys), passkey_store.MAX_KEYS)
+        self.assertNotIn("k0", [k["id"] for k in keys])
+
+
+if __name__ == "__main__":
+    unittest.main()
