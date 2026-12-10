@@ -9,6 +9,7 @@
                                  then a new event whenever a topic's data changes
   GET /api/context/...           AI page 上下文 card: proxy to context-api's admin API (admins)
   POST /api/context/items/<id>/ops, /api/context/ops/<id>/cancel   queue or cancel an edit/delete (admins)
+  POST /api/context/ask           问 skill: which tool + skill fit a need (context-api's advisor; admins, read only)
   GET /api/media/item?s=&p=      文件 page: the Jellyfin item of a nas-media video (admins)
   GET /api/media/hls/<id>/<sub>  文件 page: Jellyfin's HLS transcode of that item, proxied (admins)
   GET /api/brokers/status        股票 page 券商登录: which brokers can be logged in to again (admin mode)
@@ -209,7 +210,7 @@ def agents_call(method, path, user="dashboard", body=None):
         return 502, b'{"error":"agents hub unreachable"}', "application/json"
 
 
-def context_call(method, path, body=None):
+def context_call(method, path, body=None, timeout=30):
     """Forward to context-api's admin API. Callers are admins only (the index holds personal memories).
     Returns (status, bytes); the answer is always served as JSON."""
     if not CONTEXT_TOKEN:
@@ -217,7 +218,7 @@ def context_call(method, path, body=None):
     req = urllib.request.Request(CONTEXT_URL + path, method=method, data=body,
                                  headers={"X-Ctx-Token": CONTEXT_TOKEN, "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, r.read()
     except urllib.error.HTTPError as err:
         try:
@@ -1044,6 +1045,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not self.files_admin():
                 return
             return self.obsidian_open(body)
+        if path == "/api/context/ask":
+            # 问 skill: reads the index and asks a model, changes nothing, so the group is enough (no admin
+            # mode). Only the question goes on; who asked comes from Authentik. The local model may take a while
+            # and Haiku is the fallback after it, hence the long timeout.
+            if not self.context_admin():
+                return
+            try:
+                payload = json.loads(body or b"{}")
+            except ValueError:
+                return self.send(400, b'{"error":"bad body"}')
+            q = payload.get("question") if isinstance(payload, dict) else None
+            if not isinstance(q, str) or not 1 <= len(q.strip()) <= 2000:
+                return self.send(400, '{"error":"问题要 1–2000 个字"}'.encode())
+            code, out = context_call("POST", "/api/admin/ask", json.dumps({"question": q, "actor": user["username"]}).encode(),
+                                     timeout=90)
+            return self.send(code, out)
         if CONTEXT_POST_RE.fullmatch(path):
             # Editing CLAUDE.md, skills or agents changes the instructions of agents with shell access on
             # every host: writes need admin mode (the password gate), like the financial pages.

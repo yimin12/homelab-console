@@ -152,6 +152,7 @@ time since the last event, the clock and the user.
 cd backend && DEV_NO_AUTH=1 PORT=18931 python3 app.py     # API on :18931, no auth
 cd web && pnpm install && pnpm dev                       # Vite on :5173, proxies /api
 python3 -m unittest discover -s backend -p "test_*.py"   # backend tests
+cd web && pnpm test                                      # web unit tests (node --test, e.g. the 上下文 list layout)
 ```
 
 Home page browser checks (`web/tests/home-qa.cjs`, on the Mac mini): build `web/` first. They start

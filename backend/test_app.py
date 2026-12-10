@@ -399,6 +399,37 @@ class ContextProxy(Base):
         self.assertEqual(ContextProxy.seen[-1]["path"], "/api/admin/ops/9/cancel")
         self.assertEqual(ContextProxy.seen[-1]["body"], {"actor": "alice"})
 
+    def test_ask_admins_only_read_only(self):
+        ContextProxy.seen.clear()
+        self.assertEqual(self.req("POST", "/api/context/ask", {"question": "转笔记"}, groups="users")[0], 403)
+        self.assertEqual(ContextProxy.seen, [])
+        saved = app.ADMIN_GATE
+        app.ADMIN_GATE = True  # admin mode is on and not unlocked: asking still works (it changes nothing)
+        self.addCleanup(setattr, app, "ADMIN_GATE", saved)
+        code, ctype, _ = self.req("POST", "/api/context/ask", {"question": "把 B 站课程转成中文笔记", "actor": "mallory",
+                                                               "model": "x"})
+        self.assertEqual((code, ctype), (200, "application/json"))
+        s = ContextProxy.seen[-1]
+        self.assertEqual((s["method"], s["path"], s["token"]), ("POST", "/api/admin/ask", "ctx-tok"))
+        self.assertEqual(s["body"], {"question": "把 B 站课程转成中文笔记", "actor": "alice"})
+        for bad in ({"question": ""}, {"question": "x" * 2001}, {"question": 3}, []):
+            self.assertEqual(self.req("POST", "/api/context/ask", bad)[0], 400, bad)
+        self.assertEqual(len(ContextProxy.seen), 1)
+
+    def test_ask_needs_same_origin_header(self):
+        r = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/context/ask", method="POST",
+                                   data=b'{"question":"q"}', headers={"X-Authentik-Username": "alice",
+                                                                      "X-Authentik-Groups": "homelab-admins",
+                                                                      "Content-Type": "application/json"})
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            urllib.request.urlopen(r, timeout=5)
+        self.assertEqual(cm.exception.code, 403)
+
+    def test_ask_timeout_is_long(self):
+        with mock.patch.object(app, "context_call", return_value=(200, b"{}")) as cc:
+            self.req("POST", "/api/context/ask", {"question": "q"})
+        self.assertEqual(cc.call_args.kwargs.get("timeout"), 90)
+
     def test_not_configured(self):
         saved = app.CONTEXT_TOKEN
         app.CONTEXT_TOKEN = ""
