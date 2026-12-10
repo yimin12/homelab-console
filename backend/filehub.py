@@ -384,8 +384,9 @@ WRITE_BLOCKED_FILES = re.compile(
     r"\.vimrc|\.gvimrc|\.exrc|\.tmux\.conf|\.inputrc|\.wgetrc|\.curlrc|\.zshenv|\.zlogin|\.mkshrc|\.kshrc|\.cshrc|\.tcshrc|"
     r"\.condarc|\.pythonrc(\.py)?|\.irbrc|\.?lesskey|\.mailcap|authorized_keys2?|environment|rc|crontab|"
     r"\.bash_aliases|\.bash_functions|\.aliases|\.zshrc\.local|\.zprofile\.local|usercustomize\.py|sitecustomize\.py|"
-    # agents read these as instructions; edited through the 上下文 list (admin mode) or on the host (code-review 2026-12-10)
-    r"claude\.md|claude\.local\.md|agents\.md|\.mcp\.json|\.wezterm\.lua|direnvrc)$", re.I)
+    r"\.wezterm\.lua|direnvrc)$", re.I)
+# Not here: CLAUDE.md, AGENTS.md, .mcp.json. This list also leaves names out of every folder copy, and a project
+# backup without its CLAUDE.md is worse than the risk (Fable 2026-12-10); writable on the file page as on main.
 # Python runs *.pth files only from site-packages (any venv); elsewhere .pth is a PyTorch checkpoint.
 PTH_DIRS = ("site-packages", "dist-packages")
 
@@ -1238,7 +1239,7 @@ def new_job(user, op, spec):
     return job
 
 
-RESUME_MAX_AGE = 3 * 86400  # a job interrupted by a restart resumes if it was started within this
+RESUME_MAX_AGE = 3 * 86400  # a job interrupted by a restart resumes if it was created within this
 
 
 def load_jobs():
@@ -1251,7 +1252,10 @@ def load_jobs():
         job = dict(zip(("id", "created", "user", "op", "spec", "state", "phase", "error", "bytes", "total", "started", "finished",
                         "left_out", "left_out_min"), r))
         job["spec"] = json.loads(job["spec"])
-        JOBS[job["id"]] = job
+        with JOBS_LOCK:
+            if job["id"] in JOBS:  # a retry after a failed start: jobs made since are running already
+                continue
+            JOBS[job["id"]] = job
         if job["state"] == "running" and job.get("phase") == "count" and job["spec"].get("count_restarts"):
             # interrupted while listing a second time: the listing may be what restarts us (a deploy is once)
             msg = "文件服务在列出源文件夹时重启了，任务停在这里：请重新开始" + ("；目标里留着之前复制的一部分" if job.get("bytes") else "")
@@ -1269,7 +1273,8 @@ def load_jobs():
                 print(f"load job {job['id']}: {e!r}", flush=True)
         if job["state"] in ("queued", "running") and job["spec"].get("cancel"):  # cancelled, then restarted (code-review)
             job.update(state="cancelled", phase=None, finished=int(time.time()),
-                       error="已取消（取消后文件服务重启了：目标里可能留有未校验的部分副本）")
+                       error="已取消（取消后文件服务重启了：" + ("目标和来源可能各留一部分，请两边都检查）" if job["op"] == "move"
+                                                         else "目标里可能留有未校验的部分副本）"))
             save_final(job)
             sp = job["spec"]
             audit(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "cancelled", sp["dst"]["s"], sp["dst"]["p"], job["error"])
@@ -1285,8 +1290,10 @@ def load_jobs():
             job.update(state="queued", phase=None, resumed=True)
             save_final(job)  # a second restart before a worker takes it finds it queued, not "running" (Fable)
             QUEUE.put(job["id"])
+    JOBS_LOADED[0] = True
 
 
+JOBS_LOADED = [False]  # load_jobs() has run; flush_loop tries again after a start the database refused (Fable)
 FAILED_SHOWN_S = 86400  # failed and cancelled jobs leave the list after a day (user, 2026-11-08); 操作日志 keeps them
 
 
@@ -1852,7 +1859,7 @@ def run_transfer(job):
     if job.get("resumed") and job["op"] == "move" and kind_of(s1, src) is None and kind_of(s2, dst):
         return  # moved before the restart; only the job's state was not saved
     check_no_links(s1, src, want_dir=is_dir)
-    back = job["op"] == "move" and s1["id"] == s2["id"] and trash_origin(src) == dst  # put back where it was (as planned)
+    back = job["op"] == "move" and s1["id"] == s2["id"] and trash_origin(s1, src) == dst  # put back where it was (as planned)
     if write_blocked(dst) or (not back and forms_write_blocked(s1, src, dst)):
         raise WriteBlocked(SKILL_WRITE_MSG if skill_write(dst) else WRITE_BLOCKED_MSG)
     if exposes_blocked(s1, src, dst):
@@ -2078,7 +2085,7 @@ def _plan_transfer(user, body):
             target = (dst_dir + "/" + name).lstrip("/")
             if blocked(target, k == "dir", home=is_home(s2), pool=is_pool(s2)):
                 raise Blocked("blocked path")
-            back = op == "move" and s1["id"] == s2["id"] and trash_origin(src) == target  # put back where it was
+            back = op == "move" and s1["id"] == s2["id"] and trash_origin(s1, src) == target  # put back where it was
             if write_blocked(target) or (not back and forms_write_blocked(s1, src, target)):
                 raise WriteBlocked(SKILL_WRITE_MSG if skill_write(target) else WRITE_BLOCKED_MSG)
             if exposes_blocked(s1, src, target):
@@ -2163,12 +2170,12 @@ TRASH_CHECKED = {}  # storage -> time the trash folder was last found real
 TRASH_CHECK_S = 30
 
 
-def trash_origin(rel):
+def trash_origin(s, rel):
     """Where an item in the trash was deleted from (.trash/<batch>/<rel> -> <rel>), or None. Putting it back there
     puts back only what was there (nothing writes into the trash), so a folder holding .config/tmux or
     .local/share/nvim may go back (code-review 2026-12-10: deleting ~/.local/share was one-way)."""
     parts = rel.split("/", 2)
-    if len(parts) == 3 and disk_key(parts[0]) == TRASH and TRASH_BATCH.match(parts[1]):
+    if len(parts) == 3 and in_trash(parts[0], s) and TRASH_BATCH.match(parts[1]):  # ".Trash" on ext4 is not it (Fable)
         return parts[2]
     return None
 
@@ -2270,6 +2277,8 @@ def flush_loop():
         try:
             if not DB_READY[0] and DB is not None:  # a start on a full or read-only volume (code-review 2026-12-10)
                 setup_db()
+            if DB_READY[0] and not JOBS_LOADED[0]:
+                load_jobs()
             flush_unsaved()
         except Exception as e:  # noqa: BLE001
             print(f"flush: {e!r}", flush=True)
@@ -2984,11 +2993,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send_json(502, {"ok": False, "error": no_roots(str(e))[:300] or "读取失败"})
             if rel and blocked(rel, is_dir=True, home=is_home(s), pool=is_pool(s)):  # "kubeconfigs/": as /list (code-review)
                 return self.send_json(404, {"ok": False, "error": "不存在"})
+            if IDX is None:
+                return self.send_json(503, {"ok": False, "error": "搜索索引不可用（状态卷只读或已满）"})
             sp = IDX.space(s["id"], rel)
             sp["items"] = [i for i in sp.get("items", []) if not index_blocked(i["path"], i.get("dir", False), s)]
             sp["largest"] = [i for i in sp.get("largest", []) if not index_blocked(i["path"], False, s)]
             return self.send_json(200, {"ok": True, "space": sp})
         if url.path == "/index":
+            if IDX is None:
+                return self.send_json(503, {"ok": False, "error": "搜索索引不可用（状态卷只读或已满）"})
             return self.send_json(200, {"ok": True, "runs": IDX.status(), "running": sorted(INDEXING)})
         if url.path == "/audit":
             before = q.get("before", "")
@@ -3303,7 +3316,8 @@ def main():
         threading.Thread(target=job_worker, daemon=True).start()
     threading.Thread(target=purge_loop, daemon=True).start()
     threading.Thread(target=flush_loop, daemon=True).start()
-    threading.Thread(target=index_loop, daemon=True).start()
+    if IDX is not None:  # none on a read-only or full volume: no indexing until a restart (Fable 2026-12-10)
+        threading.Thread(target=index_loop, daemon=True).start()
     print(f"filehub: {len(STORAGES)} storages on :{PORT}", flush=True)
     Server(("0.0.0.0", PORT), Handler).serve_forever()
 
