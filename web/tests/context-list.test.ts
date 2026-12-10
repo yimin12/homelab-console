@@ -41,11 +41,31 @@ test("blocked files and files without a sha are never merged", () => {
   assert.equal(g.find((x) => x.kind === "instructions")!.rows.length, 2);
 });
 
-test("a pending op on any copy shows on the merged row", () => {
+test("a copy with a waiting edit keeps its own row", () => {
   const items = [it("mbp", "skill", "a", "s"), it("orca01", "skill", "a", "s", 0, { pending_op: { id: 9, action: "delete" } })];
-  const row = organize(items, true)[0].rows[0];
-  assert.equal(row.item.host, "mbp");
-  assert.deepEqual(row.item.pending_op, { id: 9, action: "delete" });
+  const rows = organize(items, true)[0].rows;
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.find((r) => r.item.host === "orca01")!.item.pending_op, { id: 9, action: "delete" });
+  assert.equal(rows.find((r) => r.item.host === "mbp")!.item.pending_op, null);
+});
+
+test("copies differing in scope or read-only flag, or on the same host, are not merged", () => {
+  const items = [
+    it("mbp", "agent", "reviewer", "s", 0, { scope: "project-a" }),
+    it("mbp", "agent", "reviewer", "s", 0, { scope: "project-b" }),
+    it("mbp", "skill", "x", "t", 0, { scope: "global", readonly: true }),
+    it("orca01", "skill", "x", "t", 0, { scope: "global", readonly: false }),
+    it("mbp", "skill", "y", "u", 0, { scope: "global" }),
+    it("mbp", "skill", "y", "u", 0, { scope: "global" }),
+    it("orca01", "skill", "y", "u", 0, { scope: "global" }),
+  ];
+  const g = organize(items, true);
+  assert.equal(g.find((x) => x.kind === "agent")!.rows.length, 2);
+  const skills = g.find((x) => x.kind === "skill")!.rows;
+  assert.equal(skills.filter((r) => r.item.name === "x").length, 2);
+  const y = skills.filter((r) => r.item.name === "y");
+  assert.equal(y.length, 2);  // the second mbp copy stays separate; orca01 merges into the first
+  assert.deepEqual(y.map((r) => r.hosts.length).sort(), [1, 2]);
 });
 
 test("groups in category order; inside, resident tokens desc then name", () => {

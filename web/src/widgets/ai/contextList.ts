@@ -1,12 +1,13 @@
 // 上下文 list layout, kept free of React so web/tests/context-list.test.ts can run it under plain node.
 //
-// In the 全部主机 view an item that is identical on several hosts (same kind, name and sha) is one row with a chip
-// per host; the row opens the copy on the first host in HOST_ORDER (mbp first). Every view groups rows by
+// In the 全部主机 view an item that is identical on several hosts (same kind, name, sha, scope and read-only flag)
+// is one row with a chip per host; the row opens the copy on the first host in HOST_ORDER (mbp first). Copies on
+// the same host, and a copy with a waiting edit, keep their own row so each stays reachable and editable. Every view groups rows by
 // kind in KIND_ORDER and, inside a group, sorts by resident tokens (desc), then name.
 
 export type ListItem = {
   id: number; host: string; kind: string; name: string; sha: string | null; status: string;
-  resident_tokens: number; pending_op?: { id: number; action: string } | null;
+  resident_tokens: number; scope?: string; readonly?: boolean; pending_op?: { id: number; action: string } | null;
 };
 export type ListRow<T extends ListItem> = { item: T; hosts: string[]; ids: number[] };
 export type ListGroup<T extends ListItem> = { kind: string; rows: ListRow<T>[] };
@@ -22,18 +23,17 @@ export function organize<T extends ListItem>(items: T[], merge: boolean): ListGr
   const byKey = new Map<string, ListRow<T>>();
   for (const it of [...items].sort((a, b) => hostCmp(a.host, b.host) || a.id - b.id)) {
     // Only files whose content is known to match (a blocked file has no sha to compare) are merged.
-    const key = merge && it.sha && it.status === "ok" ? `${it.kind}\u0000${it.name}\u0000${it.sha}` : null;
+    const key = merge && it.sha && it.status === "ok" && !it.pending_op
+      ? [it.kind, it.name, it.sha, it.scope ?? "", it.readonly ? "ro" : "rw"].join("\u0000") : null;
     const same = key ? byKey.get(key) : undefined;
-    if (same) {
-      if (!same.hosts.includes(it.host)) same.hosts.push(it.host);
+    if (same && !same.hosts.includes(it.host)) {
+      same.hosts.push(it.host);
       same.ids.push(it.id);
-      // A waiting edit on any copy shows on the merged row.
-      if (!same.item.pending_op && it.pending_op) same.item = { ...same.item, pending_op: it.pending_op };
       continue;
     }
     const row = { item: it, hosts: [it.host], ids: [it.id] };
     rows.push(row);
-    if (key) byKey.set(key, row);
+    if (key && !same) byKey.set(key, row);
   }
   const groups = new Map<string, ListRow<T>[]>();
   for (const r of rows) {
