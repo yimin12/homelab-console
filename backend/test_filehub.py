@@ -11,6 +11,7 @@ import http.server
 import os
 import urllib.parse
 import posixpath
+import re
 import shutil
 import socket
 import tempfile
@@ -94,9 +95,12 @@ class Policy(unittest.TestCase):
             self.assertTrue(F.blocked(p), p)
         for p in ["price_history/AAPL.csv", "chat_history/2026.md", "web/node_modules/cookie/index.js",
                   "web/src/cookie/consent.tsx", "web/src/use-cookies.ts", "web/node_modules/cookies/index.js",
-                  "Recipes/Cookies/chocolate chip.md", "Library/Cookies/HSTS.plist", "cookies/site.json"]:
+                  "cookies.old/readme.txt", "web/src/cookies.py"]:
             self.assertFalse(F.blocked(p), p)
-        for p in ["Recipes/christmas-cookies.txt", "Downloads/bilibili-cookies.txt", "Downloads/cookies.work.txt",
+        for p in ["cookies/site.json", "Downloads/cookies/youtube.txt", "Library/Cookies/HSTS.plist",
+                  "Recipes/Cookies/chocolate chip.md",  # accepted false positive: a folder called cookies
+                  "a/cookie-jar.txt", "a/cookies.pkl", "Chrome/Default/Login Data For Account", "Chrome/Default/Cookies-journal",
+                  "backup/ｉｄ_ｒｓａ/part1", "Recipes/christmas-cookies.txt", "Downloads/bilibili-cookies.txt", "Downloads/cookies.work.txt",
                   "Firefox/abc.default/cookies.sqlite-wal", ".directory_history/home/u/proj/history",
                   "Library/Application Support/Firefox/Profiles/abc.default/sessionstore.jsonlz4",
                   "Library/Cookies/Cookies.binarycookies", "Downloads/www.youtube.com_cookies.txt",
@@ -109,7 +113,8 @@ class Policy(unittest.TestCase):
         for p in ["Documents/price_history", "Documents/chat_history"]:
             self.assertFalse(F.blocked(p, True), p)
             self.assertTrue(F.blocked(p, None), p)
-        self.assertFalse(F.blocked("proj/cookies", True))
+        self.assertTrue(F.blocked("proj/cookies", True))
+        self.assertFalse(F.blocked("web/node_modules/cookies", True))
         for p in ["proj/kubeconfig", "proj/.envs", "proj/tokens", "proj/.env", "a/Web Data", "a/.directory_history"]:
             self.assertTrue(F.blocked(p, True), p)
         # a skills pool (nas-skills: <source>/<skill>/…): the skill-folder file rule two folders down
@@ -498,11 +503,42 @@ class Policy(unittest.TestCase):
             F.resolve_write("nas", ".trash/b2/proj/.agents/skills/nb", allow_trash=True)
         self.assertEqual(F.resolve_write("nas", ".trash/b2/proj", allow_trash=True)[1], ".trash/b2/proj")
 
+    def test_filter_rules_never_cross_a_slash_and_are_all_there(self):
+        for flt in [F.rclone_filter(), F.rclone_filter(skill=True, plain_levels=2), F.rclone_filter(windows=True, src="a/b")]:
+            for rule in flt["FilterRule"]:
+                body = re.sub(r"\[[^\]]*\]", "", re.sub(r"\\.", "", rule))
+                self.assertIsNone(re.search(r"\.[+*?]", body), rule)  # rx() turns only ".*" into "[^/]*"
+        rules = "\n".join(F.rclone_filter()["FilterRule"])
+        for r in [F.BLOCKED_FOLDER_NAMES, F.BLOCKED_FILE_FOLDERS]:
+            self.assertIn(r.pattern.removeprefix("^").removesuffix("$").replace(".*", "[^/]*")[:40], rules)
+        self.assertIn("+ /{{[^/]*}}/{{[^/]*}}", F.rclone_filter(skill=True, plain_levels=2)["FilterRule"])
+        self.assertEqual(F.glob_literal("a{b}[c]*?\\d"), "a\\{b\\}\\[c\\]\\*\\?\\\\d")
+
+    def test_renames_and_restarts(self):
+        F.STORAGES["nas"]["readonly"] = False
+        write(os.path.join(self.tmp.name, "q", "notes.txt"), "x")
+        with self.assertRaises(F.Blocked):  # a file renamed to a name it would vanish under
+            F.rename({"s": "nas", "p": "q/notes.txt", "name": "zsh_history"})
+        F.open_db(os.path.join(self.tmp.name, "state", "fh.db"))
+        try:
+            F.DB.execute("INSERT INTO jobs(created,user,op,spec,state,phase,bytes,total) VALUES(1,'t','copy',?,'running','count',0,0)",
+                         (json.dumps({"src": {"s": "nas", "p": "q"}, "dst": {"s": "nas", "p": "r"}, "dir": True}),))
+            F.JOBS.clear()
+            F.load_jobs()
+            [job] = F.JOBS.values()
+            self.assertEqual(job["state"], "failed")  # a restart while listing is not re-queued (it may be the cause)
+        finally:
+            F.JOBS.clear()
+            F.DB.close()
+            F.DB = None
+
     def test_rclone_errors_keep_their_meaning(self):
         """404 is missing, "permission denied" is the storage refusing (403, not a 502 retried forever)."""
         class H(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
-                code, msg = (404, "directory not found") if "missing" in self.path else (500, "permission denied")
+                code, msg = ((404, "directory not found") if "missing" in self.path else
+                             (500, 'error listing "work/permission denied": connection lost') if "quoted" in self.path else
+                             (500, "permission denied"))
                 body = json.dumps({"error": msg}).encode()
                 self.send_response(code)
                 self.send_header("Content-Length", str(len(body)))
@@ -521,6 +557,9 @@ class Policy(unittest.TestCase):
             with self.assertRaises(PermissionError) as cm:
                 F.rc("denied", {})
             self.assertNotIsInstance(cm.exception, F.Blocked)
+            with self.assertRaises(F.RcError) as cm:  # a folder called "permission denied" is not a refusal
+                F.rc("quoted", {})
+            self.assertNotIsInstance(cm.exception, PermissionError)
         finally:
             F.RC = old
             srv.shutdown()
@@ -936,6 +975,13 @@ class SkillReads(unittest.TestCase):
         c.close()
         return r.status, out
 
+    def test_protected_reads_are_audited_as_blocks_or_as_missing(self):
+        write(os.path.join(self.a, ".ssh", "id_rsa"), "k")
+        self.assertEqual(self.get(".ssh/id_rsa")[0], 403)
+        self.assertEqual(F.audit_view()[0]["result"], "blocked")
+        self.assertEqual(self.get(".ssh/gone")[0], 403)
+        self.assertEqual((F.audit_view()[0]["path"], F.audit_view()[0]["result"]), (".ssh/gone", "refused"))
+
     def test_hidden_names_answer_the_same_whether_they_exist(self):
         write(os.path.join(self.a, "proj", "kubeconfigs", "prod.yaml"), "k")
         write(os.path.join(self.a, ".claude", "skills", "x", "kubeconfigs", "a.yaml"), "k")
@@ -1075,6 +1121,15 @@ class Transfers(unittest.TestCase):
         [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "Documents/price_history"}], "dst": {"s": "b", "p": ""}}))
         self.assertEqual(job["state"], "done", job.get("error"))
         self.assertEqual(self.tree(os.path.join(self.b, "price_history")), ["AAPL.csv"])
+
+    def test_a_queued_job_checks_its_source_again(self):
+        """A job is judged again when it runs (the rules may have changed while it waited), with its kind."""
+        write(os.path.join(self.a, "x", "zsh_history"), "h")
+        os.makedirs(os.path.join(self.a, "x", ".env", "lib"))
+        for p, d in [("x/zsh_history", False), ("x/.env", True)]:
+            job = {"id": 999, "op": "copy", "user": "t", "spec": {"src": {"s": "a", "p": p}, "dst": {"s": "b", "p": ""}, "dir": d}}
+            with self.assertRaises(F.Blocked, msg=p):
+                F.run_transfer(job)
 
     def test_copy_dir_skips_credentials(self):
         write(os.path.join(self.a, "proj", "readme.md"), "hi")
@@ -1217,13 +1272,15 @@ class Transfers(unittest.TestCase):
         names = ["WindowsPowerShell./profile.ps1", "WINDOW~1/x.ps1", "WindowsPowerShell /y.ps1", "ctl\nname/a.md",
                  "id_rsa\n", "bell\x07.md", ".envs/.production/.postgres", "kubeconfig/prod.yaml", ".directory_history/u/history",
                  ".env.d/db.conf", "notes.md", "sub/ok.py", "ｔｏｋｅｎ.txt", "API\u00a0Key.txt", "ｓｅｃｒｅｔｓ/x.md",
-                 "ｔｏｋｅｎ*[1].txt", "kubeconﬁg"]
+                 "ｔｏｋｅｎ*[1].txt", "kubeconﬁg", "Recipes/Cookies/x.md", "ｔｏｋｅｎ{a,b}.txt", "ｔｏｋｅｎ}}x.txt",
+                 "ｔｏｋｅｎ\\y.txt"]
         for n in names:
             write(os.path.join(self.a, "Documents", n), "x")
         for n in [".envs/.production/.postgres", "kubeconfig/prod.yaml", ".directory_history/u/history", ".env.d/db.conf",
                   "ctl\nname/a.md", "ｔｏｋｅｎ.txt", "API\u00a0Key.txt", "ｓｅｃｒｅｔｓ/x.md", "ｔｏｋｅｎ*[1].txt", "kubeconﬁg"]:
             self.assertTrue(F.blocked("Documents/" + n), repr(n))
-        ordinary = ["app-2026-12-09T10:30:00.log", "foo_1.2-1~22.04_amd64.deb", "photo~2.jpg", "Acme Ltd./x.md", "Recipes/Cookies/x.md",
+        ordinary = ["app-2026-12-09T10:30:00.log", "foo_1.2-1~22.04_amd64.deb", "photo~2.jpg", "Acme Ltd./x.md",
+                    "web/node_modules/cookies/index.js",
                     "a\\b.txt", "..\\..\\Startup\\evil.bat", "price_history/AAPL.csv"]
         for n in ordinary:
             write(os.path.join(self.a, "Documents", n), "x")
@@ -1235,7 +1292,8 @@ class Transfers(unittest.TestCase):
             F.STORAGES["b"].pop("windows")
         self.assertEqual(job["state"], "done", job.get("error"))
         self.assertEqual(self.tree(os.path.join(self.b, "backup", "Documents")),
-                         ["Recipes/Cookies/x.md", "foo_1.2-1~22.04_amd64.deb", "notes.md", "price_history/AAPL.csv", "sub/ok.py"])
+                         ["foo_1.2-1~22.04_amd64.deb", "notes.md", "price_history/AAPL.csv", "sub/ok.py",
+                          "web/node_modules/cookies/index.js"])
         os.makedirs(os.path.join(self.b, "plain"))
         [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "Documents"}], "dst": {"s": "b", "p": "plain"}}))
         self.assertEqual(job["state"], "done", job.get("error"))
@@ -1243,8 +1301,10 @@ class Transfers(unittest.TestCase):
         for n in ordinary + ["WindowsPowerShell./profile.ps1", "WINDOW~1/x.ps1", "WindowsPowerShell /y.ps1"]:
             self.assertIn(n, got)
         self.assertEqual([g for g in got if F.blocked("Documents/" + g)], [])
-        self.assertEqual(job["left_out"], 12)  # the 12 hidden names above, a folder once (the Windows aliases go along here)
-        self.assertEqual([g for g in got if "\n" in g or "\x07" in g or ".envs" in g or "env.d" in g or "kube" in g or "cookies" in g], [])
+        self.assertEqual(job["left_out"], 16)  # the 16 hidden names above, a folder once (the Windows aliases go along here)
+        for d in ["ｓｅｃｒｅｔｓ", "Recipes/Cookies", ".envs"]:  # hidden folders are not made empty at the target either
+            self.assertFalse(os.path.exists(os.path.join(self.b, "plain", "Documents", d)), d)
+        self.assertEqual([g for g in got if "\n" in g or "\x07" in g or ".envs" in g or "env.d" in g or "kube" in g or "Cookies" in g], [])
 
     def test_files_named_like_blocked_folders_stay_behind(self):
         """blocked() judges a file's own name by BLOCKED_DIRS too (".config/hub" is hub's token file, a
