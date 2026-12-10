@@ -86,7 +86,7 @@ async function h1(browser, url) {
     await live();
     await page.locator(temperature).waitFor();
     await page.getByText("globe unavailable (WebGL)", { exact: false }).waitFor();
-    await page.evaluate(() => document.fonts.ready.then(() => true));
+    await page.evaluate(() => Promise.race([document.fonts.ready, new Promise((resolve) => setTimeout(resolve, 1500))]).then(() => true));
     const pageId = await page.evaluate(() => window.testPageId);
     console.log("H1 initial badge", await page.locator(badge).innerText());
     blocked = true;
@@ -130,6 +130,80 @@ async function h1(browser, url) {
   }
 }
 
+const card = (page, id) => page.locator(`[data-card=${id}]`);
+const tile = (page, name) => page.locator("a.tile").filter({
+  has: page.getByText(name, { exact: true }),
+});
+
+async function openHome(browser, url, mobile = false, webgl = false) {
+  const page = await browser.newPage({
+    viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+    isMobile: mobile, hasTouch: mobile, reducedMotion: "reduce",
+  });
+  page.on("console", (message) => {
+    if (message.type() === "error" && message.text().includes("render error")) console.error(message.text());
+  });
+  page.on("pageerror", (error) => console.error("Browser error", error.message));
+  if (!webgl) await page.route("**/assets/globe.gl-*.js", (route) => route.fulfill({
+    contentType: "text/javascript", body: "export default class { constructor() { throw new Error() } }",
+  }));
+  await page.goto(url);
+  await card(page, "greet").waitFor();
+  await page.locator("a.tile").first().waitFor();
+  await page.evaluate(() => Promise.race([document.fonts.ready, new Promise((resolve) => setTimeout(resolve, 1500))]).then(() => true));
+  return page;
+}
+
+async function m1(browser, url) {
+  for (const name of ["whoami", "GitHub", "GitHub Pages"]) {
+    const page = await openHome(browser, url);
+    try {
+      await tile(page, name).evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await tile(page, name).hover();
+      const tooltip = page.getByRole("tooltip");
+      await tooltip.waitFor();
+      const { x, width } = await tooltip.boundingBox();
+      const sw = await page.evaluate(() => document.documentElement.scrollWidth);
+      console.log("M1", name, { left: Math.round(x), right: Math.round(x + width), sw });
+      assert(x >= 0 && x + width <= 1440 && sw === 1440);
+    } finally {
+      await page.close();
+    }
+  }
+}
+
+async function m2(browser, url) {
+  const page = await openHome(browser, url);
+  try {
+    const snapshot = require(path.join(process.env.HOME_QA_FIXTURES, "topic-appinfo.json"));
+    const failures = [];
+    for (const service of ["jellyfin", "immich", "paperless"]) {
+      const element = card(page, `m-${service}`);
+      const actual = await element.innerText();
+      console.log("M2", service, actual.replace(/\s+/g, " "));
+      if ((await element.getByRole("status").filter({ hasText: snapshot.apps[service].error }).count()) !== 1) failures.push(service);
+    }
+    assert.deepEqual(failures, []);
+    for (const [event, expected] of [
+      [": waiting\n\n", "loading…"],
+      [`event: appinfo\ndata: {"ok":true,"apps":{}}\n\n`, "暂无数据"],
+      [`event: appinfo\ndata: {"ok":true,"apps":{"jellyfin":{"metrics":[{"label":"正在播放","value":0}]}}}\n\n`,
+        "0 个播放中"],
+    ]) {
+      await page.route("**/api/stream?*", (route) => route.fulfill({
+        contentType: "text/event-stream", body: event,
+      }));
+      await page.evaluate(() => localStorage.clear());
+      await page.reload();
+      await card(page, "m-jellyfin").getByText(expected, { exact: false }).first().waitFor({ timeout: 5000 });
+      await page.unroute("**/api/stream?*");
+      console.log("M2 state", expected);
+    }
+  } finally {
+    await page.close();
+  }
+}
+
 (async () => {
   await startBackend();
   proxy.listen(0, "127.0.0.1");
@@ -137,7 +211,7 @@ async function h1(browser, url) {
   const browser = await chromium.launch({ channel: process.env.HOME_QA_BROWSER, args: ["--enable-unsafe-swiftshader"] });
   try {
     const url = `http://127.0.0.1:${proxy.address().port}/`;
-    for (const [name, run] of Object.entries({ H1: h1 })) {
+    for (const [name, run] of Object.entries({ H1: h1, M1: m1, M2: m2 })) {
       if (!selected.has(name)) continue;
       try {
         await run(browser, url);
