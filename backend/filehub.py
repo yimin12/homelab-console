@@ -53,6 +53,7 @@ import concurrent.futures
 import datetime
 import errno
 import hashlib
+import http.client
 import http.server
 import json
 import mimetypes
@@ -114,15 +115,19 @@ BLOCKED_DIRS = {".ssh", ".gnupg", ".aws", ".kube", ".docker", ".password-store",
 # cookies.sqlite (+ -wal, -shm), Safari *.binarycookies, and cookies.txt-style exports from yt-dlp and browser
 # add-ons ("cookie-jar.txt", "www.youtube.com_cookies (1).txt", "youtube cookies.txt", "cookies.work.txt",
 # "x.cookies.json", "cookies.txt.bak"). A recipe called "christmas-cookies.txt" is hidden too: the
-# over-blocking side (code-review 2026-12-09). No ".+": in rclone it would cross "/" (Fable). No repeated
-# group whose body can also take its separator: Python's re backtracked exponentially on "Cookie_a_a_…_a.mp4".
-COOKIE_FILES = (r"(extension )?cookies(-journal)?|cookies\.sqlite(-wal|-shm|-journal)?|.*\.binarycookies|"
-                r"(.*[^a-z0-9/])?cookies?([^a-z/][^/]*)?\.(txt|json|db|pkl|jar)(\.(bak|old))?")
+# over-blocking side (code-review 2026-12-09), and so are "mycookies.txt", "fortunecookies.txt" and a folder
+# "cookies.old/". No ".+": in rclone it would cross "/" (Fable). No repeated group whose body can also take
+# its separator: Python's re backtracked exponentially on "Cookie_a_…_a.mp4"; what is left is quadratic at
+# worst, and blocked() hides components longer than any disk allows.
+# Copies of a store keep its name with a tail: "Cookies (1)", "Cookies.bak", "cookies.txt.1", "cookies.txt~".
+COPY_TAIL = r"( \(\d+\)|\.(bak|old|orig|\d+)|~)?"
+COOKIE_FILES = (r"((extension )?cookies|cookies\.sqlite)(-wal|-shm|-journal)?" + COPY_TAIL + r"|.*\.binarycookies|"
+                r".*cookies?([^a-z/][^/]*)?\.(txt|json|db|pkl|jar|zip)" + COPY_TAIL)
 BLOCKED_FILES = re.compile(
     r"^(\.homelab.*|\.env(\..*)?|\.credentials\.json|\.claude\.json|\.netrc|\.git-credentials|\.npmrc|\.pypirc|"
     r"\.vault-token|\.pgpass|\.my\.cnf|id_(rsa|dsa|ecdsa|ed25519)(_sk)?(-cert)?(\.pub)?|.*\.(pem|key|p12|pfx|kdbx|keychain-db)|"
     r"auth\.json|credentials(\.json)?|secrets?\.(json|ya?ml|toml)|kubeconfig|k3s\.yaml|rke2\.yaml|talosconfig|.*\.tfstate(\.backup)?|"
-    r"terraform\.tfvars|.*\.ovpn|wg\d*\.conf|.*_history|\.(bash|zsh)rc|\.profile|\.zshenv|\.zprofile|\.bash_profile|\.bash_login|(login data( for account)?|(account )?web data)(-journal)?|" + COOKIE_FILES + r"|key[34]\.db|logins\.json|"
+    r"terraform\.tfvars|.*\.ovpn|wg\d*\.conf|.*_history|\.(bash|zsh)rc|\.profile|\.zshenv|\.zprofile|\.bash_profile|\.bash_login|(login data( for account)?|(account )?web data)(-journal)?" + COPY_TAIL + r"|" + COOKIE_FILES + r"|key[34]\.db|logins\.json|"
     # Exact file names and kinds (ignoring case): env files with any suffix (.env*, .envrc*, *.env, *.env.*),
     # key and key-store files, .terraformrc, .claude.json* and .credentials.json* (backups too), wallets.
     r"\.env.*|.*\.env|.*\.env[._-].*|.*\.(keyring|jks|keystore|gpg|age|asc|kdb|1pux|ppk|wallet)|\.s3cfg|\.boto|\.dockercfg|\.htpasswd|"
@@ -132,20 +137,20 @@ BLOCKED_FILES = re.compile(
 # Folders named like a credential file (".env.production/", ".environments/", "id_rsa/", "office.ovpn/", a
 # ".env/" holding env files): hidden with all they hold, as at the start of this branch, except "*_history"
 # without a leading dot ("price_history/", "chat_history/": ordinary data; ".directory_history/" is
-# per-directory shell history) and cookie file names (BLOCKED_FOLDER_NAMES has "cookies/"). A virtualenv called
+# per-directory shell history; "cookies.db/", "x.binarycookies/" stay hidden: Fable 2026-12-09). A virtualenv called
 # ".env" is hidden too (it does not move to another machine anyway; a copy says what it left out).
 # Code-review/Fable 2026-12-09.
-BLOCKED_FILE_FOLDERS = re.compile(BLOCKED_FILES.pattern.replace("|.*_history|", "|\\..*_history|")
-                                  .replace("|" + COOKIE_FILES + "|", "|"), re.I)
-assert "|.*_history|" not in BLOCKED_FILE_FOLDERS.pattern and COOKIE_FILES not in BLOCKED_FILE_FOLDERS.pattern
+BLOCKED_FILE_FOLDERS = re.compile(BLOCKED_FILES.pattern.replace("|.*_history|", "|\\..*_history|"), re.I)
+assert "|.*_history|" not in BLOCKED_FILE_FOLDERS.pattern
 # ... and "cookies/" (a yt-dlp or Playwright cookie jar: cookies/<site>.json), everywhere. Accepted false
 # positives: a notes folder "Recipes/Cookies" and the "cookies" npm package in node_modules (an exception
 # for node_modules let a rename into one show the jar; code-review and Fable 2026-12-09).
 BLOCKED_FOLDER_NAMES = re.compile(r"^(\.envs|\.?env\.d|[^/]+\.env\.d|kubeconfigs?|cookies)$", re.I)
-# Kubeconfigs and SSH keys saved under another name ("homelab-kubeconfig.yaml", "id_rsa.bak", "id_ed25519_github",
-# "id_rsa (1)"): files only, after the code/media exception, so "kubeconfig.go" or "kubeconfig_test.py" in a
+# Kubeconfigs and SSH keys saved under another name ("homelab-kubeconfig.yaml", "kube_config_cluster.yml",
+# "kubeconfig~", "id_rsa.bak", "id_rsa2", "id_ed25519_github", "id_rsa (1)", "k3s.yaml.bak", "talosconfig.yaml"): files only, after the code/media exception, so "kubeconfig.go" or "kubeconfig_test.py" in a
 # source tree stay (code-review 2026-12-09).
-KEY_FILES = re.compile(r"^((.*[._ -])?kubeconfig([._ (-].*)?|id_(rsa|dsa|ecdsa|ed25519)[._ (~-].*)$", re.I)
+KEY_FILES = re.compile(r"^((.*[._ -])?kube[_-]?config([0-9._ (~-].*)?|id_(rsa|dsa|ecdsa|ed25519)[0-9._ (~-].*|"
+                       r"(k3s|rke2)\.ya?ml([._ (~-].*)?|talosconfig([._ (~-].*)?)$", re.I)
 # Credential words, in any path component (folders too), after QA rounds 2 and 3 (2026-11-07). Names are
 # matched whole and ignoring case, and "." "-" "_" and space all separate words, so dotted macOS bundle
 # names count: com.apple.Passwords, com.apple.PlatformSSOToken, com.apple.CryptoTokenKit.
@@ -197,8 +202,9 @@ class Blocked(PermissionError):
 
 
 class Hidden(Blocked):
-    """A path that does not exist and whose name is protected either way: answered like Blocked, but the
-    audit does not record a credential block (code-review 2026-12-09)."""
+    """A path that does not exist and whose name is protected either way: answered and audited exactly like
+    Blocked, so neither the reply nor 操作日志 says which protected names exist (code-review 2026-12-09). The
+    class only marks the case for callers that must tell (resolve_write: a write is a block either way)."""
 
 
 # Agent skills (homelab develop.md 30), anchored at the storage root. "*" is one folder name of any
@@ -219,6 +225,11 @@ SKILL_DIRS = [tuple(p.split("/")) for p in (".claude/skills", ".codex/skills", "
                                              ".claude/plugins/synced/*/*/skills", ".agents/skills", "claude-config/skills")]
 SKILL_EXEMPT = (".claude", ".codex")
 SKILL_SH = ("sh", "bash", "zsh")  # scripts, beside SAFE_EXT; their names still get the credential-word rules
+# ... and plain docs skills ship beside SKILL.md (requirements.txt, LICENSE, Makefile): in .agents/skills and
+# claude-config/skills main showed these (code-review 2026-12-09). Not .json, .yaml or .toml: "oauth.yaml",
+# ".mcp.json" and state files are config a skill keeps (agents/openai.yaml stays hidden with them).
+SKILL_DOC = ("txt",)
+SKILL_NAMES = re.compile(r"(license|licence|readme|notice|changelog|makefile|dockerfile)", re.I)
 SKILL_WRITE_MSG = "skill 和 Claude 配置在文件页只读：请到 AI 页的上下文分区，或在主机上修改"
 
 
@@ -251,7 +262,8 @@ def is_home(s):
 
 
 def skill_ext_ok(name):
-    return bool(SAFE_EXT.fullmatch(name) or re.fullmatch(r".*\.(" + "|".join(SKILL_SH) + ")", name, re.I))
+    return bool(SAFE_EXT.fullmatch(name) or re.fullmatch(r".*\.(" + "|".join(SKILL_SH + SKILL_DOC) + ")", name, re.I)
+                or SKILL_NAMES.fullmatch(name))
 
 
 def load_storages():
@@ -270,12 +282,11 @@ STORAGES = {}  # loaded in main(); tests set it directly
 WRITE_BLOCKED_DIRS = [tuple(p.split("/")) for p in (
     # Shared agent skills (npx skills, Codex) and their lock file (.skill-lock.json says where `npx skills
     # update` installs from): an agent runs what is put there. The whole folder, so it cannot be renamed or
-    # trashed with its skills either (Fable, 2026-12-09); ".agents/skills" too, for rclone_filter's root rule.
-    ".agents", ".agents/skills",
+    # trashed with its skills either (Fable, 2026-12-09).
+    ".agents",
     # Claude Code's own config, linked from ~/.claude (skills, agents, CLAUDE.md, settings.json whose hooks
-    # run commands). Edited through the 上下文 list or on the host. "claude-config/skills" as well, so a copy
-    # of claude-config itself leaves its skills out (rclone_filter's root rule).
-    "claude-config", "claude-config/skills",
+    # run commands). Edited through the 上下文 list or on the host.
+    "claude-config",
     "library/launchagents", "library/launchdaemons", "library/startupitems", "library/loginitems",
     ".config/systemd", ".config/autostart", ".config/environment.d", ".config/fish", ".config/git", ".config/nvim",
     ".config/upstart", ".local/bin", ".vim", ".oh-my-zsh", ".bashrc.d", ".profile.d", ".cargo", ".ipython",
@@ -291,20 +302,33 @@ WRITE_BLOCKED_FILES = re.compile(
 PTH_DIRS = ("site-packages", "dist-packages")
 
 
+# These two, and the skill folders, only where an agent runs: not on the NAS ("kind": "data"), where a
+# backup of a projects folder keeps its claude-config repo and its .agents/ (code-review 2026-12-09).
+AGENT_DIRS = {(".agents",), ("claude-config",)}
+
+
+def runs_agents(s):
+    """Storages where a skill or agent config put there could be run: every kind but the NAS's "data"."""
+    return s.get("kind") != "data"
+
+
 def skill_write(rel):
     """write_blocked because of a skill folder or agent/Claude config (for the message)."""
     parts = [fold(p) for p in rel.split("/") if p]
     return in_skill_dir(parts, anywhere=True) or "claude-config" in parts or ".agents" in parts
 
 
-def write_blocked(rel):
+def write_blocked(rel, agents=True):
     """True when writing at rel would touch an auto-start / auto-executed location (WRITE_BLOCKED_*), or a
     skill folder (SKILL_DIRS: readable, never writable). Components are fold()ed: on APFS "ſkills" is the
-    same folder as "skills" (QA 2026-12-09)."""
+    same folder as "skills" (QA 2026-12-09). agents: the storage runs agents (runs_agents()); without it,
+    skill folders and AGENT_DIRS are ordinary folders."""
     parts = [fold(p) for p in rel.split("/") if p]
-    if in_skill_dir(parts, anywhere=True):
+    if agents and in_skill_dir(parts, anywhere=True):
         return True
     for pat in WRITE_BLOCKED_DIRS:
+        if not agents and pat in AGENT_DIRS:
+            continue
         n = len(pat)
         if any(tuple(parts[i:i + n]) == pat for i in range(len(parts) - n + 1)):
             return True
@@ -330,7 +354,13 @@ def blocked(rel, is_dir=False, home=False, pool=False):
     orig = [p for p in rel.split("/") if p]
     if CONTROL.search(rel):  # names with control characters: Python's "$" and RE2 (rclone) disagree on them
         return True
+    # Longer than any disk allows (255 characters at most): the name rules are quadratic at worst, so a
+    # request cannot make one call take seconds (Fable 2026-12-09); NFKC can expand a name up to 18 times.
+    if any(len(p) > 255 for p in orig):
+        return True
     parts = [fold(p) for p in orig]
+    if any(len(p) > 1024 for p in parts):
+        return True
     exempt = home and in_skill_dir(orig) and orig[0] in SKILL_EXEMPT  # exact spelling only
     for i in range(len(parts)):  # every 1- to 4-component window ending at i, at any depth
         if i == 0 and exempt:  # the ".claude" / ".codex" of a skill folder (SKILL_DIRS)
@@ -555,6 +585,8 @@ def rc(method, args, timeout=30):
         words = re.sub(r'"(?:[^"\\]|\\.)*"', '""', msg)  # not the quoted path (a folder "permission denied")
         kind = RcNotFound if e.code == 404 else RcDenied if re.search(r"permission denied", words, re.I) else RcError
         raise kind(msg, e.code) from None
+    except (http.client.HTTPException, ValueError) as e:  # cut short or not JSON: rclone restarting (code-review 2026-12-09)
+        raise RcError(f"rclone: {e.__class__.__name__}", 502) from None
 
 
 class RcError(IOError):
@@ -689,23 +721,26 @@ def resolve_write(sid, path, what="目标", allow_trash=False, is_dir=None):
         raise Refused(f"{what}不能在回收站里")
     # Moving something back out of the trash: the target is checked. Not out of a skill folder kept in the
     # trash: moved elsewhere whole, its state files would show (code-review 2026-12-09).
-    if write_blocked(rel) and not (allow_trash and in_trash(rel) and not in_skill_dir(rel.split("/"), any_case=True, anywhere=True)):
+    if write_blocked(rel, runs_agents(s)) and not (allow_trash and in_trash(rel) and not in_skill_dir(rel.split("/"), any_case=True, anywhere=True)):
         raise WriteBlocked(SKILL_WRITE_MSG if skill_write(rel) else WRITE_BLOCKED_MSG)
     return s, rel
 
 
 def check_target(s, rel, is_dir):
-    """A name about to be created (or written over), after resolve_write() judged it as the kind written. A
-    name blocked() hides as the other kind is refused too, so the answer does not depend on whether a hidden
-    entry of that kind is there: a folder "fish_history" (the history file), a file "kubeconfigs" or "env.d"
-    (folders hidden by BLOCKED_FOLDER_NAMES). As on main for folders named like credential files. Left: a
+    """A name typed for mkdir, rename or upload, after resolve_write() judged it as the kind written. A name
+    blocked() hides as the other kind is refused too, so the answer does not depend on whether a hidden entry
+    of that kind is there: a folder "fish_history" (the history file), a file "kubeconfigs" or "env.d"
+    (folders hidden by BLOCKED_FOLDER_NAMES). As on main for folders named like credential files.
+    Left (code-review and Fable 2026-12-09): copies and moves of an existing visible folder ("price_history/",
+    also out of the trash) and folders named by KEY_FILES ("kubeconfig-templates/"), which main allowed; a
     code or doc file whose name has a credential word ("token_utils.py") next to a hidden folder of that
-    name; refusing those would refuse ordinary uploads (code-review 2026-12-09)."""
+    name, since refusing those would refuse ordinary uploads."""
     name = posixpath.basename(rel)
     if not name:
         return
     if is_dir:
-        other = blocked(rel, is_dir=False, home=is_home(s), pool=is_pool(s))
+        other = blocked(rel, is_dir=False, home=is_home(s), pool=is_pool(s)) \
+            and not (KEY_FILES.match(name) or KEY_FILES.match(fold(name)))
     else:
         other = bool(BLOCKED_FOLDER_NAMES.match(name) or BLOCKED_FOLDER_NAMES.match(fold(name)))
     if other:
@@ -787,16 +822,16 @@ def pth_inside(s, rel):
     return any(n.lower().endswith(".pth") for n in listing_or_none(s, rel, dirs_only=False) or [])
 
 
-def forms_write_blocked(s_src, src, target):
+def forms_write_blocked(s_src, src, target, agents=True):
     """Putting the tree at src (on s_src) at target would create a write-blocked path: target itself is
     one, or target's last components start a pattern that continues inside src (renaming a folder that
     holds systemd/user to ".config", or one holding LaunchAgents to "Library")."""
-    if write_blocked(target):
+    if write_blocked(target, agents):
         return True
     tparts = [fold(p) for p in target.split("/") if p]
     if tparts and tparts[-1] in PTH_DIRS and pth_inside(s_src, src):  # a folder becoming (or merged into) site-packages
         return True
-    for pat in WRITE_BLOCKED_DIRS:
+    for pat in [p for p in WRITE_BLOCKED_DIRS if agents or p not in AGENT_DIRS]:
         for k in range(len(pat) - 1):
             if len(tparts) > k and tuple(tparts[-(k + 1):]) == pat[:k + 1] and subtree_has(s_src, src, pat[k + 1:]):
                 return True
@@ -877,7 +912,7 @@ def forget(sid):
         LISTING.pop(k, None)
 
 
-def rclone_filter(skill=False, src="", windows=False, plain_levels=0):
+def rclone_filter(skill=False, src="", windows=False, plain_levels=0, agents=True):
     """Exclude credential and auto-start paths at any depth from a directory copy/move/check, in the same
     order blocked() decides (skill: the source is in a skill folder, so only docs, code and media files, as
     blocked() shows there). src: the folder being copied, which is the root of rclone's relative paths.
@@ -893,7 +928,8 @@ def rclone_filter(skill=False, src="", windows=False, plain_levels=0):
 
     def lit(path):  # a literal folder path as a case-insensitive regex (RE2 rejects escaped spaces)
         return "{{(?i)" + re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", path) + "}}"
-    folders = [lit(d) for d in sorted(BLOCKED_DIRS)] + [lit("/".join(p)) for p in WRITE_BLOCKED_DIRS]
+    wdirs = [p for p in WRITE_BLOCKED_DIRS if agents or p not in AGENT_DIRS]  # agents: the target runs agents
+    folders = [lit(d) for d in sorted(BLOCKED_DIRS)] + [lit("/".join(p)) for p in wdirs]
     folders += [rx(BLOCKED_COMPONENT), rx(CRED_WORDS), rx(CAMEL_WORDS, ""), rx(BLOCKED_FOLDER_NAMES), rx(BLOCKED_FILE_FOLDERS)]
     rules = ["- " + f + "/**" for f in folders]                      # 1. blocked folders, all they hold
     # ... and files named like a BLOCKED_DIRS entry: blocked() judges every component, a file's name too
@@ -903,7 +939,7 @@ def rclone_filter(skill=False, src="", windows=False, plain_levels=0):
     # name never matches below it (copying ".config" would carry "gh/hosts.yml"): exclude the rest of every
     # such entry, anchored at the root. QA 2026-12-09 (second review of the skill-folder change).
     sparts = [fold(p) for p in src.split("/") if p]
-    rest = sorted({"/".join(pat[k:]) for pat in [tuple(d.split("/")) for d in BLOCKED_DIRS] + WRITE_BLOCKED_DIRS
+    rest = sorted({"/".join(pat[k:]) for pat in [tuple(d.split("/")) for d in BLOCKED_DIRS] + wdirs
                    for k in range(1, len(pat)) if len(sparts) >= k and tuple(sparts[-k:]) == pat[:k]})
     rules = ["- /" + lit(r) + "/**" for r in rest] + ["- /" + lit(r) for r in rest] + rules
     # Names no copy carries, folders and files, ahead of everything: control characters (as rclone shows
@@ -918,12 +954,14 @@ def rclone_filter(skill=False, src="", windows=False, plain_levels=0):
     rules = [r for o in odd for r in ("- {{" + o + "}}/**", "- {{" + o + "}}")] + rules
     if not skill:  # (in a skill folder none of these is a doc, code or media file)
         rules.append("+ " + rx(BLOCKED_ALLOW))                       # 2. model files by exact name
+    else:  # ... but at a pool's own levels, plain files (claude/added_tokens.json): files only, root-anchored
+        rules += ["+ /" + "{{[^/]*}}/" * k + rx(BLOCKED_ALLOW) for k in range(plain_levels)]
     rules += ["- " + rx(r) for r in (BLOCKED_COMPONENT, BLOCKED_FILES, WRITE_BLOCKED_FILES)]  # 3. exact names
     rules += ["- {{(?i)(" + "|".join(PTH_DIRS) + ")/[^/]*\\.pth}}"]
     rules.append("+ " + rx(SAFE_EXT))                                # 4. code and media files
     rules += ["- " + rx(CRED_WORDS), "- " + rx(KEY_FILES), "- " + rx(CAMEL_WORDS, "")]  # 5. credential words
     if skill:  # 6. skill folders: scripts too, then nothing else ({{…}} without "**": files only, dirs are walked)
-        rules += ["+ {{(?i)[^/]*\\.(" + "|".join(SKILL_SH) + ")}}"]
+        rules += ["+ {{(?i)[^/]*\\.(" + "|".join(SKILL_SH + SKILL_DOC) + ")}}", "+ " + rx(SKILL_NAMES)]
         rules += ["+ /" + "/".join(["{{[^/]*}}"] * k) for k in range(1, plain_levels + 1)]  # root-anchored, files only
         rules += ["- {{[^/]*}}"]
     return {"FilterRule": rules}
@@ -950,6 +988,10 @@ def open_db(path):
                " state TEXT, phase TEXT, error TEXT, bytes INTEGER, total INTEGER, started INTEGER, finished INTEGER)")
     try:
         DB.execute("ALTER TABLE jobs ADD COLUMN left_out INTEGER")  # databases from before the column
+    except sqlite3.OperationalError:
+        pass
+    try:
+        DB.execute("ALTER TABLE jobs ADD COLUMN left_out_min INTEGER")  # 1: left_out is a lower bound
     except sqlite3.OperationalError:
         pass
 
@@ -996,9 +1038,9 @@ def notify():
 
 def save_job(job):
     with DB_LOCK:
-        DB.execute("UPDATE jobs SET state=?, phase=?, error=?, bytes=?, total=?, started=?, finished=?, left_out=? WHERE id=?",
-                   (job["state"], job.get("phase"), job.get("error"), job.get("bytes", 0), job.get("total", 0),
-                    job.get("started"), job.get("finished"), job.get("left_out"), job["id"]))
+        DB.execute("UPDATE jobs SET state=?, phase=?, error=?, bytes=?, total=?, started=?, finished=?, left_out=?, left_out_min=?"
+                   " WHERE id=?", (job["state"], job.get("phase"), job.get("error"), job.get("bytes", 0), job.get("total", 0),
+                                   job.get("started"), job.get("finished"), job.get("left_out"), int(bool(job.get("left_out_min"))), job["id"]))
     notify()
 
 
@@ -1018,20 +1060,26 @@ def new_job(user, op, spec):
 def load_jobs():
     """On start: show the last jobs, and queue again what a restart interrupted (rclone skips finished files)."""
     with DB_LOCK:
-        rows = DB.execute("SELECT id,created,user,op,spec,state,phase,error,bytes,total,started,finished,left_out FROM jobs"
+        rows = DB.execute("SELECT id,created,user,op,spec,state,phase,error,bytes,total,started,finished,left_out,left_out_min FROM jobs"
                           " ORDER BY id DESC LIMIT 50").fetchall()
     for r in reversed(rows):
         job = dict(zip(("id", "created", "user", "op", "spec", "state", "phase", "error", "bytes", "total", "started", "finished",
-                        "left_out"), r))
+                        "left_out", "left_out_min"), r))
         job["spec"] = json.loads(job["spec"])
         JOBS[job["id"]] = job
-        if job["state"] == "running" and job.get("phase") == "count":  # the listing may be what restarted us: not again
+        if job["state"] == "running" and job.get("phase") == "count" and job["spec"].get("count_restarts"):
+            # interrupted while listing a second time: the listing may be what restarts us (a deploy is once)
             msg = "文件服务在列出源文件夹时重启了，任务停在这里：请重新开始" + ("；目标里留着之前复制的一部分" if job.get("bytes") else "")
             job.update(state="failed", phase=None, error=msg, finished=int(time.time()))
             save_job(job)
             sp = job["spec"]
             audit(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "failed", sp["dst"]["s"], sp["dst"]["p"], msg)
-        elif job["state"] in ("queued", "running"):
+            continue
+        if job["state"] == "running" and job.get("phase") == "count":
+            job["spec"]["count_restarts"] = 1
+            with DB_LOCK:
+                DB.execute("UPDATE jobs SET spec=? WHERE id=?", (json.dumps(job["spec"], ensure_ascii=False), job["id"]))
+        if job["state"] in ("queued", "running"):
             job.update(state="queued", phase=None, resumed=True)
             QUEUE.put(job["id"])
 
@@ -1046,7 +1094,7 @@ def jobs_view(now=None):
                         or (j.get("finished") or j.get("created") or 0) >= cutoff),
                        key=lambda j: j["id"], reverse=True)[:40]
         return [{k: j.get(k) for k in ("id", "created", "user", "op", "state", "phase", "error", "bytes", "total", "speed",
-                                       "eta", "current", "started", "finished", "spec", "left_out")} for j in items]
+                                       "eta", "current", "started", "finished", "spec", "left_out", "left_out_min")} for j in items]
 
 
 def job_worker():
@@ -1237,23 +1285,24 @@ def glob_literal(path):
 
 
 def denied_folders(log, dirs):
-    """The folders rclone's ERROR lines say it may not open (permission denied), or None when any line is
-    something else or names no folder the listing showed. rclone puts the folder first: "ERROR : <dir>: ..."."""
+    """The folders rclone's error lines say it may not open (permission denied), or None when any line is
+    something else or names no folder the listing showed. --use-json-log gives the folder as "object": the
+    text form "ERROR : a: b: …" cannot tell "a" from "a: b" (Fable 2026-12-09)."""
     out = set()
     for line in log.splitlines():
         if not line.strip():
             continue
-        m = re.match(r"(?:\d{4}/\d\d/\d\d \d\d:\d\d:\d\d )?ERROR : (.*)$", line)
-        if not m:
+        try:
+            e = json.loads(line)
+        except ValueError:
             return None
-        rest = m.group(1)
-        path = next((rest[:k.start()] for k in re.finditer(": ", rest) if rest[:k.start()] in dirs), None)
-        if path is None:
+        obj = e.get("object") if isinstance(e, dict) else None
+        if not isinstance(obj, str) or obj not in dirs or e.get("objectType") != "string" or e.get("level") != "error":
             return None
-        words = re.sub(r'"(?:[^"\\]|\\.)*"', '""', rest[len(path) + 2:])  # not a quoted name
+        words = re.sub(r'"(?:[^"\\]|\\.)*"', '""', str(e.get("msg", "")))  # not a quoted name
         if not re.search(r"permission denied", words, re.I):
             return None
-        out.add(path)
+        out.add(obj)
     return out or None
 
 
@@ -1264,7 +1313,7 @@ def kept_entries(job, s, rel, flt):
     end as (path, None): the copy could not read it either, so it is left out and counted. Any other listing
     error fails the job. A cancel stops rclone at once, also while it prints nothing (code-review 2026-12-09)."""
     cmd = [RCLONE, "--config", RCLONE_CONF, "--skip-links", "--contimeout", "8s", "--timeout", "60s",
-           "--log-level", "ERROR", "--cache-dir", "/tmp/rclone-cache", "lsjson", "-R", "--no-modtime", "--no-mimetype"]
+           "--log-level", "ERROR", "--use-json-log", "--cache-dir", "/tmp/rclone-cache", "lsjson", "-R", "--no-modtime", "--no-mimetype"]
     cmd += ["--filter=" + r for r in flt["FilterRule"]] + [fs_of(s, rel)]
     dirs = set()
     with tempfile.TemporaryFile() as err:
@@ -1336,11 +1385,12 @@ def tighten_filter(job, s, rel, flt, into=None):
     rclone may not open are left out too, and with into (storage, path of a target folder that exists)
     entries that would land on a protected twin (lands_on_hidden). Also count what the copy leaves behind:
     entries of the kept folders that are not kept (a folder counts once; nothing below it is listed), within
-    LEFT_OUT_SECONDS. Returns (filter, count or None) (code-review and Fable 2026-12-09)."""
+    LEFT_OUT_SECONDS. Returns (filter, count, at_least): without a full count, the entries it excluded itself
+    (unreadable or hidden) as a lower bound, or None (code-review and Fable 2026-12-09)."""
     job["phase"] = "count"
     save_job(job)
     home, pool = is_home(s), is_pool(s)
-    extra, cut, children, seen = [], set(), {"": set()}, {}
+    extra, cut, children, seen, known = [], set(), {"": set()}, {}, 0
     for p, d in kept_entries(job, s, rel, flt):
         anc = p.split("/")
         if any("/".join(anc[:k]) in cut for k in range(1, len(anc))):
@@ -1348,6 +1398,7 @@ def tighten_filter(job, s, rel, flt, into=None):
         if d is None:  # a folder rclone may not open (listed before as kept): out, and counted as left behind
             extra += [f"- /{glob_literal(p)}/**", f"- /{glob_literal(p)}"]
             cut.add(p)
+            known += 1
             if children is not None:
                 children.get(posixpath.dirname(p), set()).discard(posixpath.basename(p))
                 children.pop(p, None)
@@ -1356,6 +1407,7 @@ def tighten_filter(job, s, rel, flt, into=None):
             extra += [f"- /{glob_literal(p)}/**", f"- /{glob_literal(p)}"] if d else [f"- /{glob_literal(p)}"]
             if d:
                 cut.add(p)
+            known += 1
             continue
         if children is not None:
             parent, name = posixpath.split(p)
@@ -1367,26 +1419,26 @@ def tighten_filter(job, s, rel, flt, into=None):
     if extra:
         flt = {**flt, "FilterRule": extra + flt["FilterRule"]}
     if children is None:
-        return flt, None
+        return flt, known or None, True
     left, t0 = 0, time.monotonic()
     for d, names in children.items():
         check_cancel(job)
         if time.monotonic() - t0 > LEFT_OUT_SECONDS:
-            return flt, None  # the excludes are complete; only the count is given up
+            return flt, known or None, True  # the excludes are complete; only the count is given up
         fs, path = remote(s, f"{rel}/{d}".strip("/"))
         try:
             got = rc("operations/list", {"fs": fs, "remote": path, "opt": {"noModTime": True, "noMimeType": True}}, timeout=120)
         except IOError:
             continue  # this folder's count is lost; the rest still says something
         left += sum(1 for e in got.get("list") or [] if posixpath.basename(e["Path"]) not in names)
-    return flt, left
+    return flt, max(left, known), False
 
 
 def left_out_note(job):
     n = job.get("left_out")
     if not n:
         return None
-    return f"{n} 项{'留在原处' if job['op'] == 'move' else '没有复制'}（受保护，或目标不支持的名字）"
+    return f"{'至少 ' if job.get('left_out_min') else ''}{n} 项{'留在原处' if job['op'] == 'move' else '没有复制'}（受保护、读不了，或目标不支持的名字）"
 
 
 def run_transfer(job):
@@ -1401,14 +1453,13 @@ def run_transfer(job):
     if job.get("resumed") and job["op"] == "move" and kind_of(s1, src) is None and kind_of(s2, dst):
         return  # moved before the restart; only the job's state was not saved
     check_no_links(s1, src, want_dir=is_dir)
-    if forms_write_blocked(s1, src, dst):
+    if forms_write_blocked(s1, src, dst, runs_agents(s2)):
         raise WriteBlocked(SKILL_WRITE_MSG if skill_write(dst) else WRITE_BLOCKED_MSG)
     if exposes_blocked(s1, src, dst):
         raise Refused(EXPOSE_MSG)
     check_no_links(s2, dst_dir, want_dir=True)
     if blocked(dst, is_dir):
         raise Blocked("blocked path")
-    check_target(s2, dst, is_dir)
     existing = clash(s2, dst)
     # A cancel before the source is touched removes a target this job created (QA: a cancelled copy left a
     # complete but unverified file, and a retry then said it already exists). Decided when the copy starts:
@@ -1440,11 +1491,13 @@ def run_transfer(job):
         parts = [p for p in src.split("/") if p]
         skill = in_skill_dir(parts, any_case=True, anywhere=True)  # a pool's own folders ("claude/") hold plain files
         flt = rclone_filter(skill=skill or is_pool(s1), src=src, windows=is_windows(s2),
-                            plain_levels=0 if skill or not is_pool(s1) else max(0, 2 - len(parts)))
-        flt, job["left_out"] = tighten_filter(job, s1, src, flt, into=(s2, dst) if existing else None)
+                            plain_levels=0 if skill or not is_pool(s1) else max(0, 2 - len(parts)), agents=runs_agents(s2))
+        flt, job["left_out"], job["left_out_min"] = tighten_filter(job, s1, src, flt, into=(s2, dst) if existing else None)
         now = clash(s2, dst)
         if now and now != "dir":
             raise Refused("目标已存在同名的文件")
+        if now and not existing:  # appeared while the source was listed: lands_on_hidden() never saw it
+            raise Refused("准备复制时目标位置出现了同名文件夹：请重新开始")
         job["created_target"] = now is None
         rc_job(job, "copy", "sync/copy", {"srcFs": fs_of(s1, src), "dstFs": fs_of(s2, dst), "createEmptySrcDirs": True,
                                           "_filter": flt, "_config": cfg})
@@ -1499,6 +1552,9 @@ def plan_transfer(user, body):
     s2, dst_dir = resolve_write(dst.get("s", ""), dst.get("p", ""))
     check_no_links(s2, dst_dir, want_dir=True)
     plans, conflicts, names = [], [], set()
+    with JOBS_LOCK:  # a cancel deletes the target its job created: never two jobs writing the same one (Fable)
+        busy = {(j["spec"]["dst"]["s"], disk_key((j["spec"]["dst"]["p"] + "/" + posixpath.basename(j["spec"]["src"]["p"])).strip("/")))
+                for j in JOBS.values() if j.get("state") in ("queued", "running")}
     for it in items:
         try:
             if op == "move":
@@ -1522,15 +1578,16 @@ def plan_transfer(user, body):
             target = (dst_dir + "/" + name).lstrip("/")
             if blocked(target, k == "dir"):
                 raise Blocked("blocked path")
-            check_target(s2, target, k == "dir")
-            if forms_write_blocked(s1, src, target):
+            if forms_write_blocked(s1, src, target, runs_agents(s2)):
                 raise WriteBlocked(SKILL_WRITE_MSG if skill_write(target) else WRITE_BLOCKED_MSG)
             if exposes_blocked(s1, src, target):
                 raise Refused(EXPOSE_MSG)
-            if s1["id"] == s2["id"]:
-                if target == src:
+            if (s2["id"], disk_key(target)) in busy:
+                raise Refused(f"已有任务在写入 {name}：等它完成后再试")
+            if s1["id"] == s2["id"]:  # as a case-insensitive disk compares ("Proj" into "proj/sub")
+                if disk_key(target) == disk_key(src):
                     raise Refused("源和目标相同")
-                if k == "dir" and (dst_dir == src or dst_dir.startswith(src + "/")):
+                if k == "dir" and (disk_key(dst_dir) == disk_key(src) or disk_key(dst_dir).startswith(disk_key(src) + "/")):
                     raise Refused("不能把文件夹放进它自己里面")
             existing = clash(s2, target)
             if existing and existing != k:
@@ -1580,12 +1637,13 @@ def rename(body):
         raise FileNotFoundError
     check_no_links(s, src, want_dir=k == "dir")  # a hidden source is missing, before the new name is judged
     s, dst = resolve_write(s["id"], (posixpath.dirname(src) + "/" + name).lstrip("/"), is_dir=k == "dir")
-    check_target(s, dst, k == "dir")
+    if disk_key(name) != disk_key(posixpath.basename(src)):  # a case-only rename keeps the name it has
+        check_target(s, dst, k == "dir")
     if dst == src:
         return s, src, dst
     if clash(s, dst, allow=posixpath.basename(src)):  # a case-only rename of src itself is fine
         raise Conflict([name])
-    if forms_write_blocked(s, src, dst):
+    if forms_write_blocked(s, src, dst, runs_agents(s)):
         raise WriteBlocked(WRITE_BLOCKED_MSG)
     if exposes_blocked(s, src, dst):
         raise Refused(EXPOSE_MSG)
@@ -2420,7 +2478,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         rng = self.headers.get("Range")
         check_no_links(s, rel, want_dir=False)
         # What the reader's save (an upload into the folder) would be refused for: then it offers no 编辑.
-        self.no_write = "trash" if in_trash(rel) else "1" if write_blocked(rel) or write_blocked(posixpath.dirname(rel)) else ""
+        self.no_write = "trash" if in_trash(rel) else "1" if write_blocked(rel, runs_agents(s)) or write_blocked(posixpath.dirname(rel), runs_agents(s)) else ""
         try:
             if s["type"] == "local":
                 f = open_regular(s, rel)  # no link on the way; a FIFO is refused instead of blocking this thread
@@ -2601,8 +2659,9 @@ def blocklist_fingerprint():
     import inspect
     parts = [inspect.getsource(f) for f in (blocked, name_blocked, fold, in_skill_dir, skill_ext_ok, index_blocked)]
     parts.append(repr(sorted(k for k, v in STORAGES.items() if is_pool(v))))  # a storage that became a pool
-    for name in sorted(n for n in globals() if n.startswith("BLOCKED") or n in ("CRED_WORDS", "CAMEL_WORDS", "SAFE_EXT", "CONTROL",
-                                                                                "SKILL_DIRS", "SKILL_EXEMPT", "SKILL_SH")):
+    for name in sorted(n for n in globals() if (n.startswith("BLOCKED") and n != "BLOCKED_MSG")
+                       or n in ("CRED_WORDS", "CAMEL_WORDS", "KEY_FILES", "SAFE_EXT", "CONTROL", "SKILL_DIRS", "SKILL_EXEMPT",
+                                "SKILL_SH", "SKILL_DOC", "SKILL_NAMES")):
         v = globals()[name]
         parts.append(name + "=" + (v.pattern if hasattr(v, "pattern") else repr(sorted(v) if isinstance(v, (set, frozenset)) else v)))
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]

@@ -679,7 +679,7 @@ export default function Files() {
                   {OPS[j.op]} {base(j.spec.src.p)}{j.spec.dir ? "/" : ""} <span className="text-faint">{label(j.spec.src.s)} → {label(j.spec.dst.s)}{j.spec.dst.p ? `/${j.spec.dst.p}` : ""}</span>
                   {j.state === "running" && j.phase ? <span className="text-faint"> · {PHASE[j.phase] ?? j.phase}{j.speed ? ` ${bytes(j.speed, 1)}/s` : ""}{j.current ? ` · ${base(j.current)}` : ""}</span> : null}
                   {j.error ? <span className="text-red"> · {j.error}</span> : null}
-                  {j.state === "done" && j.left_out ? <span className="text-amber" title="凭据文件或文件夹、skill 的状态文件，或目标系统存不下的名字（如复制到 Windows 时带冒号的文件名）；一个文件夹算一项"> · {j.left_out} 项{j.op === "move" ? "留在原处" : "没有复制"}（受保护，或目标不支持的名字）</span> : null}
+                  {j.state === "done" && j.left_out ? <span className="text-amber" title="凭据文件或文件夹、skill 的状态文件、没有权限读的文件夹，或目标系统存不下的名字（如复制到 Windows 时带冒号的文件名）；一个文件夹算一项"> · {j.left_out_min ? "至少 " : ""}{j.left_out} 项{j.op === "move" ? "留在原处" : "没有复制"}（受保护、读不了，或目标不支持的名字）</span> : null}
                 </span>
                 <div className="h-1.5 overflow-hidden rounded bg-white/[0.06]"><div className={`h-full origin-left transition-transform ${j.state === "failed" ? "bg-red" : j.state === "done" ? "bg-green" : "bg-violet"}`} style={{ transform: `scaleX(${pct / 100})` }} /></div>
                 <span className="num flex items-center justify-end gap-1 text-faint">
