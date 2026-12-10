@@ -106,7 +106,8 @@ class Policy(unittest.TestCase):
         for p in ["price_history/AAPL.csv", "chat_history/2026.md", "web/node_modules/cookie/index.js",
                   "web/src/cookie/consent.tsx", "web/src/use-cookies.ts", "web/src/cookies.py",
                   "proj/cookiecutter.json", "k8s/kubeconfig.go", "k8s/kubeconfig_test.py", "talos/talos.md",
-                  "a/notes copy.md", "a/report 2.pdf", "a/photo (1).jpg", "a/Cookies (\u0661)"]:  # RE2's [0-9] is ASCII, so Python's too
+                  "a/notes copy.md", "a/report 2.pdf", "a/photo (1).jpg", "a/Cookies (\u0661)", "a/valid_ids.py", "a/k3s.md",
+                  "a/authors copy.json", "a/rsa.py"]:  # RE2's [0-9] is ASCII, so Python's too
             self.assertFalse(F.blocked(p), p)
         for p in ["cookies/site.json", "Downloads/cookies/youtube.txt", "Library/Cookies/HSTS.plist",
                   "Recipes/Cookies/chocolate chip.md", "web/node_modules/cookies/index.js",  # accepted false positives
@@ -123,6 +124,9 @@ class Policy(unittest.TestCase):
                   "a/Cookies copy", "a/Cookies 2", "a/Cookies - Copy", "a/Login Data - Copy", "a/Web Data copy", "a/cookies (1).sqlite",
                   "a/cookies copy.sqlite", "a/cookies.sqlite3", "a/logins (1).json", "a/logins.json.bak", "a/db.kdbx.bak", "a/x.pem.bak",
                   "a/.netrc.bak", "a/auth.json.bak", "a/terraform.tfvars.bak", "a/.zsh_history.bak", "a/talosconfig2", "a/k3s (1).yaml",
+                  "a/auth copy.json", "a/cookies 2.sqlite", "a/k3s - Copy.yaml", "a/cookies - Copy.sqlite", "a/logins 2.json",
+                  "a/wg0 copy.conf", "a/terraform copy.tfvars", "a/secrets 2.yaml", "a/wallet (1).dat", "a/github_id_rsa",
+                  "a/deploy-id_ed25519", "a/k3s-homelab.yaml", "a/homelab-k3s.yaml", "a/rke2_prod.yml",
                   "a/cookie-jar.txt", "a/cookies.pkl", "Chrome/Default/Login Data For Account", "Chrome/Default/Cookies-journal",
                   "backup/ｉｄ_ｒｓａ/part1", "Recipes/christmas-cookies.txt", "Downloads/bilibili-cookies.txt", "Downloads/cookies.work.txt",
                   "Firefox/abc.default/cookies.sqlite-wal", ".directory_history/home/u/proj/history",
@@ -537,6 +541,9 @@ class Policy(unittest.TestCase):
         rules = "\n".join(F.rclone_filter()["FilterRule"])
         for r in [F.BLOCKED_FOLDER_NAMES, F.BLOCKED_FILE_FOLDERS]:
             self.assertIn(r.pattern.removeprefix("^").removesuffix("$").replace(".*", "[^/]*")[:40], rules)
+        folder_rules = [r for r in F.rclone_filter()["FilterRule"] if r.startswith("- {{(?i)(\\.homelab") and r.endswith("}}/**")]
+        self.assertEqual(len(folder_rules), 1)  # the folder rule itself (the file rule starts the same way)
+        self.assertIn("\\.[^/]*_history|", folder_rules[0])
         self.assertIn("+ /{{[^/]*}}/{{[^/]*}}", F.rclone_filter(skill=True, plain_levels=2)["FilterRule"])
         one = F.rclone_filter(skill=True, plain_levels=1)["FilterRule"]
         self.assertIn("+ /{{[^/]*}}", one)
@@ -609,6 +616,46 @@ class Policy(unittest.TestCase):
         os.symlink(os.path.join(self.tmp.name, "outside"), os.path.join(self.tmp.name, "lnk"))
         with self.assertRaises(F.Hidden):
             F.resolve("nas", "lnk/price_history")
+
+    def test_a_link_answers_as_missing_wherever_it_is(self):
+        """A link, or a path through one, is missing for copies, whatever is behind it (code-review 2026-12-10)."""
+        F.STORAGES["nas"]["readonly"] = False
+        os.makedirs(os.path.join(self.tmp.name, "outside", "env.d"))
+        os.makedirs(os.path.join(self.tmp.name, "outside", "dirx"))
+        write(os.path.join(self.tmp.name, "outside", "f.md"), "x")
+        os.symlink(os.path.join(self.tmp.name, "outside"), os.path.join(self.tmp.name, "lnk"))
+        os.makedirs(os.path.join(self.tmp.name, "c"))
+        os.symlink(os.path.join(self.tmp.name, "outside", "env.d"), os.path.join(self.tmp.name, "c", "env.d"))
+        os.makedirs(os.path.join(self.tmp.name, "d", "env.d"))
+        os.makedirs(os.path.join(self.tmp.name, "out"))
+        nas = F.STORAGES["nas"]
+        for p in ["lnk/f.md", "lnk/dirx", "c/env.d", "lnk/none"]:
+            self.assertIsNone(F.kind_unlinked(nas, p), p)
+        self.assertEqual(F.kind_unlinked(nas, "d/env.d"), "dir")
+        for p in ["c/env.d", "d/env.d", "e/env.d", "lnk/env.d"]:  # a link, a folder, nothing, through a link: one answer
+            with self.assertRaises(F.Blocked, msg=p):  # Hidden among them: answered and audited the same
+                F.plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": p}], "dst": {"s": "nas", "p": "out"}})
+        for p in ["lnk/f.md", "lnk/dirx", "lnk/none"]:
+            with self.assertRaises(FileNotFoundError, msg=p):
+                F.plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": p}], "dst": {"s": "nas", "p": "out"}})
+
+    def test_a_count_that_misses_a_folder_is_a_lower_bound(self):
+        for n in ["t/a/x.md", "t/a/.env", "t/b/y.md", "t/.env"]:
+            write(os.path.join(self.tmp.name, n), "x")
+        old = F.kept_entries, F.rc, F.save_job
+
+        def rc(method, args, timeout=None):
+            path = os.path.join(args["fs"], args["remote"])
+            if path.endswith("/t/a"):
+                raise IOError("connection lost")
+            return {"list": [{"Path": n, "IsDir": os.path.isdir(os.path.join(path, n))} for n in os.listdir(path)]}
+        F.kept_entries = lambda job, s, rel, flt: iter([("a", True), ("a/x.md", False), ("b", True), ("b/y.md", False)])
+        F.rc, F.save_job = rc, lambda job: None
+        try:
+            _, n, at_least = F.tighten_filter({"id": 0}, F.STORAGES["nas"], "t", {"FilterRule": []})
+            self.assertEqual((n, at_least), (1, True))  # t/.env counted, t/a/.env not: "at least 1"
+        finally:
+            F.kept_entries, F.rc, F.save_job = old
 
     def test_listing_errors_name_the_folders_rclone_may_not_open(self):
         dirs = {"a", "a: b", "ok"}
@@ -722,6 +769,32 @@ class Policy(unittest.TestCase):
             self.assertNotIn("目标里", job["error"])  # nothing copied: no claim about a partial copy
             self.assertEqual((F.audit_view()[0]["action"], F.audit_view()[0]["result"]), ("copy", "failed"))
         finally:
+            F.JOBS.clear()
+            while not F.QUEUE.empty():
+                F.QUEUE.get_nowait()
+            F.DB.close()
+            F.DB = None
+
+    def test_the_busy_check_is_made_again_with_the_lock(self):
+        """Two plans for one target listing folders at once: the second to take the lock is refused."""
+        F.STORAGES["nas"]["readonly"] = False
+        write(os.path.join(self.tmp.name, "src", "a.md"), "x")
+        os.makedirs(os.path.join(self.tmp.name, "out"))
+        F.open_db(os.path.join(self.tmp.name, "state", "fh.db"))
+        orig = F._plan_transfer
+
+        def slow(user, body):  # another plan queues the same target while this one lists folders
+            got = orig(user, body)
+            F.JOBS[999] = {"id": 999, "state": "queued", "spec": {"src": {"s": "nas", "p": "x/src"}, "dst": {"s": "nas", "p": "out"}}}
+            return got
+        F._plan_transfer = slow
+        try:
+            with self.assertRaises(F.Refused) as e:
+                F.plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": "src"}], "dst": {"s": "nas", "p": "out"}})
+            self.assertEqual(e.exception.item, ("nas", "src"))
+            self.assertEqual(list(F.JOBS), [999])  # nothing queued
+        finally:
+            F._plan_transfer = orig
             F.JOBS.clear()
             while not F.QUEUE.empty():
                 F.QUEUE.get_nowait()
@@ -1471,6 +1544,10 @@ class Transfers(unittest.TestCase):
         self.assertEqual([p for p in self.tree(os.path.join(self.b, ".trash"))], [p for p in self.tree(os.path.join(self.b, ".trash"))
                                                                                      if p.endswith("photos/theirs.jpg")])
         self.assertEqual(len(self.tree(os.path.join(self.b, ".trash"))), 1)
+        row = F.DB.execute("SELECT action, path, dst_path, detail FROM audit ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertEqual(row[:2], ("trash", "photos"))
+        self.assertTrue(row[2].startswith(".trash/") and row[2].endswith("/photos"), row)
+        self.assertEqual(row[3], "cancelled job 996")
 
     def test_a_finished_count_clears_the_restart_mark(self):
         write(os.path.join(self.a, "c", "a.md"), "1")

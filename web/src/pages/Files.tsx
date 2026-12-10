@@ -33,6 +33,11 @@ function skillFloor(path: string): number {
 // Folders filehub refuses every write in (skill folders, .agents, claude-config: backend write_blocked): the
 // pane offers no write actions there, as on a read-only storage.
 const noWriteHere = (path: string) => skillFloor(path) > 0 || path.split("/").some((c) => /^(\.agents|claude-config)$/i.test(c));
+// A skill folder at any depth (backend in_skill_dir(anywhere=True)).
+const SKILL_ANY = /(^|\/)(\.claude\/skills|\.codex\/skills|\.claude\/plugins\/(cache\/[^/]+\/[^/]+\/[^/]+|synced\/[^/]+\/[^/]+)\/skills|\.agents\/skills|claude-config\/skills)(\/|$)/i;
+// What a move may take away: as noWriteHere, except that anything but a skill folder may leave the trash
+// (backend resolve_write with allow_trash), and a drag offers no move the server refuses (code-review 2026-12-10).
+const noMoveFrom = (path: string) => (path === ".trash" || path.startsWith(".trash/") ? SKILL_ANY.test(path) : noWriteHere(path));
 // One level up, skipping the blocked folders above a skill folder (straight to the storage root).
 const upOf = (p: string) => (p.split("/").length <= skillFloor(p) ? "" : parent(p));
 const base = (p: string) => p.split("/").pop() ?? p;
@@ -189,6 +194,7 @@ function Pane({ pane, index, side, storages, active, other, otherPath, desktop, 
   const canWriteIn = (dir: string) => Boolean(s && !s.readonly) && !noWriteHere(dir);
   const picked = [...sel].map((n) => ({ s: st.storage!, p: join(st.path, n) }));
   const pickedWritable = writable && !picked.some((x) => noWriteHere(x.p));
+  const pickedMovable = Boolean(s && !s.readonly) && !picked.some((x) => noMoveFrom(x.p));
   const otherWritable = Boolean(other && !other.readonly) && !noWriteHere(otherPath);
   const dragOver = (target: string) => (e: React.DragEvent) => {
     const t = e.dataTransfer.types;
@@ -238,7 +244,7 @@ function Pane({ pane, index, side, storages, active, other, otherPath, desktop, 
                 {other && otherWritable && (
                   <>
                     <button type="button" className="btn" onClick={() => act.send("copy", picked, index)} title={`复制到另一栏（${other.label}）`}>复制到另一栏</button>
-                    {pickedWritable && <button type="button" className="btn" onClick={() => act.send("move", picked, index)} title={`移动到另一栏（${other.label}）`}>移动到另一栏</button>}
+                    {pickedMovable && <button type="button" className="btn" onClick={() => act.send("move", picked, index)} title={`移动到另一栏（${other.label}）`}>移动到另一栏</button>}
                   </>
                 )}
                 <button type="button" className="btn text-faint" onClick={pane.clearSel}>取消选择</button>
@@ -556,6 +562,10 @@ export default function Files() {
         } catch { return; }
         const op = MOVE_KEYS(e) ? "move" : "copy";
         if (items.some((i) => i.s === target.s && (parent(i.p) === target.p || i.p === target.p))) return; // dropped where it already is
+        if (op === "move" && items.some((i) => noMoveFrom(i.p))) {
+          say("这里是只读文件夹，只能复制：拖放时不要按 Shift 或 ⌘");
+          return;
+        }
         void transfer(op, items, target);
       } else if (e.dataTransfer.files.length) {
         void upload(target, [...e.dataTransfer.files]);
