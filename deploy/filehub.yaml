@@ -158,6 +158,7 @@ data:
       },
       {
         "id": "ubuntu-5090-data",
+        "case_sensitive": true,
         "label": "ubuntu-5090 /mnt/data",
         "group": "ubuntu-5090",
         "type": "sftp",
@@ -181,6 +182,7 @@ data:
       },
       {
         "id": "pve01-files",
+        "case_sensitive": true,
         "label": "pve01 hdd/files",
         "group": "pve01",
         "type": "sftp",

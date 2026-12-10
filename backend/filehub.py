@@ -53,6 +53,7 @@ import concurrent.futures
 import contextlib
 import datetime
 import errno
+import functools
 import hashlib
 import http.client
 import http.server
@@ -163,7 +164,7 @@ BLOCKED_FOLDER_NAMES = re.compile(r"^(\.envs|\.?env\.d|[^/]+\.env\.d|kubeconfigs
 # Kubeconfigs and SSH keys saved under another name ("homelab-kubeconfig.yaml", "kube_config_cluster.yml",
 # "kubeconfig~", "id_rsa.bak", "id_rsa2", "id_ed25519_github", "id_rsa (1)", "k3s.yaml.bak", "talosconfig.yaml"): files only, after the code/media exception, so "kubeconfig.go" or "kubeconfig_test.py" in a
 # source tree stay (code-review 2026-12-09).
-KEY_FILES = re.compile(r"^((.*[._ -])?kube[_-]?config([0-9._ (~-].*)?|(.*[._ -])?id_(rsa|dsa|ecdsa|ed25519)([0-9._ (~-].*)?|"
+KEY_FILES = re.compile(r"^((.*[._ -])?kube[_-]?configs?([0-9._ (~-].*)?|(.*[._ -])?id_(rsa|dsa|ecdsa|ed25519)([0-9._ (~-].*)?|"
                        r"(.*[._ -])?(k3s|rke2)([._ -][^/]*)?\.ya?ml([._ (~-].*)?|talosconfig([0-9._ (~-].*)?)$", re.I)
 # Credential words, in any path component (folders too), after QA rounds 2 and 3 (2026-11-07). Names are
 # matched whole and ignoring case, and "." "-" "_" and space all separate words, so dotted macOS bundle
@@ -186,6 +187,7 @@ CAMEL_WORDS = re.compile(r"^.*[A-Za-z0-9](Key(file|pair|ring|set|store|chain|Fil
 CAMEL_HINT = re.compile(r"key|seed|wallet")  # words CAMEL_WORDS can match, on fold()ed names
 
 
+@functools.lru_cache(maxsize=1 << 16)  # pure; blocked() asks for every component of every name (code-review)
 def disk_key(name):
     """The name as a case-insensitive disk (APFS, NTFS) and clash() compare it: NFKC and casefold, no upper()
     (dotless "ı" and "i" are different letters there: code-review 2026-12-09). On ZFS and ext4 two such names
@@ -196,6 +198,7 @@ def disk_key(name):
 INVISIBLE = re.compile("[\u034f\u115f\u1160\u3164\uffa0\u180b-\u180f\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 
 
+@functools.lru_cache(maxsize=1 << 16)
 def fold(name):
     """For the credential rules: every name some disk or tool may treat as this one (NFKC, case). upper()
     first, so "ı" counts as "i" too: wider than any one disk (NTFS keeps "ı" apart, code-review 2026-12-09),
@@ -1176,6 +1179,7 @@ def without_roots(msg, sp):
 
 
 UNSAVED = {"jobs": {}, "audit": []}  # what a database error kept from being written; written on the next success
+UNSAVED_LOCK = threading.Lock()
 
 
 def audit_quiet(*a, **k):
@@ -1185,8 +1189,9 @@ def audit_quiet(*a, **k):
         audit(*a, **k)
     except Exception as e:  # noqa: BLE001
         print(f"audit failed: {e!r}", flush=True)
-        if len(UNSAVED["audit"]) < 1000:
-            UNSAVED["audit"].append((a, k))
+        with UNSAVED_LOCK:
+            if len(UNSAVED["audit"]) < 1000:
+                UNSAVED["audit"].append((a, k))
 
 
 def save_final(job):
@@ -1195,27 +1200,41 @@ def save_final(job):
         save_job(job)
     except Exception as e:  # noqa: BLE001
         print(f"save job {job['id']} failed: {e!r}", flush=True)
-        UNSAVED["jobs"][job["id"]] = job
+        with UNSAVED_LOCK:
+            UNSAVED["jobs"][job["id"]] = job
 
 
 def flush_unsaved():
-    for jid, job in list(UNSAVED["jobs"].items()):
+    """Write what was kept back, by one worker at a time: the lists are taken out under the lock, and what still
+    fails goes back in order (two workers flushing at once wrote rows twice and lost a job: code-review)."""
+    with UNSAVED_LOCK:
+        jobs, rows = UNSAVED["jobs"], UNSAVED["audit"]
+        UNSAVED["jobs"], UNSAVED["audit"] = {}, []
+    left_jobs, left_rows = {}, []
+    for jid, job in jobs.items():
         try:
             save_job(job)
-        except Exception:  # noqa: BLE001 - still failing: try again after the next job
-            return
-        UNSAVED["jobs"].pop(jid, None)
-    while UNSAVED["audit"]:
-        a, k = UNSAVED["audit"][0]
+        except Exception:  # noqa: BLE001 - still failing: after the next job
+            left_jobs[jid] = job
+    for a, k in rows:
+        if left_rows:  # keep the order after the first failure
+            left_rows.append((a, k))
+            continue
         try:
             audit(*a, **k)
         except Exception:  # noqa: BLE001
-            return
-        UNSAVED["audit"].pop(0)
+            left_rows.append((a, k))
+    with UNSAVED_LOCK:
+        for jid, job in left_jobs.items():
+            UNSAVED["jobs"].setdefault(jid, job)
+        UNSAVED["audit"][:0] = left_rows
 
 
 def run_job(jid):
-    flush_unsaved()
+    try:
+        flush_unsaved()
+    except Exception as e:  # noqa: BLE001 - the job runs all the same
+        print(f"flush failed: {e!r}", flush=True)
     if True:
         job = JOBS.get(jid)
         with JOBS_LOCK:  # against /cancel: a job cancelled while queued never starts (Fable 2026-12-10)
@@ -1226,10 +1245,20 @@ def run_job(jid):
         if state != "queued" or job["state"] == "cancelled":
             CANCEL.discard(jid)
             if state == "queued":
-                save_job(job)
+                save_final(job)
             return
-        save_job(job)
         sp = job["spec"]
+        try:
+            save_job(job)
+        except Exception as e:  # noqa: BLE001 - not started: failed, so cancel and the busy paths do not hang (code-review)
+            with JOBS_LOCK:
+                job.update(state="failed", error="任务状态写不进数据库（磁盘满？），没有开始：请稍后重新开始",
+                           finished=int(time.time()))
+            CANCEL.discard(jid)
+            print(f"job {jid} not started: {e!r}", flush=True)
+            save_final(job)
+            audit_quiet(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "failed", sp["dst"]["s"], sp["dst"]["p"], job["error"])
+            return
         try:
             run_transfer(job)
             job.update(state="done", phase=None, current=None, speed=None, eta=None)
@@ -1241,8 +1270,9 @@ def run_job(jid):
         except Cancelled:
             removed = drop_unverified_target(job)
             job.update(state="cancelled", phase=None, current=None, speed=None, eta=None,
-                       error="已取消，目标里未校验的副本已移到回收站" if removed else
-                       "已取消，但目标里未校验的副本没能移到回收站，还留在目标位置" if removed is None else None)
+                       error={"deleted": "已取消，目标里未校验的副本已删除（源里都还在）",
+                              "trash": "已取消，目标里未校验的副本已移到回收站（里面有不是源里的文件）"}.get(removed) or
+                       ("已取消，但目标里未校验的副本没能删除或移到回收站，还留在目标位置" if removed is None else None))
             audit_quiet(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "cancelled", sp["dst"]["s"], sp["dst"]["p"])
         except Exception as e:  # noqa: BLE001 - every failure ends the job with a message, not the worker
             msg = without_roots(str(e), sp)[:400] or e.__class__.__name__
@@ -1260,11 +1290,23 @@ class Cancelled(Exception):
     pass
 
 
+def ours_only(s1, src, s2, dst, k):
+    """Is every file at the target a file of the source, by name and size? Then the source still has all of
+    it. A file copy's target is the job's own (created by it, and no write of filehub's may reach a busy path)."""
+    if k == "file":
+        return True
+    out = rc("operations/check", {"srcFs": fs_of(s2, dst), "dstFs": fs_of(s1, src), "oneWay": True,
+                                  "_config": {"SizeOnly": True}}, timeout=600)
+    return out.get("success") is not False and not (out.get("missingOnDst") or out.get("differ") or out.get("error"))
+
+
 def drop_unverified_target(job):
-    """After a cancel: move the copy this job created to the trash (the source is untouched at that point),
-    audited with where it went. True if something was moved, False if there was nothing to move, None if the
-    move failed (audited; the job says the copy is still there). Never touches a target that existed before the
-    job or once a move began deleting its source."""
+    """After a cancel: remove the copy this job created (the source is untouched at that point). Deleted when
+    it holds only files of the source (ours_only), so the space is free at once, as on main (code-review
+    2026-12-10); moved to the trash when anything else is there (Fable 2026-12-09). Audited. "deleted" or
+    "trash" when removed, False if there was nothing, None if neither worked (audited; the job says the copy
+    is still there). Never touches a target that existed before the job or once a move began deleting its
+    source."""
     if not job.get("created_target"):
         return False
     sp = job["spec"]
@@ -1272,21 +1314,41 @@ def drop_unverified_target(job):
         s2, dst_dir = resolve_write(sp["dst"]["s"], sp["dst"]["p"])
         name = posixpath.basename(sp["src"]["p"])
         dst = (dst_dir + "/" + name).lstrip("/")
-        if kind_of(s2, dst) is None:
+        k = kind_or_none(s2, dst)
+        if k is None:
             return False
-        # To the trash, not deleted: someone may have put something there meanwhile (Fable 2026-12-09)
-        moved = move_to_trash(s2, dst, trash_batch())
+        try:
+            s1 = STORAGES[sp["src"]["s"]]
+            ours = ours_only(s1, sp["src"]["p"], s2, dst, k)
+        except Exception:  # noqa: BLE001 - cannot tell: the trash
+            ours = False
+        if ours:
+            check_no_links(s2, dst, want_dir=k == "dir")
+            if s2["type"] == "local":
+                path = os.path.join(s2["root"], dst)
+                shutil.rmtree(path) if k == "dir" else os.unlink(path)
+            elif k == "dir":
+                rc("operations/purge", {"fs": fs_of(s2, dst_dir), "remote": name}, timeout=600)
+            else:
+                rc("operations/deletefile", {"fs": fs_of(s2, dst_dir), "remote": name}, timeout=120)
+            forget(s2["id"])
+            how, moved = "deleted", None
+        else:
+            how, moved = "trash", move_to_trash(s2, dst, trash_batch())
     except Exception as e:  # noqa: BLE001 - the job is cancelled either way; it says what is left
         print(f"cancel cleanup job {job['id']}: {e}", flush=True)
         audit_quiet(job.get("user"), "trash", sp["dst"]["s"], (sp["dst"]["p"] + "/" + posixpath.basename(sp["src"]["p"])).lstrip("/"),
                     "failed", detail=f"cancelled job {job['id']}: {e}")
         return None
-    audit_quiet(job.get("user"), "trash", s2["id"], dst, "ok", s2["id"], moved, f"cancelled job {job['id']}")
+    if how == "deleted":
+        audit_quiet(job.get("user"), "delete", s2["id"], dst, "ok", detail=f"cancelled job {job['id']}: only the source's files")
+    else:
+        audit_quiet(job.get("user"), "trash", s2["id"], dst, "ok", s2["id"], moved, f"cancelled job {job['id']}")
     try:
         index_forget(s2, dst)
     except Exception as e:  # noqa: BLE001 - the search index catches up at night
         print(f"cancel cleanup job {job['id']}: index: {e}", flush=True)
-    return True
+    return how
 
 
 def rc_job(job, phase, method, args):
@@ -1415,7 +1477,7 @@ def denied_folders(log, dirs):
     something else or names no folder the listing showed. --use-json-log gives the folder as "object": the
     text form "ERROR : a: b: …" cannot tell "a" from "a: b" (Fable 2026-12-09)."""
     out = set()
-    for line in log.splitlines():
+    for line in log.split("\n"):  # not splitlines(): U+0085 in a folder name is not a line end (code-review)
         if not line.strip():
             continue
         try:
@@ -1491,7 +1553,10 @@ def target_entries(s2, where, cache):
                 else:
                     real, links = {}, set()
                     for n in os.listdir(path):
-                        m = os.lstat(os.path.join(path, n)).st_mode
+                        try:
+                            m = os.lstat(os.path.join(path, n)).st_mode
+                        except FileNotFoundError:  # gone meanwhile (a temp file): only this name (code-review)
+                            continue
                         if stat.S_ISDIR(m) or stat.S_ISREG(m):
                             real[n] = stat.S_ISDIR(m)
                         else:
@@ -1543,7 +1608,7 @@ def lands_on_hidden(into, p, seen):
     (CAMEL_HINT); seen caches the target's listings. A listing that fails counts as yes (code-review 2026-12-09)."""
     s2, dst = into
     parent, name = posixpath.split(p)
-    if not CAMEL_HINT.search(fold(name)):
+    if not CAMEL_HINT.search(fold(name)) or not case_insensitive(s2):  # on ext4 a twin is another entry (code-review)
         return False
     where = "/".join(x for x in (dst, parent) if x)
     if where not in seen:
@@ -1623,7 +1688,7 @@ def tighten_filter(job, s, rel, flt, into=None):
 def left_out_note(job):
     n = job.get("left_out")
     if not n:  # nothing, or not counted (too many folders): then say it may be so
-        return f"可能有项目{'留在原处' if job['op'] == 'move' else '没有复制'}（受保护、读不了，或目标不支持的名字）：太多文件夹，没有逐个统计" \
+        return f"可能有项目{'留在原处' if job['op'] == 'move' else '没有复制'}（受保护、读不了，或目标不支持的名字）：没有统计完（文件夹太多、太慢或读取失败）" \
             if job.get("left_out_min") else None
     return f"{'至少 ' if job.get('left_out_min') else ''}{n} 项{'留在原处' if job['op'] == 'move' else '没有复制'}（受保护、读不了，或目标不支持的名字）"
 
@@ -1783,18 +1848,12 @@ def busy_at(busy, sid, key, mode="w"):
                for m, b_sid, b in busy)
 
 
-HELD = {}  # token -> busy entries of a rename or delete in progress (JOBS_LOCK)
-
-
-def refuse_busy(s, rel):
-    """For mkdir and upload: no job or rename may be using the path."""
-    if busy_at(busy_targets(), s["id"], bkey(s["id"], rel)):
-        raise Refused(f"有任务正在使用 {posixpath.basename(rel)}：等它完成后再试")
+HELD = {}  # token -> busy entries of a rename, delete, mkdir or upload in progress (JOBS_LOCK)
 
 
 @contextlib.contextmanager
 def holding(paths):
-    """Rename and delete: check (storage, path) pairs against the busy paths and hold them, as written, until
+    """Rename, delete, mkdir, upload: check (storage, path) pairs against the busy paths and hold them, as written, until
     done. Checked and taken under PLAN_LOCK, so no plan slips in between (Fable 2026-12-10)."""
     entries = {("w", s["id"], bkey(s["id"], rel)) for s, rel in paths}
     with PLAN_LOCK:
@@ -1912,8 +1971,8 @@ def make_dir(body):
     check_no_links(s, parent, want_dir=True)
     if clash(s, rel):
         raise Conflict([name])
-    refuse_busy(s, rel)  # inside a job's target: a cancel would trash it with the job's copy (Fable 2026-12-10)
-    do_mkdir(s, rel)
+    with holding([(s, rel)]):  # inside a job's target: a cancel would remove it with the job's copy (Fable 2026-12-10)
+        do_mkdir(s, rel)
     return s, rel
 
 
@@ -1927,7 +1986,7 @@ def rename(body):
         raise FileNotFoundError
     check_no_links(s, src, want_dir=k == "dir")  # a hidden source is missing, before the new name is judged
     s, dst = resolve_write(s["id"], (posixpath.dirname(src) + "/" + name).lstrip("/"), is_dir=k == "dir")
-    if disk_key(name) != disk_key(posixpath.basename(src)):  # a case-only rename keeps the name it has
+    if not (case_insensitive(s) and name.casefold() == posixpath.basename(src).casefold()):  # a case-only rename on APFS/NTFS keeps its name
         check_target(s, dst, k == "dir")
     if dst == src:
         return s, src, dst
@@ -2676,8 +2735,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             name = check_name(q.get("name"))
             s, rel = resolve_write(s["id"], (parent + "/" + name).lstrip("/"), is_dir=False)
             check_no_links(s, parent, want_dir=True)
-            refuse_busy(s, rel)
-            version = upload(s, rel, size, body, q.get("overwrite") == "1", self.user(), q.get("if_match"))
+            with holding([(s, rel)]):  # a copy planned while the bytes arrive must not replace them (code-review)
+                version = upload(s, rel, size, body, q.get("overwrite") == "1", self.user(), q.get("if_match"))
             index_refresh(s, rel)
             self.audit("upload", s["id"], rel, "ok", detail=f"{size} bytes")
             return self.send_json(200, {"ok": True, "path": rel, "version": version})

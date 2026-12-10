@@ -141,7 +141,8 @@ class Policy(unittest.TestCase):
                   "a/Cookies.7z", "a/Login Data.tar.gz", "a/auth(1).json", "a/auth (3rd copy).json", "a/auth (copy 2).json",
                   "a/auth.json.2026-12-10.bak", "a/auth.json.txt", "a/auth.json.enc", "a/auth.json.b64", "a/auth.json\ufe0f",
                   "a/auth\u034f.json", "a/id_rsa\ufe0f", "a/auth.json\u3164", "a/.netrc\u115f", "a/cookies\U000e0100.sqlite",
-                  "a/auth2.json", "a/auth.json.xz", "a/auth.json.zst",
+                  "a/auth2.json", "a/auth.json.xz", "a/auth.json.zst", "a/kubeconfigs.zip", "a/kubeconfigs.tar.gz",
+                  "a/kubeconfigs.yaml", "a/my-kubeconfigs.yml", "a/kube-configs.yaml", "a/kubeconfigs",
                   "a/cookie-jar.txt", "a/cookies.pkl", "Chrome/Default/Login Data For Account", "Chrome/Default/Cookies-journal",
                   "backup/ｉｄ_ｒｓａ/part1", "Recipes/christmas-cookies.txt", "Downloads/bilibili-cookies.txt", "Downloads/cookies.work.txt",
                   "Firefox/abc.default/cookies.sqlite-wal", ".directory_history/home/u/proj/history",
@@ -690,6 +691,29 @@ class Policy(unittest.TestCase):
         finally:
             F.real_entries, F.sftp_links = old
 
+    def test_an_entry_gone_while_listing_does_not_hide_a_link(self):
+        os.makedirs(os.path.join(self.tmp.name, "t", "m"))
+        os.symlink(self.tmp.name, os.path.join(self.tmp.name, "t", "m", "conf"))
+        write(os.path.join(self.tmp.name, "t", "m", "tmp~"), "x")
+        real = os.lstat
+
+        def flaky(path, *a, **k):
+            if path.endswith("tmp~"):
+                raise FileNotFoundError(path)  # removed between listdir and lstat
+            return real(path, *a, **k)
+        F.os.lstat = flaky
+        try:
+            self.assertTrue(F.lands_on_link((F.STORAGES["nas"], "t"), "m/conf", {}))
+        finally:
+            F.os.lstat = real
+
+    def test_a_case_only_rename_is_judged_where_the_disk_tells_case(self):
+        F.STORAGES["nas"].update(readonly=False, case_sensitive=True)
+        write(os.path.join(self.tmp.name, "r", "Env.d"), "x")
+        with self.assertRaises(F.Blocked):  # on ext4 "env.d" is another name: judged like any other
+            F.rename({"s": "nas", "p": "r/Env.d", "name": "env.d"})
+        self.assertFalse(F.lands_on_hidden((F.STORAGES["nas"], "r"), "sshkeys", {}))  # a twin is another entry there
+
     def test_trash_spellings_and_links(self):
         nas = F.STORAGES["nas"]
         F.STORAGES["nas"]["readonly"] = False
@@ -753,6 +777,9 @@ class Policy(unittest.TestCase):
             return json.dumps({"level": level, "msg": msg, "object": obj, "objectType": kind})
         good = line("a: b", 'failed to open directory "a: b": open /x/t/a: b: permission denied')
         self.assertEqual(F.denied_folders(good, dirs), {"a: b"})  # not "a" (the text log could not tell)
+        nel = json.dumps({"level": "error", "msg": "failed to open directory: permission denied", "object": "data\u0085old",
+                          "objectType": "string"}, ensure_ascii=False)  # rclone writes U+0085 raw
+        self.assertEqual(F.denied_folders(nel, {"data\u0085old"}), {"data\u0085old"})
         quoted = line("ok", 'error listing: sftp: "Permission Denied" (SSH_FX_PERMISSION_DENIED)')
         self.assertIsNone(F.denied_folders(quoted, dirs))  # the quoted words alone do not count
         for bad in [line("a", "error listing: connection lost"), line("gone", "permission denied"),
@@ -934,10 +961,10 @@ class Policy(unittest.TestCase):
             with self.assertRaises(F.Refused):  # twins in one request are one folder on APFS and NTFS
                 F.plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": "y1/Report"}, {"s": "nas", "p": "y2/report"}],
                                       "dst": {"s": "nas", "p": "other"}})
-            write(os.path.join(self.tmp.name, "f", "kubeconfigs"), "x")  # a file named like a hidden folder
-            write(os.path.join(self.tmp.name, "f", "\uff4bubeconfigs"), "x")  # ... in another spelling
+            write(os.path.join(self.tmp.name, "f", "env.d"), "x")  # a file named like a hidden folder
+            write(os.path.join(self.tmp.name, "f", "\uff45nv.d"), "x")  # ... in another spelling
             os.makedirs(os.path.join(self.tmp.name, "f", "github_id_rsa"))  # a folder named like a key file
-            for n in ["kubeconfigs", "\uff4bubeconfigs", "github_id_rsa"]:
+            for n in ["env.d", "\uff45nv.d", "github_id_rsa"]:
                 with self.assertRaises(F.Refused, msg=n):  # by the name alone: it says to rename first
                     F.plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": "f/" + n}], "dst": {"s": "nas", "p": "other"}})
             write(os.path.join(self.tmp.name, "z", "out", "a.md"), "x")
@@ -1429,9 +1456,9 @@ class SkillReads(unittest.TestCase):
         body = json.loads(r.read())
         c.close()
         self.assertEqual((r.status, body["error"]), (403, F.BLOCKED_MSG))
-        write(os.path.join(self.a, "proj", "kubeconfigs", "prod.yaml"), "k")
+        write(os.path.join(self.a, "proj", "env.d", "prod.env"), "k")  # hidden as a folder only
         got = []
-        for p in ["proj/kubeconfigs", "proj2/kubeconfigs"]:  # there or not: as /list answers
+        for p in ["proj/env.d", "proj2/env.d"]:  # there or not: as /list answers
             c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=5)
             c.request("GET", "/space?" + urllib.parse.urlencode({"s": "a", "p": p}), headers={"X-Filehub-User": "alice"})
             r = c.getresponse()
@@ -1831,9 +1858,63 @@ class Transfers(unittest.TestCase):
         self.assertEqual(job["state"], "done")
 
     def test_uncounted_and_trash_spellings(self):
-        self.assertIn("没有逐个统计", F.left_out_note({"op": "move", "left_out": None, "left_out_min": True}))
+        self.assertIn("没有统计完", F.left_out_note({"op": "move", "left_out": None, "left_out_min": True}))
         self.assertIsNone(F.left_out_note({"op": "move", "left_out": 0, "left_out_min": False}))
         self.assertTrue(F.in_trash(".Trash/20261210-000000-abcdef/x"))  # APFS: the same folder
+
+    def test_a_cancel_deletes_a_copy_of_only_the_source(self):
+        write(os.path.join(self.a, "c2", "f.bin"), "data")
+        write(os.path.join(self.b, "c2", "f.bin"), "data")  # what the cancelled copy had written
+        job = {"id": 988, "user": "t", "created_target": True, "spec": {"src": {"s": "a", "p": "c2"}, "dst": {"s": "b", "p": ""}, "dir": True}}
+        self.assertEqual(F.drop_unverified_target(job), "deleted")  # the space is free at once
+        self.assertEqual(self.tree(self.b), [])
+        with F.DB_LOCK:
+            self.assertEqual(F.DB.execute("SELECT action, path, result FROM audit ORDER BY id DESC LIMIT 1").fetchone(), ("delete", "c2", "ok"))
+        write(os.path.join(self.b, "c2", "f.bin"), "data")
+        write(os.path.join(self.b, "c2", "theirs.md"), "mine")
+        self.assertEqual(F.drop_unverified_target(job), "trash")  # something else is there: kept
+        self.assertTrue(any(p.endswith("c2/theirs.md") for p in self.tree(self.b)))
+
+    def test_flushes_at_once_write_each_row_once(self):
+        F.UNSAVED["audit"].append((("t", "copy", "a", "flushed", "ok"), {}))
+        threads = [threading.Thread(target=F.flush_unsaved) for _ in range(4)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        with F.DB_LOCK:
+            self.assertEqual(F.DB.execute("SELECT COUNT(*) FROM audit WHERE path='flushed'").fetchone()[0], 1)
+
+    def test_a_job_whose_start_cannot_be_saved_fails(self):
+        old = F.save_job
+
+        def full(job):
+            raise sqlite3.OperationalError("database or disk is full")
+        F.JOBS[989] = {"id": 989, "user": "t", "op": "copy", "state": "queued", "created": 0, "bytes": 0, "total": 0,
+                       "spec": {"src": {"s": "a", "p": "q"}, "dst": {"s": "b", "p": ""}, "dir": True}}
+        F.save_job = full
+        try:
+            F.run_job(989)
+            self.assertEqual(F.JOBS[989]["state"], "failed")  # not "running" forever, holding its paths
+            self.assertNotIn(("w", "b", "q"), F.busy_targets())
+        finally:
+            F.save_job = old
+            F.flush_unsaved()
+            F.JOBS.pop(989, None)
+
+    def test_an_upload_holds_its_path(self):
+        old, seen = F.upload, []
+
+        def probe(s, rel, *a, **k):
+            seen.append(F.busy_at(F.busy_targets(), s["id"], F.bkey(s["id"], rel)))
+            return None
+        F.upload = probe
+        try:
+            self.assertEqual(self.call("PUT", "/upload?s=a&p=&name=held.txt", b"x")[0], 200)
+        finally:
+            F.upload = old
+        self.assertEqual(seen, [True])
+        self.assertEqual(F.HELD, {})
 
     def test_a_job_cancelled_while_queued_never_starts(self):
         ran = []
