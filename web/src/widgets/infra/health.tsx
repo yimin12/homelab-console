@@ -16,7 +16,7 @@ export function DisksCard({ data }: { data?: HealthTopic }) {
     <Card id="disks" label="disks // smart" className="lg:col-span-5"
       aside={items.length > 0 && <span className={`num text-[11px] ${bad.length ? "text-red" : "text-green"}`}>{bad.length ? `${bad.length} 块需关注` : "全部正常"}</span>}>
       {!items.length ? <Problem text={data?.disks?.error} topic={data} /> : (
-        <div className="flex flex-col gap-1.5">
+        <div tabIndex={0} role="region" aria-label="磁盘明细" className="scroll-thin flex max-h-80 flex-col gap-1.5 overflow-y-auto">
           {items.map((d) => {
             const t = d.temp ?? 0;
             return (
@@ -153,7 +153,7 @@ export function RadarCard({ data }: { data?: RadarTopic }) {
     <Card id="radar" label="versions // upgrade radar" className="lg:col-span-5"
       aside={comps.length > 0 && <span className={`num text-[11px] ${behind ? "text-amber" : "text-green"}`}>{behind ? `${behind} 个可升级` : "全部最新"}</span>}>
       {!comps.length ? <Problem text={data?.error} topic={data} /> : (
-        <div className="flex flex-col gap-1">
+        <div tabIndex={0} role="region" aria-label="版本明细" className="scroll-thin flex max-h-80 flex-col gap-1 overflow-y-auto">
           {comps.map((c) => (
             <a key={c.name} href={`https://github.com/${c.repo}/releases`} target="_blank" rel="noopener"
               className="flex items-baseline gap-2 border-t border-dashed border-line pt-1 text-[12px] hover:text-violet">

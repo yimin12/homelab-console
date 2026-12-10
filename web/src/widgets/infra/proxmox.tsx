@@ -73,7 +73,7 @@ export function GuestsCard({ data }: { data?: PveTopic }) {
     <Card id="guests" label="proxmox // vm · lxc" className="flex-1"
       aside={guests.length > 0 && <span className="num text-[11px] text-faint">{guests.length} 台</span>}>
       {!guests.length ? <Problem text={data?.cluster?.error} topic={data} /> : (
-        <div tabIndex={0} role="region" aria-label="虚拟机和容器表格" className="scroll-thin -mx-1 overflow-x-auto px-1">
+        <div tabIndex={0} role="region" aria-label="虚拟机和容器表格" className="scroll-thin -mx-1 max-h-64 overflow-auto px-1">
           <div className="grid min-w-[620px] grid-cols-[18px_minmax(0,1.3fr)_56px_56px_70px_minmax(0,1.2fr)_minmax(0,1fr)_72px] items-center gap-x-3 gap-y-1.5 text-[12px]">
             {["", "名称", "类型", "节点", "CPU", "内存", "磁盘", "运行"].map((h) => <span key={h} className="text-[11px] text-faint">{h}</span>)}
             {guests.map((g, i) => {

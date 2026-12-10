@@ -14,13 +14,13 @@ repo (`k3s/platform/84-dashboard.yaml`, develop.md section 23).
 | `backend/repos.py` | 代码 page topics `code`, `codesum`: the five deploying repositories, each recent commit through 提交 → 检查 → 镜像 → 扫描 → 部署 → 运行 (Forgejo commits, Actions tasks, PRs; Argo CD sync/history), who works on them (ailive sessions, agent tasks). Read only, cached 45 s |
 | `backend/contrib.py` | Topic `contrib`: ambient contribution graph, commits per local day (DASH_TZ, default America/New_York) on the five deploying repositories over 53 weeks, plus commits by hour of the last 30 days. CI's `Deploy sha-…` commits are left out. Cached 10 min |
 | `backend/infra.py` | Infra page topics `pve`, `nas`, `storage`, `health` (TrueNAS heatmaps, free space everywhere, PVCs, Scrutiny, Kuma) |
-| `backend/stocks.py` | 股票 page (`/stocks`) and the home summary, topic `stocks` (admin mode): every 5 minutes, four read-only GETs to Financial Brain (`/api/v1/stock/portfolio`, `/live`, `/net-value`, `/sparklines`) put together: holdings and totals at Financial Brain's quoted prices, accounts as each broker stated them, today's net value (one point per 5 minutes) and each stock's session sparkline. Without quotes or charts the page says so and shows the statement; a broker sync silent for three of its intervals (5 minutes, IBKR Flex hourly) shows as late on the page and the home summary |
+| `backend/stocks.py` | 股票 page (`/stocks`) and the home summary, topic `stocks` (admin mode): every 5 minutes, four read-only GETs to Financial Brain (`/api/v1/stock/portfolio`, `/live`, `/net-value`, `/sparklines`) put together: holdings and totals at Financial Brain's quoted prices, accounts as each broker stated them, today's net value (one point per 5 minutes) and each stock's session sparkline. Without quotes or charts the page says so and shows the statement; a broker sync silent for three of its intervals (5 minutes, IBKR Flex hourly) shows as late on the accounts tab |
 | `backend/brokers.py` | 股票 page 券商登录 (admin mode): one button per broker to log in again on the broker's own page. Asks mch-brain's broker-sync login port (`BROKER_SYNC_URL`, default `http://broker-sync.quant.svc:8090`, reachable only from the dashboard) for the link, sends the browser there, and takes the broker's return at `/api/brokers/robinhood/callback` and `/api/brokers/snaptrade/return`. Fidelity and E*TRADE only while their SnapTrade connection is disabled; Robinhood always (paste box if Robinhood refuses the return address); IBKR links to Client Portal. No password, token or key passes through. |
 | `backend/power.py` | 资源 page 电量 card (topic `power`): watts per physical machine, modelled as idle + span × CPU use (per-machine estimates in `PROFILES`) plus the GPU power nvidia-smi measures; kWh per local day over 30 days; rule-based saving tips (idle GPU, idle roaming machine, `performance` governor). `POWER_TARIFF` (JSON in `deploy/dashboard.yaml`: marginal price per kWh, per-bill fixed charge, the latest electricity bill) adds the cost: price backed out of the bill, monthly cost at the last 7 days' pace, the homelab's share of the bill |
 | `backend/apps.json` | App catalogue: groups, links, health URLs, icons |
 | `web/src/lib` | Event-stream store, spring presets, router, types |
 | `web/src/components` | Shell (sidebar, tabs, status line, keys), Card (expandable), Num/Digits, Segmented, ⌘K palette |
-| `web/src/pages` | 首页 (`Home`), 基础设施 (`Infra`), AI · 开发 (`Ai`), 代码 (`Code`), … |
+| `web/src/pages` | 首页 (`Home`), 基础设施 (`Infra`), AI · Agents (`Ai`), 代码 (`Code`), … |
 | `web/src/widgets` | Portal tiles with hover cards, weather/globe, media row, infra and AI cards |
 
 ## How data flows
@@ -111,9 +111,34 @@ the existing read-only `ops-panel` token. Rules (tested in `test_repos.py`):
   so for that folder only title keywords count.
 - The summary sentence and the home card (`codesum`) are rules, not a model.
 
+## Pages and URLs
+
+Each tab links to a URL that can be bookmarked or opened in a new browser tab. A page URL with
+no tab or an unknown tab resolves to its first tab in the current history entry.
+
+| Page | Tabs in order |
+|---|---|
+| 资源 `/resources` | 总览 `overview` · 主机明细 `hosts` |
+| 信用卡 `/cards` | 总览 `overview` · 卡片权益 `benefits` · 消费提醒 `alerts` |
+| 消费建议 `/spend` | 建议 `advice` · 预算 `budget` · 按月 `monthly` |
+| 股票 `/stocks` | 总览 `overview` · 持仓 `holdings` · 账户 `accounts` |
+| 基础设施 `/infra` | Proxmox `proxmox` · Kubernetes `kubernetes` · 存储 `storage` · 健康 `health` |
+| AI · Agents `/ai` | 指挥 `command` · 进行中 `running` · 用量 `usage` · 开发 `dev` · 上下文 `context` (admins group) |
+| 代码 `/code` | 贡献 `contributions` · 流水线 `pipeline` |
+
+文件 (`/files`) and AI 漫剧 (`/manju`) retain their own app layouts. AI 漫剧 is available to the
+admins group by direct link and search. The financial pages still require admin mode.
+
+Legacy `/agents` opens `/ai/command`, and old anchors such as `/ai#usage` become `/ai/usage`.
+A broker return such as `/stocks?login=robinhood&finish=…` goes to `/stocks/accounts`
+with its query intact so the accounts tab can finish the login and show the result.
+
+首页 (`/`) has no tabs and keeps its single-page layout.
+
 ## Keyboard
 
-`1`–`8` open a page, `[` and `]` step through pages, `/` or `⌘K` opens search. Tab reaches every
+The number keys open visible navigation pages, `[` and `]` step through them, and `/` or `⌘K` opens search.
+Use Tab to reach the current page tab and Left or Right to select an adjacent tab. Tab also reaches every
 app tile (its pop-up card opens on focus) and the label chip of every expandable card (Enter opens
 the detail sheet, Esc closes it). The status line along the bottom (desktop) shows the windows, the stream state, the
 time since the last event, the clock and the user.

@@ -513,3 +513,10 @@ kbd.key {
 .textLayer ::selection { background: rgb(0 0 255 / 0.25); color: transparent; }
 .textLayer br::selection { background: transparent; }
 .textLayer .pdf-hit { background: rgb(255 196 107 / 0.45); border-radius: 2px; }
+
+.route-table thead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #140f2a;
+}

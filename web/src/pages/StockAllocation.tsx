@@ -64,7 +64,7 @@ export function treemap(groups: Group[], w: number, h: number): Rect[] {
   return out;
 }
 
-const W = 1000, H = 360, MW = 400, MH = 380;
+const W = 1000, H = 360, MW = 400, MH = 250;
 
 function TreeMap({ rects, w, h, className, hover, setHover, color, invested }: {
   rects: Rect[]; w: number; h: number; className: string; hover: string | null;
@@ -119,8 +119,8 @@ export function Allocation({ holdings, net }: { holdings: StockHolding[]; net: n
       {/* Wide screens get a wide map; phones a near-square one, so the labels stay readable. */}
       <TreeMap rects={wide} w={W} h={H} className="hidden sm:block" {...mapProps} />
       <TreeMap rects={tall} w={MW} h={MH} className="sm:hidden" {...mapProps} />
-      <div className="scroll-thin -mx-1 overflow-x-auto px-1">
-        <table className="num w-full min-w-[640px] text-[12px] whitespace-nowrap">
+      <div tabIndex={0} role="region" aria-label="持仓分布表" className="route-table scroll-thin -mx-1 max-h-40 overflow-auto px-1">
+        <table className="num w-full min-w-[525px] text-[12px] whitespace-nowrap">
           <thead>
             <tr className="text-left text-[10.5px] text-faint">
               <th className="py-1 pr-3 font-normal">标的</th>

@@ -96,7 +96,7 @@ function BudgetRow({ b, trend }: { b: { category: SpendAdviceCategory; current_m
   );
 }
 
-export default function SpendAdvice() {
+export default function SpendAdvice({ tab }: { tab: string }) {
   const [d, setD] = useState<Advice | { ok: false; error: string } | null>(null);
   useEffect(() => {
     let alive = true;
@@ -115,7 +115,7 @@ export default function SpendAdvice() {
   const saving = r ? r.cuts.reduce((a, c) => a + c.monthly_savings_cents, 0) : 0;
   return (
     <div className="rise grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-12">
-      {r ? (
+      {tab === "advice" && r && (
         <>
           <div className="grid grid-cols-3 gap-3 lg:col-span-12">
             <Stat label="近 12 个月每月平均" cents={r.current_monthly_cents} />
@@ -126,14 +126,9 @@ export default function SpendAdvice() {
             <p className="text-[13px] leading-relaxed text-ink">{r.summary}</p>
             <p className="text-[11px] text-faint">数据 {date(d.period_from)} 至 {date(d.period_to)}。省多少是 Claude 按近 12 个月估的，不是精确数字；点一条看理由和做法。</p>
           </Card>
-          <Card id="advice-cuts" label="cuts // 可以砍掉的" className="lg:col-span-7">
-            {r.cuts.length ? <div className="flex flex-col gap-1.5">{r.cuts.map((c, i) => <CutRow key={i} c={c} />)}</div>
+          <Card id="advice-cuts" label="cuts // 可以砍掉的" className="lg:col-span-12">
+            {r.cuts.length ? <div tabIndex={0} role="region" aria-label="削减建议" className="scroll-thin flex max-h-72 flex-col gap-1.5 overflow-y-auto">{r.cuts.map((c, i) => <CutRow key={i} c={c} />)}</div>
               : <p className="text-[12px] text-faint">这次没有找到可以砍的。</p>}
-          </Card>
-          <Card id="advice-budgets" label="budget // 每月预算" className="lg:col-span-5">
-            <div className="flex flex-col gap-3">
-              {r.budgets.map((b, i) => <BudgetRow key={i} b={b} trend={trends.get(b.category)} />)}
-            </div>
           </Card>
           {(r.observations.length > 0 || r.questions.length > 0) && (
             <Card id="advice-notes" label="notes // 发现和要你确认的" className="lg:col-span-12">
@@ -144,13 +139,21 @@ export default function SpendAdvice() {
             </Card>
           )}
         </>
-      ) : (
+      )}
+      {tab === "budget" && r && (
+        <Card id="advice-budgets" label="budget // 每月预算" className="lg:col-span-12">
+          <div className="grid gap-3 md:grid-cols-2">
+            {r.budgets.map((b, i) => <BudgetRow key={i} b={b} trend={trends.get(b.category)} />)}
+          </div>
+        </Card>
+      )}
+      {tab !== "monthly" && !r && (
         <div className="card flex min-h-[120px] flex-col items-center justify-center gap-1 p-5 text-center lg:col-span-12">
           <span className="num text-[12px] text-faint">$ 还没有建议</span>
           <span className="text-[11.5px] text-faint">homelab-agents 每月 1 号生成一次；第一份会在功能上线后自动生成。</span>
         </div>
       )}
-      <Card id="advice-months" label={`spend // 每月消费 · ${d.coverage.months} 个月`} className="lg:col-span-12">
+      {tab === "monthly" && <Card id="advice-months" label={`spend // 每月消费 · ${d.coverage.months} 个月`} className="lg:col-span-12">
         {d.months.length ? <Months months={d.months} /> : <p className="text-[12px] text-faint">还没有交易数据。</p>}
         <div className="flex flex-col gap-1 text-[11.5px] text-faint">
           {d.coverage.cards.map((c, i) => (
@@ -164,7 +167,7 @@ export default function SpendAdvice() {
           ))}
           <span>要补更早的数据：在 Financial Brain 的卡片页导入发卡行的交易 CSV（目前支持 Amex 和 Chase）。</span>
         </div>
-      </Card>
+      </Card>}
     </div>
   );
 }

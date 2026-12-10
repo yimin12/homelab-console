@@ -45,7 +45,7 @@ export function PodsCard({ data }: { data?: ClusterTopic }) {
   return (
     <Card id="k8s-pods" label="k8s // top pods" className="lg:col-span-4" aside={<span className="text-[11px] text-faint">按内存</span>}>
       {!pods.length ? <Problem text={data?.error} topic={data} /> : (
-        <div className="flex flex-col gap-1.5">
+        <div tabIndex={0} role="region" aria-label="Pod 内存排行" className="scroll-thin flex max-h-64 flex-col gap-1.5 overflow-y-auto">
           {pods.map((p, i) => (
             <div key={p.ns + p.pod} className="grid grid-cols-[minmax(0,1fr)_70px_64px] items-center gap-3 text-[12px]">
               <div className="min-w-0">
@@ -74,7 +74,7 @@ export function PvcCard({ data }: { data?: StorageTopic }) {
       aside={pvcs.length > 0 && <span className="num text-[11px] text-faint">{pvcs.length} 个 PVC · 申请共 {bytes(total)}</span>}>
       {!pvcs.length ? <Problem text={data?.error} topic={data} /> : (
         <>
-          <div className="grid grid-cols-1 gap-x-6 gap-y-2 md:grid-cols-2 2xl:grid-cols-3">
+          <div tabIndex={0} role="region" aria-label="PVC 明细" className="scroll-thin grid max-h-56 grid-cols-1 gap-x-6 gap-y-2 overflow-y-auto md:grid-cols-2 2xl:grid-cols-3">
             {pvcs.map((p, i) => {
               const nfs = !p.class;
               const where = nfs ? "NFS · TrueNAS" : p.node ? `${p.class} · ${p.node}` : `${p.class} · 未挂载`;
