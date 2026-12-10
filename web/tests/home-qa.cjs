@@ -240,6 +240,21 @@ async function m3(browser, url) {
   }
 }
 
+async function m4(browser, url) {
+  const page = await openHome(browser, url);
+  try {
+    const greet = await card(page, "greet").ariaSnapshot();
+    const globe = await card(page, "globe").ariaSnapshot();
+    console.log("M4 greet", greet);
+    console.log("M4 globe", globe);
+    assert.match(greet, /\d{2}:\d{2}/);
+    assert.match(globe, /雷克雅未克[\s\S]{0,140}\d{2}:\d{2}/);
+    assert.doesNotMatch(`${greet}\n${globe}`, /0 1 2 3 4 5 6 7 8 9/);
+  } finally {
+    await page.close();
+  }
+}
+
 (async () => {
   await startBackend();
   proxy.listen(0, "127.0.0.1");
@@ -247,7 +262,7 @@ async function m3(browser, url) {
   const browser = await chromium.launch({ channel: process.env.HOME_QA_BROWSER, args: ["--enable-unsafe-swiftshader"] });
   try {
     const url = `http://127.0.0.1:${proxy.address().port}/`;
-    for (const [name, run] of Object.entries({ H1: h1, M1: m1, M2: m2, M3: m3 })) {
+    for (const [name, run] of Object.entries({ H1: h1, M1: m1, M2: m2, M3: m3, M4: m4 })) {
       if (!selected.has(name)) continue;
       try {
         await run(browser, url);
