@@ -1,5 +1,6 @@
 // One EventSource for the whole app. Components subscribe to topics; the server pushes a topic's
-// snapshot at once and again whenever it changes. Reconnects on its own (retry: 3000 from server).
+// snapshot at once and again whenever it changes. Native reconnects use the server's retry: 3000.
+// A terminal failure (such as HTTP 502) needs a new EventSource after a backoff.
 //
 // Cache first: every snapshot is also kept in localStorage, so the next page load paints the last
 // known data at once and the stream replaces it as live events arrive. The cache is per build (a
@@ -16,6 +17,11 @@ let source: EventSource | null = null;
 let topicsKey = "";
 let status: "connecting" | "live" | "offline" = "connecting";
 let lastAt = 0; // time of the last event received, for the status line
+let retryTimer = 0;
+let retryDelay = 1000;
+let checkingClosed = false;
+let sessionExpired = false;
+const MAX_RETRY = 30_000;
 
 declare const __BUILD_ID__: string;
 const ROOT = "topic:";
@@ -142,23 +148,52 @@ function emit() {
   for (const l of listeners) l();
 }
 
+async function retryClosed() {
+  checkingClosed = true;
+  sessionExpired = await checkSession();
+  checkingClosed = false;
+  if (sessionExpired || ![...wanted.values()].some((count) => count > 0)) return;
+  const delay = Math.min(MAX_RETRY, retryDelay * (1 + Math.random() * 0.2));
+  retryDelay = Math.min(MAX_RETRY, retryDelay * 2);
+  retryTimer = window.setTimeout(() => {
+    retryTimer = 0;
+    reconnect();
+  }, delay);
+}
+
 function reconnect() {
   const topics = [...wanted.keys()].filter((t) => (wanted.get(t) ?? 0) > 0).sort();
   const key = topics.join(",");
+  if (topics.length && (checkingClosed || retryTimer || sessionExpired)) return;
   if (key === topicsKey && source) return;
   topicsKey = key;
   source?.close();
   source = null;
-  if (!topics.length) return;
-  status = "connecting";
+  if (!topics.length) {
+    clearTimeout(retryTimer);
+    retryTimer = 0;
+    retryDelay = 1000;
+    return;
+  }
+  if (status !== "offline") status = "connecting";
   const es = new EventSource(`/api/stream?topics=${encodeURIComponent(key)}`);
   es.onopen = () => {
+    if (source !== es) return;
+    retryDelay = 1000;
     status = "live";
     emit();
   };
   es.onerror = () => {
-    status = es.readyState === EventSource.CLOSED ? "offline" : "connecting";
-    void checkSession(); // an expired login closes the stream too (lib/session.ts)
+    if (source !== es) return;
+    if (es.readyState === EventSource.CLOSED) {
+      es.close();
+      source = null;
+      status = "offline";
+      void retryClosed();
+    } else {
+      status = "connecting";
+      void checkSession(); // Native EventSource still owns this reconnect.
+    }
     emit();
   };
   for (const t of topics) {

@@ -33,7 +33,10 @@ charts tween to new values instead of re-rendering from scratch.
 **Empty, failed, offline.** A card with nothing to draw says why (`components/Pending.tsx`): the
 source's error in amber (`ok:false` or `error` on the topic, even when the card reads a nested field),
 `暂无数据` when the topic arrived empty, `loading…` while waiting, and `连不上服务器，正在重试…` when
-the stream is down. Header badges such as "全部正常" or "共剩 X" only appear when there is data.
+the stream is down. The stream reconnects by itself: the browser retries a dropped connection, and
+when it gives up (an HTTP error such as a 502 from the outpost during a deploy) `lib/stream.ts` opens a
+new one after 1 s, 2 s, 4 s… up to 30 s, with some jitter. An expired login stops the retries and goes to
+the login page (`lib/session.ts`). Header badges such as "全部正常" or "共剩 X" only appear when there is data.
 Every card renders inside an error boundary (`components/Boundary.tsx`), and so does every page, so
 one malformed snapshot breaks one card, not the app; the card retries on the next event.
 
@@ -150,6 +153,19 @@ cd backend && DEV_NO_AUTH=1 PORT=18931 python3 app.py     # API on :18931, no au
 cd web && pnpm install && pnpm dev                       # Vite on :5173, proxies /api
 python3 -m unittest discover -s backend -p "test_*.py"   # backend tests
 ```
+
+Home page browser checks (`web/tests/home-qa.cjs`, on the Mac mini): build `web/` first. They start
+`web/tests/home-fixture.py` (the real SSE handler with fixed topic data, `DEV_NO_AUTH=1`) behind a local
+proxy that can answer 502. Playwright is not a dependency of `web/`; point `PLAYWRIGHT_PATH` at an
+installed copy and `HOME_QA_FIXTURES` at a folder of `topic-me.json` and `topic-appinfo.json` snapshots:
+
+```bash
+HOME_QA_BROWSER=chrome PLAYWRIGHT_PATH=…/node_modules/playwright HOME_QA_FIXTURES=… \
+  node web/tests/home-qa.cjs H1,M1,M2,M3,M4,M5   # stream recovery, hover cards, media errors, globe touch, clock a11y, tile names
+```
+
+`layout` (with `HOME_QA_SHOTS=<dir> HOME_QA_TAG=<name>`) saves 1440×900 and 390×844 screenshots and
+prints every card's position, for comparing two builds.
 
 The 信用卡 and 股票 pages with made-up data: run `python3 scripts/mock-quant.py` (Financial Brain stand-in on
 :18940; `SPEND_ALERTS=empty` or `off` for the empty and not-enabled 消费提醒 states) and start the

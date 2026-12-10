@@ -23,9 +23,10 @@ export function Num({ value, format = (v) => Math.round(v).toString(), className
 export function Digits({ text, className = "" }: { text: string; className?: string }) {
   return (
     <span className={`num inline-flex leading-none ${className}`}>
+      <span className="sr-only">{text}</span>
       {text.split("").map((ch, i) =>
         /\d/.test(ch) ? (
-          <span key={i} className="relative inline-block h-[1em] w-[0.62em] overflow-hidden">
+          <span key={i} aria-hidden="true" className="relative inline-block h-[1em] w-[0.62em] overflow-hidden">
             <motion.span
               className="absolute top-0 left-0 flex w-full flex-col items-center"
               initial={false}
@@ -36,7 +37,7 @@ export function Digits({ text, className = "" }: { text: string; className?: str
             </motion.span>
           </span>
         ) : (
-          <span key={i} className="inline-block w-[0.36em] text-center">{ch}</span>
+          <span key={i} aria-hidden="true" className="inline-block w-[0.36em] text-center">{ch}</span>
         ),
       )}
     </span>

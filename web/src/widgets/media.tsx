@@ -3,6 +3,7 @@
 import { motion } from "motion/react";
 import { Card } from "../components/Card";
 import { Num } from "../components/Num";
+import { Pending } from "../components/Pending";
 import { spring } from "../lib/motion";
 import { useTopic } from "../lib/stream";
 import type { AppInfo, AppInfoTopic } from "../lib/types";
@@ -21,11 +22,11 @@ function Row({ icon, label, value, delay }: { icon: string; label: string; value
   );
 }
 
-function JellyfinCard({ info }: { info?: AppInfo }) {
+function Jellyfin({ info }: { info: AppInfo }) {
   const items = info?.items ?? [];
   const playing = num(metric(info, "正在播放"));
   return (
-    <Card id="m-jellyfin" label="jellyfin // now playing" className="lg:col-span-4">
+    <>
       <div className="grid grid-cols-[1fr_auto] gap-2 border-b border-line pb-1 text-[11px] text-faint"><span>正在播放</span><span>进度</span></div>
       <div className="flex min-h-[120px] flex-1 flex-col gap-1.5">
         {items.length ? items.map((it, i) => (
@@ -42,28 +43,28 @@ function JellyfinCard({ info }: { info?: AppInfo }) {
         <span>剧集 <Num value={num(metric(info, "剧集"))} /></span>
         <span>单集 <Num value={info?.extra?.episodes ?? 0} /></span>
       </div>
-    </Card>
+    </>
   );
 }
 
-function ImmichCard({ info }: { info?: AppInfo }) {
+function Immich({ info }: { info: AppInfo }) {
   return (
-    <Card id="m-immich" label="immich // library" className="lg:col-span-4">
+    <>
       <div className="flex flex-1 flex-col gap-2">
         <Row icon="◎" label="用户" value={info?.extra?.users ?? 0} delay={0.05} />
         <Row icon="▣" label="照片" value={num(metric(info, "照片"))} delay={0.1} />
         <Row icon="▶" label="视频" value={num(metric(info, "视频"))} delay={0.15} />
         <Row icon="◫" label="已用空间" value={String(metric(info, "占用") ?? "—")} delay={0.2} />
       </div>
-    </Card>
+    </>
   );
 }
 
-function PaperlessCard({ info }: { info?: AppInfo }) {
+function Paperless({ info }: { info: AppInfo }) {
   const inbox = num(metric(info, "收件箱")), total = num(metric(info, "文档"));
   const ratio = total ? inbox / total : 0;
   return (
-    <Card id="m-paperless" label="paperless // inbox" className="lg:col-span-4">
+    <>
       <div className="flex items-center gap-4">
         <div className="flex-1">
           <div className="text-[11px] text-faint">收件箱比例</div>
@@ -88,7 +89,7 @@ function PaperlessCard({ info }: { info?: AppInfo }) {
           </motion.div>
         ))}
       </div>
-    </Card>
+    </>
   );
 }
 
@@ -120,13 +121,24 @@ function RescueCard() {
   );
 }
 
+const MEDIA = [
+  { id: "jellyfin", label: "now playing", Content: Jellyfin, minHeight: "min-h-[230px] lg:min-h-[248px]" },
+  { id: "immich", label: "library", Content: Immich, minHeight: "min-h-[248px]" },
+  { id: "paperless", label: "inbox", Content: Paperless, minHeight: "min-h-[244px] lg:min-h-[248px]" },
+];
+
 export function MediaRow() {
-  const apps = useTopic<AppInfoTopic>("appinfo")?.apps ?? {};
+  const topic = useTopic<AppInfoTopic>("appinfo");
   return (
     <>
-      <JellyfinCard info={apps.jellyfin} />
-      <ImmichCard info={apps.immich} />
-      <PaperlessCard info={apps.paperless} />
+      {MEDIA.map(({ id, label, Content, minHeight }) => {
+        const info = topic?.apps?.[id];
+        return (
+          <Card key={id} id={`m-${id}`} label={`${id} // ${label}`} className={`lg:col-span-4 ${minHeight}`}>
+            {info?.metrics?.length && !info.error ? <Content info={info} /> : <Pending topic={info ?? topic} className="flex-1" />}
+          </Card>
+        );
+      })}
       <RescueCard />
     </>
   );
