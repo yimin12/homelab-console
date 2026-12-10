@@ -143,6 +143,16 @@ class Policy(unittest.TestCase):
                   "a/auth\u034f.json", "a/id_rsa\ufe0f", "a/auth.json\u3164", "a/.netrc\u115f", "a/cookies\U000e0100.sqlite",
                   "a/auth2.json", "a/auth.json.xz", "a/auth.json.zst", "a/kubeconfigs.zip", "a/kubeconfigs.tar.gz",
                   "a/kubeconfigs.yaml", "a/my-kubeconfigs.yml", "a/kube-configs.yaml", "a/kubeconfigs",
+                  # copies and archives of credential folders, and names Fable round 11 found (2026-12-10)
+                  ".kube.bak/config", ".kube copy/config", ".docker.bak/config.json", ".config/gh copy/hosts.yml",
+                  ".claude.bak/history.jsonl", "proj/.ssh.tar.gz", ".ssh (1)/id", ".ssh.old/id", ".gnupg_backup/x", ".codex 2/auth",
+                  ".aws.zip", ".gnupg.tgz", ".claude.tar.gz", "copy of .aws/config", ".ssh 副本/id", "AppData/Microsoft/Credentials.old/x",
+                  "a/auth.json.", "a/server.pem ", "a/auth.json\u00a0", "a/auth.json\u2800", "a/auth.json.rar",
+                  "a/auth.sync-conflict-20261210-101010-ABCDEFG.json", "a/auth 副本.json", "a/auth - 副本.json", "a/auth - 副本 (2).json",
+                  "a/Cookies - 副本", "a/Login Data - 副本", "a/logins - 副本.json", "a/.netrc 副本", "a/auth 拷贝 2.json",
+                  "a/auth.json\u3000", "a/auth.json\u2003", "a/auth.json\u17b4", "a/auth.json.lz4", "a/auth.json.br", "a/auth.json.Z",
+                  "a/auth.json.lzma", "a/auth.json.part", "a/auth.json.partial", "a/auth.json.crdownload",
+                  "a/auth (conflicted copy 2026-12-10).json", "a/auth.1.2.3.4.json", "a/auth(copy).json",
                   "a/cookie-jar.txt", "a/cookies.pkl", "Chrome/Default/Login Data For Account", "Chrome/Default/Cookies-journal",
                   "backup/ｉｄ_ｒｓａ/part1", "Recipes/christmas-cookies.txt", "Downloads/bilibili-cookies.txt", "Downloads/cookies.work.txt",
                   "Firefox/abc.default/cookies.sqlite-wal", ".directory_history/home/u/proj/history",
@@ -153,6 +163,9 @@ class Policy(unittest.TestCase):
                   ".env/lib/site.py", "proj/.env/production", "svc/.env.production/db", "deploy/.environments/prod.yaml",
                   "backup/id_rsa/part1", "vpn/office.ovpn/ca.crt", "web data/index.html"]:
             self.assertTrue(F.blocked(p), p)
+        for p in [".github/workflows/ci.yml", ".gitignore", "repos/foo.git/HEAD", "Vault copy/note.md", "Obsidian/Vault/a.md",
+                  "proj/vercel.json", "proj/.git-blame-ignore-revs", "notes/meeting 副本.md", "a/..."]:
+            self.assertFalse(F.blocked(p), p)  # not copies of a credential folder
         # a folder's own name is judged by the folder rules (as copies judge it)
         for p in ["Documents/price_history", "Documents/chat_history"]:
             self.assertFalse(F.blocked(p, True), p)
@@ -708,11 +721,22 @@ class Policy(unittest.TestCase):
             F.os.lstat = real
 
     def test_a_case_only_rename_is_judged_where_the_disk_tells_case(self):
-        F.STORAGES["nas"].update(readonly=False, case_sensitive=True)
+        nas = F.STORAGES["nas"]
+        nas.update(readonly=False, case_sensitive=True)
         write(os.path.join(self.tmp.name, "r", "Env.d"), "x")
         with self.assertRaises(F.Blocked):  # on ext4 "env.d" is another name: judged like any other
             F.rename({"s": "nas", "p": "r/Env.d", "name": "env.d"})
-        self.assertFalse(F.lands_on_hidden((F.STORAGES["nas"], "r"), "sshkeys", {}))  # a twin is another entry there
+        os.makedirs(os.path.join(self.tmp.name, "r", "sshKeys"))  # hidden (camelCase)
+        write(os.path.join(self.tmp.name, "r", "Report", "a.md"), "x")
+        self.assertFalse(F.lands_on_hidden((nas, "r"), "sshkeys", {}))  # a twin is another entry there
+        self.assertIsNone(F.clash_entry(nas, "r/report")[0])  # ... and so is "report" beside "Report"
+        F.make_dir({"s": "nas", "p": "", "name": ".Trash"})  # an ordinary folder there, not the trash
+        F.make_dir({"s": "nas", "p": ".Trash", "name": "x"})
+        nas.pop("case_sensitive")
+        self.assertTrue(F.lands_on_hidden((nas, "r"), "sshkeys", {}))
+        self.assertEqual(F.clash_entry(nas, "r/report"), ("dir", "Report"))
+        with self.assertRaises(F.Refused):  # where the disk folds case, ".Trash" is the trash
+            F.make_dir({"s": "nas", "p": ".Trash", "name": "y"})
 
     def test_trash_spellings_and_links(self):
         nas = F.STORAGES["nas"]
@@ -1347,7 +1371,11 @@ class LocalWrites(unittest.TestCase):
         self.assertEqual(len(allow), 4)  # model files, code/media files, then a skill folder's scripts and plain docs:
         # all after every folder rule
         self.assertTrue(all(not r.endswith("/**") for r in rules[allow[0]:]))
-        self.assertIn("- {{(?i)\\.ssh}}/**", rules)
+        dirs = [re.compile(r[len("- {{(?i)"):-len("}}/**")], re.I) for r in rules if r.startswith("- {{(?i)") and r.endswith("}}/**")]
+        for n in [".ssh", ".ssh copy", ".kube.bak", ".aws.zip", ".gnupg_backup", ".codex 2", "copy of .docker", ".ssh 副本",
+                  ".config/gh copy", "microsoft/credentials.old"]:
+            self.assertTrue(any(d.fullmatch(n) for d in dirs), n)
+        self.assertLess(len(rules), 60)  # one rule a head, not one a folder name
         self.assertIn("- {{(?i)library/launchagents}}/**", rules)
         self.assertNotIn("IgnoreCase", flt)  # each rule has its own case flag (camelCase is case-sensitive)
 
@@ -1862,21 +1890,38 @@ class Transfers(unittest.TestCase):
         self.assertIsNone(F.left_out_note({"op": "move", "left_out": 0, "left_out_min": False}))
         self.assertTrue(F.in_trash(".Trash/20261210-000000-abcdef/x"))  # APFS: the same folder
 
-    def test_a_cancel_deletes_a_copy_of_only_the_source(self):
+    def test_a_cancel_moves_its_copy_to_the_trash(self):
         write(os.path.join(self.a, "c2", "f.bin"), "data")
         write(os.path.join(self.b, "c2", "f.bin"), "data")  # what the cancelled copy had written
+        write(os.path.join(self.b, "c2", "theirs.md"), "mine")  # ... and what someone put there meanwhile
         job = {"id": 988, "user": "t", "created_target": True, "spec": {"src": {"s": "a", "p": "c2"}, "dst": {"s": "b", "p": ""}, "dir": True}}
-        self.assertEqual(F.drop_unverified_target(job), "deleted")  # the space is free at once
-        self.assertEqual(self.tree(self.b), [])
+        self.assertEqual(F.drop_unverified_target(job), "trash")  # never deleted: nothing tells the two apart
+        got = self.tree(self.b)
+        self.assertTrue(all(p.startswith(".trash/") for p in got), got)
+        self.assertTrue(any(p.endswith("c2/theirs.md") for p in got))
         with F.DB_LOCK:
-            self.assertEqual(F.DB.execute("SELECT action, path, result FROM audit ORDER BY id DESC LIMIT 1").fetchone(), ("delete", "c2", "ok"))
-        write(os.path.join(self.b, "c2", "f.bin"), "data")
-        write(os.path.join(self.b, "c2", "theirs.md"), "mine")
-        self.assertEqual(F.drop_unverified_target(job), "trash")  # something else is there: kept
-        self.assertTrue(any(p.endswith("c2/theirs.md") for p in self.tree(self.b)))
+            self.assertEqual(F.DB.execute("SELECT action, path, result FROM audit ORDER BY id DESC LIMIT 1").fetchone(), ("trash", "c2", "ok"))
+        self.assertIs(F.drop_unverified_target(job), False)  # nothing left to move
+        F.STORAGES["b"]["root"] = os.path.join(self.b, "gone")
+        try:
+            self.assertIs(F.drop_unverified_target(job), False)  # target folder removed meanwhile: nothing, not "still there"
+        finally:
+            F.STORAGES["b"]["root"] = self.b
+
+    def test_an_overwrite_backs_up_only_into_a_real_trash(self):
+        outside = tempfile.mkdtemp(dir=self.tmp)
+        os.symlink(outside, os.path.join(self.b, ".trash"))
+        write(os.path.join(self.a, "doc.txt"), "new")
+        write(os.path.join(self.b, "doc.txt"), "old")
+        [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "doc.txt"}], "dst": {"s": "b", "p": ""},
+                                                "overwrite": True}))
+        self.assertEqual(job["state"], "failed")
+        self.assertEqual(os.listdir(outside), [])  # nothing written through the link
+        with open(os.path.join(self.b, "doc.txt")) as fh:
+            self.assertEqual(fh.read(), "old")
 
     def test_flushes_at_once_write_each_row_once(self):
-        F.UNSAVED["audit"].append((("t", "copy", "a", "flushed", "ok"), {}))
+        F.UNSAVED["audit"].append((1, "t", "copy", "a", "flushed", None, None, "ok", None))
         threads = [threading.Thread(target=F.flush_unsaved) for _ in range(4)]
         for th in threads:
             th.start()
@@ -1894,13 +1939,49 @@ class Transfers(unittest.TestCase):
                        "spec": {"src": {"s": "a", "p": "q"}, "dst": {"s": "b", "p": ""}, "dir": True}}
         F.save_job = full
         try:
+            F.CANCEL.add(12345)
             F.run_job(989)
             self.assertEqual(F.JOBS[989]["state"], "failed")  # not "running" forever, holding its paths
             self.assertNotIn(("w", "b", "q"), F.busy_targets())
+            with F.DB_LOCK:
+                self.assertEqual(F.DB.execute("SELECT path, result FROM audit ORDER BY id DESC LIMIT 1").fetchone(), ("q", "failed"))
+            self.assertNotIn(989, F.CANCEL)
         finally:
             F.save_job = old
             F.flush_unsaved()
             F.JOBS.pop(989, None)
+
+    def test_busy_refusals_name_the_busy_item(self):
+        js = {"Content-Type": "application/json"}
+        write(os.path.join(self.a, "busy", "a.md"), "x")
+        write(os.path.join(self.a, "other.md"), "x")
+        F.JOBS[992] = {"id": 992, "op": "copy", "state": "running", "spec": {"src": {"s": "a", "p": "busy"}, "dst": {"s": "b", "p": "d"}}}
+        try:
+            with self.assertRaises(F.Refused):  # a copy's source is read: a write there waits (held as "w")
+                with F.holding([(F.STORAGES["a"], "busy/a.md")]):
+                    pass
+            F.JOBS[992]["op"] = "move"
+            code, out = self.call("POST", "/trash", json.dumps({"items": [{"s": "a", "p": "busy"}, {"s": "a", "p": "other.md"}]}), js)
+            self.assertEqual(code, 403, out)
+            self.assertTrue(os.path.exists(os.path.join(self.a, "other.md")))  # nothing moved
+            with F.DB_LOCK:
+                self.assertEqual(F.DB.execute("SELECT path, result FROM audit ORDER BY id DESC LIMIT 1").fetchone(), ("busy", "refused"))
+        finally:
+            F.JOBS.pop(992, None)
+
+    def test_request_errors_show_no_host_path(self):
+        js = {"Content-Type": "application/json"}
+        old = F.do_mkdir
+        try:
+            F.do_mkdir = lambda s, rel: (_ for _ in ()).throw(FileExistsError(17, "File exists", os.path.join(s["root"], rel)))
+            code, out = self.call("POST", "/mkdir", json.dumps({"s": "a", "p": "", "name": "n3"}), js)
+            self.assertEqual(code, 409, out)  # made meanwhile: a conflict
+            F.do_mkdir = lambda s, rel: (_ for _ in ()).throw(OSError(5, "I/O error", os.path.join(s["root"], rel)))
+            code, out = self.call("POST", "/mkdir", json.dumps({"s": "a", "p": "", "name": "n4"}), js)
+            self.assertEqual(code, 502, out)
+            self.assertNotIn(self.a, json.dumps(out, ensure_ascii=False))
+        finally:
+            F.do_mkdir = old
 
     def test_an_upload_holds_its_path(self):
         old, seen = F.upload, []
@@ -1958,22 +2039,29 @@ class Transfers(unittest.TestCase):
             F.run_job = old
 
     def test_unsaved_rows_are_written_later(self):
-        old = F.save_job, F.audit
+        old = F.save_job, F.write_audit
 
         def full(*a, **k):
             raise sqlite3.OperationalError("database or disk is full")
-        F.save_job, F.audit = full, full
+        F.save_job, F.write_audit = full, full
         try:
             job = {"id": 990, "state": "cancelled", "spec": {}}
             F.save_final(job)
-            F.audit_quiet("t", "copy", "a", "q", "cancelled")
+            F.audit("t", "copy", "a", "q1", "cancelled")  # never raises: kept, with its time
+            F.audit("t", "copy", "a", "q2", "cancelled")
+            F.flush_unsaved()  # still full: both back, in order
+            F.write_audit = old[1]
+            F.audit("t", "copy", "a", "q3", "ok")  # the database takes rows again
         finally:
-            F.save_job, F.audit = old
+            F.save_job, F.write_audit = old
         self.assertIn(990, F.UNSAVED["jobs"])
+        kept_at = F.UNSAVED["audit"][0][0]
         F.flush_unsaved()
         self.assertEqual(F.UNSAVED, {"jobs": {}, "audit": []})
         with F.DB_LOCK:
-            self.assertEqual(F.DB.execute("SELECT action, path, result FROM audit ORDER BY id DESC LIMIT 1").fetchone(), ("copy", "q", "cancelled"))
+            rows = F.DB.execute("SELECT path, at FROM audit WHERE path IN ('q1','q2','q3') ORDER BY id").fetchall()
+        self.assertEqual([r[0] for r in rows], ["q3", "q1", "q2"])
+        self.assertEqual(rows[1][1], kept_at)  # the time it happened, not the time it was written
         sp = {"src": {"s": "a", "p": "x"}, "dst": {"s": "b", "p": ""}}
         self.assertEqual(F.without_roots(f"mkdir {self.b}/proj/x: not a directory", sp), "mkdir proj/x: not a directory")
 
@@ -2089,7 +2177,10 @@ class Transfers(unittest.TestCase):
                  "x/my_token/a.md", "x/token/a.txt", "a/Enpass/x.json", "a/openpass/x.json", "Movies/Secret Garden/a.mkv",
                  "Music/Key Tracks/a.mp3", "e/tokenized/t.json", "e/Secretary/s.txt", "f/com.apple.Passwords/x.db",
                  "f/com.apple.TextEdit/x.rtf", "g/apiKeys/a.md", "g/MacKeyboard/a.md", "h/ssh_keyfile.json", "h/aws_keypair.txt",
-                 "h/license_keys2.json", "h/master_keyring.json", "h/keyboard.json", "h/monkey.txt"]
+                 "h/license_keys2.json", "h/master_keyring.json", "h/keyboard.json", "h/monkey.txt",
+                 ".kube.bak/config", ".docker copy/config.json", "p/.ssh.tar.gz", ".config/gh (1)/hosts.yml", "i/auth 副本.json",
+                 "i/auth.json.rar", "i/auth.json.", "i/server.pem ", "i/auth.json\u2800", "i/auth.sync-conflict-20261210-101010-abcdefg.json",
+                 ".github/ci.yml", "repo.git/HEAD", "Vault copy/a.md", "i/meeting 副本.md"]
         for n in names:
             write(os.path.join(self.a, "t", n), "x")
         [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "t"}], "dst": {"s": "b", "p": ""}}))

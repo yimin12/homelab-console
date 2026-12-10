@@ -130,9 +130,13 @@ BLOCKED_DIRS = {".ssh", ".gnupg", ".aws", ".kube", ".docker", ".password-store",
 # "(another copy)", a bare number ("Cookies2"), compressed copies (".gz"), and "Copy of " in front (Fable
 # 2026-12-10). Bounded, and every repeated mark starts with a separator: no exponential backtracking.
 MARK = (r" copy( [0-9]+| \([0-9]+\))?| - copy( \([0-9]+\))?| ?\(((another|[0-9]+(st|nd|rd|th)) )?copy( [0-9]+)?\)| ?\([0-9]+\)|"
-        r" [0-9]+|[._-](backup|bak[0-9]*|old|orig|save|tmp|new|copy|rej|dist|enc|b64|txt|[0-9]+)")
+        r" [0-9]+|[._-](backup|bak[0-9]*|old|orig|save|tmp|new|copy|rej|dist|enc|b64|txt|[0-9]+)|"
+        # Chinese Finder and Explorer ("auth 副本.json", "auth - 副本 (2).json", "auth 拷贝 2.json", "auth的副本"),
+        # Syncthing's and Dropbox's conflict copies (Fable 2026-12-10)
+        r"( - | ?)(副本|拷贝)( [0-9]+| \([0-9]+\))?|的副本|\.sync-conflict-[0-9]{8}-[0-9]{6}-[0-9a-z]{7}|"
+        r" ?\([^()/]*conflicted copy[^()/]*\)")
 # ... and archives of a store: "auth.json.tar.gz", "Cookies.7z" (Fable 2026-12-10)
-COPY_TAIL = r"[0-9]*(" + MARK + r"|\.(gz|xz|bz2|zst|zip|tar|tgz|7z)|~){0,4}"
+COPY_TAIL = r"[0-9]*(" + MARK + r"|\.(gz|xz|bz2|zst|zip|tar|tgz|7z|rar|lz4|lzma|br|z|part|partial|crdownload)|~){0,4}"
 PRE_TAIL = r"[0-9]*(" + MARK + r"){0,4}"
 COOKIE_FILES = (r"((extension )?cookies|cookies" + PRE_TAIL + r"\.sqlite3?)(-wal|-shm|-journal)?|.*\.binarycookies|"
                 r".*cookies?([^a-z/][^/]*)?\.(txt|json|db|pkl|jar|zip)")
@@ -187,6 +191,12 @@ CAMEL_WORDS = re.compile(r"^.*[A-Za-z0-9](Key(file|pair|ring|set|store|chain|Fil
 CAMEL_HINT = re.compile(r"key|seed|wallet")  # words CAMEL_WORDS can match, on fold()ed names
 
 
+# The last components of BLOCKED_DIRS with a copy or archive tail, on fold()ed names: the base it is a copy of
+# (Fable 2026-12-10). None of these names ends in something a tail could take for its own.
+DIR_LASTS = sorted({d.rsplit("/", 1)[-1] for d in BLOCKED_DIRS})
+DIR_TAILS = re.compile(r"^(?:copy of )?(" + "|".join(re.escape(d) for d in DIR_LASTS) + ")" + COPY_TAIL + "$")
+
+
 @functools.lru_cache(maxsize=1 << 16)  # pure; blocked() asks for every component of every name (code-review)
 def disk_key(name):
     """The name as a case-insensitive disk (APFS, NTFS) and clash() compare it: NFKC and casefold, no upper()
@@ -195,7 +205,8 @@ def disk_key(name):
     return unicodedata.normalize("NFKC", name).casefold()
 
 
-INVISIBLE = re.compile("[\u034f\u115f\u1160\u3164\uffa0\u180b-\u180f\ufe00-\ufe0f\U000e0100-\U000e01ef]")
+INVISIBLE = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0\u180b-\u180f\ufe00-\ufe0f\U000e0100-\U000e01ef]")
+TRAILING = re.compile(r"[\s.]+$")  # "auth.json.", "server.pem ", "auth.json\u00a0" (NFKC: a space): Windows drops them
 
 
 @functools.lru_cache(maxsize=1 << 16)
@@ -207,6 +218,15 @@ def fold(name):
     # variation selectors ("auth.json\ufe0f"), Hangul fillers, CGJ (Fable 2026-12-10)
     name = "".join(c for c in name if unicodedata.category(c) != "Cf" and not INVISIBLE.match(c))
     return unicodedata.normalize("NFKC", name).upper().casefold()
+
+
+@functools.lru_cache(maxsize=1 << 16)
+def hide_fold(name):
+    """fold() for hiding (blocked()): also without trailing dots and blanks ("auth.json.", "server.pem ",
+    "auth.json\u00a0"), which Windows drops and a reader overlooks (Fable 2026-12-10). Not for the write rules:
+    on ext4 "WindowsPowerShell." is another folder, and a copy there carries it."""
+    f = fold(name)
+    return TRAILING.sub("", f) or f
 SAFE_EXT = re.compile(
     r"^.*\.(md|markdown|rst|py|ipynb|js|mjs|cjs|ts|tsx|jsx|go|rs|java|kt|c|h|cc|cpp|hpp|rb|php|swift|lua|r|html?|css|scss|"
     r"svg|png|jpe?g|gif|webp|heic|bmp|tiff?|mp4|mkv|mov|webm|avi|m4v|mp3|m4a|flac|wav|ogg|aac|srt|vtt|ass|tex|bib|epub)$", re.I)
@@ -397,27 +417,29 @@ def blocked(rel, is_dir=False, home=False, pool=False):
     # request cannot make one call take seconds (Fable 2026-12-09); NFKC can expand a name up to 18 times.
     if any(len(p) > 255 for p in orig):
         return True
-    parts = [fold(p) for p in orig]
+    parts = [hide_fold(p) for p in orig]
     if any(len(p) > 1024 for p in parts):
         return True
     exempt = home and in_skill_dir(orig) and orig[0] in SKILL_EXEMPT  # exact spelling only
     for i in range(len(parts)):  # every 1- to 4-component window ending at i, at any depth
         if i == 0 and exempt:  # the ".claude" / ".codex" of a skill folder (SKILL_DIRS)
             continue
-        if any("/".join(parts[j:i + 1]) in BLOCKED_DIRS for j in range(max(0, i - 3), i + 1)):
+        m = DIR_TAILS.match(parts[i])
+        lasts = {parts[i], m.group(1)} if m else {parts[i]}
+        if any("/".join(parts[j:i] + [x]) in BLOCKED_DIRS for x in lasts for j in range(max(0, i - 3), i + 1)):
             return True
     if any(BLOCKED_COMPONENT.match(p) or BLOCKED_COMPONENT.match(o.lower()) for p, o in zip(parts, orig)):  # password managers, key stores
         return True
     for p in (orig if is_dir else orig[:-1]):  # folders: a credential word hides everything below them,
         # and so does a folder named for credentials kept as files (BLOCKED_FOLDER_NAMES; Fable 2026-12-09)
-        if CRED_WORDS.match(p) or CRED_WORDS.match(fold(p)) or CAMEL_WORDS.match(p) \
-                or BLOCKED_FOLDER_NAMES.match(p) or BLOCKED_FOLDER_NAMES.match(fold(p)) \
-                or BLOCKED_FILE_FOLDERS.match(p) or BLOCKED_FILE_FOLDERS.match(fold(p)):
+        if CRED_WORDS.match(p) or CRED_WORDS.match(hide_fold(p)) or CAMEL_WORDS.match(p) \
+                or BLOCKED_FOLDER_NAMES.match(p) or BLOCKED_FOLDER_NAMES.match(hide_fold(p)) \
+                or BLOCKED_FILE_FOLDERS.match(p) or BLOCKED_FILE_FOLDERS.match(hide_fold(p)):
             return True
     if is_dir is False and (in_skill_dir(parts, anywhere=True) or (pool and len(parts) > 2)) \
             and not skill_ext_ok(orig[-1]):  # skill folders: docs, code, media
         return True
-    return bool(orig) and is_dir is not True and (name_blocked(orig[-1]) or name_blocked(fold(orig[-1])))
+    return bool(orig) and is_dir is not True and (name_blocked(orig[-1]) or name_blocked(hide_fold(orig[-1])))
 
 
 def name_blocked(name):
@@ -980,22 +1002,34 @@ def rclone_filter(skill=False, src="", windows=False, plain_levels=0, agents=Tru
         body = re.sub(r"\[\^([^\]]*)\]", lambda m: "[^" + m.group(1) + ("" if "/" in m.group(1) else "/") + "]", body)
         return "{{" + flags + body + "}}"
 
-    def lit(path):  # a literal folder path as a case-insensitive regex (RE2 rejects escaped spaces)
-        return "{{(?i)" + re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", path) + "}}"
+    def esc(path):  # RE2 rejects escaped spaces
+        return re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", path)
+
+    def lit(path):  # a literal folder path as a case-insensitive regex
+        return "{{(?i)" + esc(path) + "}}"
+
+    def copies(paths):  # ... and their copies and archives, as blocked() reads them (DIR_TAILS): one rule a head
+        heads = {}
+        for path in paths:
+            head, _, last = path.rpartition("/")
+            heads.setdefault(head, set()).add(last)
+        return ["{{(?i)" + (esc(h) + "/" if h else "") + "(copy of )?(" + "|".join(esc(x) for x in sorted(ls)) + ")" + COPY_TAIL + "}}"
+                for h, ls in sorted(heads.items())]
     wdirs = [p for p in WRITE_BLOCKED_DIRS if agents or p not in AGENT_DIRS]  # agents: the target runs agents
-    folders = [lit(d) for d in sorted(BLOCKED_DIRS)] + [lit("/".join(p)) for p in wdirs]
+    folders = copies(BLOCKED_DIRS) + [lit("/".join(p)) for p in wdirs]
     folders += [rx(BLOCKED_COMPONENT), rx(CRED_WORDS), rx(CAMEL_WORDS, ""), rx(BLOCKED_FOLDER_NAMES), rx(BLOCKED_FILE_FOLDERS)]
     rules = ["- " + f + "/**" for f in folders]                      # 1. blocked folders, all they hold
     # ... and files named like a BLOCKED_DIRS entry: blocked() judges every component, a file's name too
     # (".config/hub" is hub's token file, a worktree's ".git" a file). code-review 2026-12-09.
-    rules += ["- " + lit(d) for d in sorted(BLOCKED_DIRS)]
+    rules += ["- " + r for r in copies(BLOCKED_DIRS)]
     # 0. A folder copied by itself is the root of rclone's paths, so an entry that starts in the folder's own
     # name never matches below it (copying ".config" would carry "gh/hosts.yml"): exclude the rest of every
     # such entry, anchored at the root. QA 2026-12-09 (second review of the skill-folder change).
     sparts = [fold(p) for p in src.split("/") if p]
-    rest = sorted({"/".join(pat[k:]) for pat in [tuple(d.split("/")) for d in BLOCKED_DIRS] + wdirs
+    rest = sorted({("/".join(pat[k:]), d) for d, pat in [(True, tuple(d.split("/"))) for d in BLOCKED_DIRS] + [(False, p) for p in wdirs]
                    for k in range(1, len(pat)) if len(sparts) >= k and tuple(sparts[-k:]) == pat[:k]})
-    rules = ["- /" + lit(r) + "/**" for r in rest] + ["- /" + lit(r) for r in rest] + rules
+    rest = [copies([r])[0] if d else lit(r) for r, d in rest]
+    rules = ["- /" + r + "/**" for r in rest] + ["- /" + r for r in rest] + rules
     # Names no copy carries, folders and files, ahead of everything: control characters (as rclone shows
     # them: control pictures; blocked() hides both). Into a Windows storage also the names NTFS resolves to
     # another one, which resolve() refuses in requests: a trailing dot or space, an 8.3 short name
@@ -1068,9 +1102,19 @@ def audit(user, action, sid, rel, result, dst_sid=None, dst_rel=None, detail=Non
     print(json.dumps(row, ensure_ascii=False), flush=True)  # pod log too
     if DB is None:
         return
+    vals = (row["at"], user, action, sid, rel, dst_sid, dst_rel, result, row.get("detail"))
+    try:
+        write_audit(vals)
+    except Exception as e:  # noqa: BLE001 - the row is in the pod log; the database gets it later (flush_unsaved)
+        print(f"audit failed: {e!r}", flush=True)  # a full disk must not cut a request off half done (Fable 2026-12-10)
+        with UNSAVED_LOCK:
+            if len(UNSAVED["audit"]) < 1000:
+                UNSAVED["audit"].append(vals)
+
+
+def write_audit(vals):
     with DB_LOCK:
-        DB.execute("INSERT INTO audit(at,user,action,storage,path,dst_storage,dst_path,result,detail) VALUES(?,?,?,?,?,?,?,?,?)",
-                   (row["at"], user, action, sid, rel, dst_sid, dst_rel, result, row.get("detail")))
+        DB.execute("INSERT INTO audit(at,user,action,storage,path,dst_storage,dst_path,result,detail) VALUES(?,?,?,?,?,?,?,?,?)", vals)
 
 
 def audit_view(before=None, limit=200):
@@ -1183,15 +1227,12 @@ UNSAVED_LOCK = threading.Lock()
 
 
 def audit_quiet(*a, **k):
-    """audit() for a job's end: the row is in the pod log first; a database error must not end the worker, and
-    the row is written once the database takes it again."""
+    """audit() never raises a database error any more (it keeps the row for flush_unsaved); this name stays for
+    the job code, which must not end on any error."""
     try:
         audit(*a, **k)
     except Exception as e:  # noqa: BLE001
         print(f"audit failed: {e!r}", flush=True)
-        with UNSAVED_LOCK:
-            if len(UNSAVED["audit"]) < 1000:
-                UNSAVED["audit"].append((a, k))
 
 
 def save_final(job):
@@ -1202,6 +1243,7 @@ def save_final(job):
         print(f"save job {job['id']} failed: {e!r}", flush=True)
         with UNSAVED_LOCK:
             UNSAVED["jobs"][job["id"]] = job
+        notify()  # the page shows the state all the same
 
 
 def flush_unsaved():
@@ -1216,14 +1258,14 @@ def flush_unsaved():
             save_job(job)
         except Exception:  # noqa: BLE001 - still failing: after the next job
             left_jobs[jid] = job
-    for a, k in rows:
+    for vals in rows:  # as kept, with the time they happened
         if left_rows:  # keep the order after the first failure
-            left_rows.append((a, k))
+            left_rows.append(vals)
             continue
         try:
-            audit(*a, **k)
+            write_audit(vals)
         except Exception:  # noqa: BLE001
-            left_rows.append((a, k))
+            left_rows.append(vals)
     with UNSAVED_LOCK:
         for jid, job in left_jobs.items():
             UNSAVED["jobs"].setdefault(jid, job)
@@ -1270,9 +1312,8 @@ def run_job(jid):
         except Cancelled:
             removed = drop_unverified_target(job)
             job.update(state="cancelled", phase=None, current=None, speed=None, eta=None,
-                       error={"deleted": "已取消，目标里未校验的副本已删除（源里都还在）",
-                              "trash": "已取消，目标里未校验的副本已移到回收站（里面有不是源里的文件）"}.get(removed) or
-                       ("已取消，但目标里未校验的副本没能删除或移到回收站，还留在目标位置" if removed is None else None))
+                       error="已取消，目标里未校验的副本已移到回收站（30 天后清理）" if removed else
+                       "已取消，但目标里未校验的副本没能移到回收站，还留在目标位置" if removed is None else None)
             audit_quiet(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "cancelled", sp["dst"]["s"], sp["dst"]["p"])
         except Exception as e:  # noqa: BLE001 - every failure ends the job with a message, not the worker
             msg = without_roots(str(e), sp)[:400] or e.__class__.__name__
@@ -1290,22 +1331,13 @@ class Cancelled(Exception):
     pass
 
 
-def ours_only(s1, src, s2, dst, k):
-    """Is every file at the target a file of the source, by name and size? Then the source still has all of
-    it. A file copy's target is the job's own (created by it, and no write of filehub's may reach a busy path)."""
-    if k == "file":
-        return True
-    out = rc("operations/check", {"srcFs": fs_of(s2, dst), "dstFs": fs_of(s1, src), "oneWay": True,
-                                  "_config": {"SizeOnly": True}}, timeout=600)
-    return out.get("success") is not False and not (out.get("missingOnDst") or out.get("differ") or out.get("error"))
-
-
 def drop_unverified_target(job):
-    """After a cancel: remove the copy this job created (the source is untouched at that point). Deleted when
-    it holds only files of the source (ours_only), so the space is free at once, as on main (code-review
-    2026-12-10); moved to the trash when anything else is there (Fable 2026-12-09). Audited. "deleted" or
-    "trash" when removed, False if there was nothing, None if neither worked (audited; the job says the copy
-    is still there). Never touches a target that existed before the job or once a move began deleting its
+    """After a cancel: move the copy this job created to the trash (the source is untouched at that point),
+    audited with where it went. Not deleted: nothing filehub can check tells the job's files from what someone
+    put there meanwhile (a check by name and size deleted foreign files: Fable 2026-12-10), so the space comes
+    back after TRASH_DAYS (code-review 2026-12-10 asked for it at once: accepted, see develop.md). "trash" if
+    something was moved, False if there was nothing to move, None if the move failed (audited; the job says the
+    copy is still there). Never touches a target that existed before the job or once a move began deleting its
     source."""
     if not job.get("created_target"):
         return False
@@ -1314,41 +1346,20 @@ def drop_unverified_target(job):
         s2, dst_dir = resolve_write(sp["dst"]["s"], sp["dst"]["p"])
         name = posixpath.basename(sp["src"]["p"])
         dst = (dst_dir + "/" + name).lstrip("/")
-        k = kind_or_none(s2, dst)
-        if k is None:
+        if kind_or_none(s2, dst) is None:
             return False
-        try:
-            s1 = STORAGES[sp["src"]["s"]]
-            ours = ours_only(s1, sp["src"]["p"], s2, dst, k)
-        except Exception:  # noqa: BLE001 - cannot tell: the trash
-            ours = False
-        if ours:
-            check_no_links(s2, dst, want_dir=k == "dir")
-            if s2["type"] == "local":
-                path = os.path.join(s2["root"], dst)
-                shutil.rmtree(path) if k == "dir" else os.unlink(path)
-            elif k == "dir":
-                rc("operations/purge", {"fs": fs_of(s2, dst_dir), "remote": name}, timeout=600)
-            else:
-                rc("operations/deletefile", {"fs": fs_of(s2, dst_dir), "remote": name}, timeout=120)
-            forget(s2["id"])
-            how, moved = "deleted", None
-        else:
-            how, moved = "trash", move_to_trash(s2, dst, trash_batch())
+        moved = move_to_trash(s2, dst, trash_batch())
     except Exception as e:  # noqa: BLE001 - the job is cancelled either way; it says what is left
         print(f"cancel cleanup job {job['id']}: {e}", flush=True)
         audit_quiet(job.get("user"), "trash", sp["dst"]["s"], (sp["dst"]["p"] + "/" + posixpath.basename(sp["src"]["p"])).lstrip("/"),
                     "failed", detail=f"cancelled job {job['id']}: {e}")
         return None
-    if how == "deleted":
-        audit_quiet(job.get("user"), "delete", s2["id"], dst, "ok", detail=f"cancelled job {job['id']}: only the source's files")
-    else:
-        audit_quiet(job.get("user"), "trash", s2["id"], dst, "ok", s2["id"], moved, f"cancelled job {job['id']}")
+    audit_quiet(job.get("user"), "trash", s2["id"], dst, "ok", s2["id"], moved, f"cancelled job {job['id']}")
     try:
         index_forget(s2, dst)
     except Exception as e:  # noqa: BLE001 - the search index catches up at night
         print(f"cancel cleanup job {job['id']}: index: {e}", flush=True)
-    return how
+    return "trash"
 
 
 def rc_job(job, phase, method, args):
@@ -1738,6 +1749,7 @@ def run_transfer(job):
     batch = trash_batch()
     cfg = {} if sp.get("overwrite") else {"IgnoreExisting": True}
     if sp.get("overwrite"):  # whatever an overwrite replaces goes to the trash, at its own path
+        check_trash_folder(s2, batch)  # not through a link named .trash (Fable 2026-12-10)
         cfg["BackupDir"] = fs_of(s2, f"{TRASH}/{batch}/{dst if is_dir else dst_dir}".rstrip("/"))
     if is_dir:
         parts = [p for p in src.split("/") if p]
@@ -1860,7 +1872,9 @@ def holding(paths):
         busy = busy_targets()
         for s, rel in paths:
             if busy_at(busy, s["id"], bkey(s["id"], rel)):
-                raise Refused(f"有任务正在使用 {posixpath.basename(rel)}：等它完成后再试")
+                e = Refused(f"有任务正在使用 {posixpath.basename(rel)}：等它完成后再试")
+                e.item = (s["id"], rel)  # the audit row names this one (Fable 2026-12-10)
+                raise e
         token = object()
         with JOBS_LOCK:
             HELD[token] = entries
@@ -1986,17 +2000,18 @@ def rename(body):
         raise FileNotFoundError
     check_no_links(s, src, want_dir=k == "dir")  # a hidden source is missing, before the new name is judged
     s, dst = resolve_write(s["id"], (posixpath.dirname(src) + "/" + name).lstrip("/"), is_dir=k == "dir")
-    if not (case_insensitive(s) and name.casefold() == posixpath.basename(src).casefold()):  # a case-only rename on APFS/NTFS keeps its name
-        check_target(s, dst, k == "dir")
-    if dst == src:
-        return s, src, dst
-    if clash(s, dst, allow=posixpath.basename(src)):  # a case-only rename of src itself is fine
-        raise Conflict([name])
-    if forms_write_blocked(s, src, dst):
-        raise WriteBlocked(WRITE_BLOCKED_MSG)
-    if exposes_blocked(s, src, dst):
-        raise Refused(EXPOSE_MSG)
     with holding([(s, src), (s, dst)]):  # both names: nothing may be renamed into a job's target either
+        # every check while held, so no job or request of filehub's makes the target meanwhile (Fable 2026-12-10)
+        if not (case_insensitive(s) and name.casefold() == posixpath.basename(src).casefold()):  # a case-only rename on APFS/NTFS keeps its name
+            check_target(s, dst, k == "dir")
+        if dst == src:
+            return s, src, dst
+        if clash(s, dst, allow=posixpath.basename(src)):  # a case-only rename of src itself is fine
+            raise Conflict([name])
+        if forms_write_blocked(s, src, dst):
+            raise WriteBlocked(WRITE_BLOCKED_MSG)
+        if exposes_blocked(s, src, dst):
+            raise Refused(EXPOSE_MSG)
         same_storage_rename(s, src, dst, k == "dir")
     forget(s["id"])
     return s, src, dst
@@ -2082,6 +2097,17 @@ def purge_trash(now=None):
                 audit("filehub", "purge", s["id"], f"{TRASH}/{n}", "failed", detail=e)
         forget(s["id"])
     return gone
+
+
+def flush_loop():
+    """What a database error kept back is written within a minute of the database taking it again, not only
+    when the next job starts (a restart before that would run a finished or cancelled job again: Fable)."""
+    while True:
+        time.sleep(60)
+        try:
+            flush_unsaved()
+        except Exception as e:  # noqa: BLE001
+            print(f"flush: {e!r}", flush=True)
 
 
 def purge_loop():
@@ -2589,9 +2615,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_json(400, {"ok": False, "error": str(e) if isinstance(e, ValueError) else "bad request"})
         if isinstance(e, FileNotFoundError):
             return self.send_json(404, {"ok": False, "error": "不存在"})
+        if isinstance(e, FileExistsError):  # created meanwhile, between clash() and the write
+            return self.send_json(409, {"ok": False, "error": "目标已存在", "conflicts": [posixpath.basename(rel)]})
         if isinstance(e, (IOError, OSError)):
-            self.audit(action, sid, rel, "failed", *rest, detail=str(e))
-            return self.send_json(502, {"ok": False, "error": str(e)[:300] or "操作失败"})
+            msg = str(e)
+            for st in STORAGES.values():  # storage-relative, as everything else filehub shows (Fable 2026-12-10)
+                root = (st.get("root") or "").rstrip("/")
+                if len(root) > 1:
+                    msg = msg.replace(root + "/", "").replace(root, "")
+            self.audit(action, sid, rel, "failed", *rest, detail=msg)
+            return self.send_json(502, {"ok": False, "error": msg[:300] or "操作失败"})
         raise e
 
     def do_POST(self):
@@ -2701,7 +2734,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if state not in ("queued", "running"):
                     return self.send_json(404, {"ok": False, "error": "没有这个进行中的任务"})
                 if state == "queued":  # a running job is audited by its worker
-                    save_job(job)
+                    save_final(job)  # a full disk keeps it for later; the cancel stands
                     sp = job["spec"]
                     self.audit(job["op"], sp["src"]["s"], sp["src"]["p"], "cancelled", sp["dst"]["s"], sp["dst"]["p"])
                 return self.send_json(200, {"ok": True})
@@ -2711,7 +2744,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "/transfer":
                 d = body.get("dst") or {}
                 extra = (str(d.get("s", "")), str(d.get("p", "")))
-                sid, rel = getattr(e, "item", (sid, rel))
+            sid, rel = getattr(e, "item", (sid, rel))
             return self.refuse(e, path[1:], sid, rel, *extra)
 
     def do_PUT(self):
@@ -3090,6 +3123,7 @@ def main():
     for _ in range(JOB_SLOTS):
         threading.Thread(target=job_worker, daemon=True).start()
     threading.Thread(target=purge_loop, daemon=True).start()
+    threading.Thread(target=flush_loop, daemon=True).start()
     threading.Thread(target=index_loop, daemon=True).start()
     print(f"filehub: {len(STORAGES)} storages on :{PORT}", flush=True)
     Server(("0.0.0.0", PORT), Handler).serve_forever()
