@@ -118,7 +118,6 @@ no tab or an unknown tab resolves to its first tab in the current history entry.
 
 | Page | Tabs in order |
 |---|---|
-| 首页 | 应用 `/` · 媒体 `/home/media` · 天气与城市 `/home/local` |
 | 资源 `/resources` | 总览 `overview` · 主机明细 `hosts` |
 | 信用卡 `/cards` | 总览 `overview` · 卡片权益 `benefits` · 消费提醒 `alerts` |
 | 消费建议 `/spend` | 建议 `advice` · 预算 `budget` · 按月 `monthly` |
@@ -134,8 +133,7 @@ Legacy `/agents` opens `/ai/command`, and old anchors such as `/ai#usage` become
 A broker return such as `/stocks?login=robinhood&finish=…` goes to `/stocks/accounts`
 with its query intact so the accounts tab can finish the login and show the result.
 
-The home app list retains its status dots and app details on hover or focus. Its small metrics link
-to the corresponding dashboard pages. The rescue card lives under `/infra/health`.
+首页 (`/`) has no tabs and keeps its single-page layout.
 
 ## Keyboard
 

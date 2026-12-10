@@ -5,7 +5,6 @@ import { motion } from "motion/react";
 import { Card } from "../components/Card";
 import { Digits, Num } from "../components/Num";
 import { IconPin, WeatherIcon, WMO } from "../components/icons";
-import { followRoute } from "../lib/router";
 import { spring } from "../lib/motion";
 import type { MeTopic } from "../lib/types";
 
@@ -54,29 +53,6 @@ function Segments({ value, color = "var(--color-violet)", n = 10, delay = 0 }: {
 }
 
 // ---------------------------------------------------------------- greeting and clock
-
-export function GreetingWeather({ me, user }: { me?: MeTopic; user: string }) {
-  const now = useNow(30_000);
-  const home = me?.ok ? me.home : undefined;
-  const tz = home?.tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const { h, m } = partsIn(tz, now);
-  const current = home?.current;
-  return (
-    <section className="card flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-3 sm:px-4" aria-label="问候与天气">
-      <div className="min-w-0">
-        <h1 className="text-[15px] font-semibold text-ink">{greeting(+h)}{user && `，${user}`}</h1>
-        <div className="num text-[11px] text-faint">
-          {now.toLocaleDateString("zh-CN", { timeZone: tz, month: "long", day: "numeric", weekday: "short" })} · {h}:{m}
-        </div>
-      </div>
-      <a href="/home/local" onClick={followRoute} className="btn flex items-center gap-1.5">
-        {current && <WeatherIcon code={current.weather_code} day={current.is_day === 1} size={22} />}
-        <span>{current ? `${home.name} ${Math.round(current.temperature_2m)}° · ${WMO[current.weather_code] ?? "天气"}` : "天气与城市"}</span>
-        <span aria-hidden>↗</span>
-      </a>
-    </section>
-  );
-}
 
 export function GreetingCard({ me, user }: { me: MeTopic; user: string }) {
   const now = useNow(1000);

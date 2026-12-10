@@ -31,7 +31,6 @@ export function pageTabs(page: Page): readonly Tab[] {
 }
 
 export function tabPath(page: Page, tab: string) {
-  if (page.id === "home") return tab === "apps" ? "/" : `/home/${tab}`;
   return `${page.path}/${tab}`;
 }
 
@@ -42,12 +41,10 @@ function pageFor(path: string): Page {
 
 function canonicalPath(url: URL) {
   if (url.pathname.replace(/\/+$/, "") === "/agents") return "/ai/command" + url.search;
-  const [, root, child] = url.pathname.split("/");
+  const child = url.pathname.split("/")[2];
   const page = pageFor(url.pathname);
   const tabs = pageTabs(page);
-  if (!tabs.length || (page.id === "home" && root && root !== "home")) {
-    return url.pathname + url.search + url.hash;
-  }
+  if (!tabs.length) return url.pathname + url.search + url.hash;
   const legacyAiTab = page.id === "ai" && !child && tabs.some(([id]) => url.hash === `#${id}`);
   const requested = page.id === "stocks" && url.searchParams.has("login") ? "accounts"
     : legacyAiTab ? url.hash.slice(1) : child;

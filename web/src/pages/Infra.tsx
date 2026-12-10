@@ -5,7 +5,6 @@ import { Boundary } from "../components/Boundary";
 import { useTopic } from "../lib/stream";
 import type { ClusterTopic, HealthTopic, NasTopic, PveTopic, RadarTopic, StorageTopic } from "../lib/types";
 import { GuestsCard, PbsCard, SpaceCard } from "../widgets/infra/proxmox";
-import { RescueCard } from "../widgets/media";
 import { NasCard } from "../widgets/infra/nas";
 import { NodesCard, PodsCard, PvcCard } from "../widgets/infra/k8s";
 import { DisksCard, DnsCard, KumaCard, RadarCard } from "../widgets/infra/health";
@@ -39,7 +38,6 @@ export default function Infra({ tab }: { tab: string }) {
         <div className={`${col} lg:col-span-4`}><Boundary label="DnsCard" className="card mt-2"><DnsCard data={health} /></Boundary></div>
         <div className={`${col} lg:col-span-4`}><Boundary label="KumaCard" className="card mt-2"><KumaCard data={health} /></Boundary></div>
         <div className={`${col} lg:col-span-4`}><Boundary label="RadarCard" className="card mt-2"><RadarCard data={radar} /></Boundary></div>
-        <RescueCard />
       </>}
     </div>
   );
