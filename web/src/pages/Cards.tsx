@@ -215,7 +215,7 @@ function SpendAlertsBlock() {
   );
 }
 
-export default function Cards() {
+export default function Cards({ tab }: { tab: string }) {
   const live = useTopic<CardsTopic>("cards");
   const [month, setMonth] = useState<string | null>(null);  // null = this month (live topic)
   const [past, setPast] = useState<CardsTopic | null | "error">(null);
@@ -227,6 +227,7 @@ export default function Cards() {
     fetch(`/api/cards/month/${month}`).then((r) => r.json()).then((j) => alive && setPast(j.ok ? j : "error")).catch(() => alive && setPast("error"));
     return () => { alive = false; };
   }, [month, tick]);
+  if (tab === "alerts") return <SpendAlertsBlock />;
   const d = month ? (past === "error" ? null : past) : live;
   const current = live?.month ?? ym(new Date());
   const shown = month ?? current;
@@ -253,34 +254,37 @@ export default function Cards() {
       {past === "error" && month ? <div className="card flex min-h-[120px] items-center justify-center p-5 text-[12px] text-faint lg:col-span-12">{month} 的数据读不到</div>
         : !d ? <div className="card h-[200px] animate-pulse lg:col-span-12" /> : (
         <>
-          <div className="grid grid-cols-3 gap-3 lg:col-span-12">
-            {([["本期总额度", t!.amount], ["已用", t!.used], ["还剩", t!.remaining]] as [string, number][]).map(([label, v]) => (
-              <div key={label} className="card flex min-w-0 flex-col gap-1 px-4 py-3">
-                <div className="glow truncate text-[20px] font-semibold text-violet"><Num value={v / 100} format={(x) => money(Math.round(x * 100))} /></div>
-                <div className="text-[11px] text-faint">{label}</div>
-              </div>
-            ))}
-          </div>
-          {!month && <SpendAlertsBlock />}
-          {!month && d.expiring.length > 0 && (
-            <Card id="cc-expiring" label="expiring // 7 天内到期还没用完" className="lg:col-span-12">
-              <div className="flex flex-col gap-1.5">
-                {d.expiring.map((b) => (
-                  <div key={b.id} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 text-[12.5px]">
-                    <span className="truncate"><span className="text-ink">{b.name}</span><span className="text-faint"> · {b.card}</span></span>
-                    <span className="num text-amber">{b.days_left === 0 ? "今天到期" : `${b.days_left} 天`}</span>
-                    <span className="num text-ink">{money(b.remaining)}</span>
-                  </div>
-                ))}
-              </div>
-            </Card>
-          )}
-          {d.cards.filter((c) => c.benefits.length).map((c) => <CardBlock key={c.id} c={c} editable={!month} onChanged={() => setTick((x) => x + 1)} />)}
-          {d.cards.some((c) => !c.benefits.length) && (
-            <div className="text-[11.5px] text-faint lg:col-span-12">
-              还没登记权益的卡：{d.cards.filter((c) => !c.benefits.length).map((c) => c.name).join("、")}
+          {tab === "overview" && <>
+            <div className="grid grid-cols-3 gap-3 lg:col-span-12">
+              {([["本期总额度", t!.amount], ["已用", t!.used], ["还剩", t!.remaining]] as [string, number][]).map(([label, v]) => (
+                <div key={label} className="card flex min-w-0 flex-col gap-1 px-4 py-3">
+                  <div className="glow truncate text-[20px] font-semibold text-violet"><Num value={v / 100} format={(x) => money(Math.round(x * 100))} /></div>
+                  <div className="text-[11px] text-faint">{label}</div>
+                </div>
+              ))}
             </div>
-          )}
+            {!month && d.expiring.length > 0 && (
+              <Card id="cc-expiring" label="expiring // 7 天内到期还没用完" className="lg:col-span-12">
+                <div className="flex flex-col gap-1.5">
+                  {d.expiring.map((b) => (
+                    <div key={b.id} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 text-[12.5px]">
+                      <span className="truncate"><span className="text-ink">{b.name}</span><span className="text-faint"> · {b.card}</span></span>
+                      <span className="num text-amber">{b.days_left === 0 ? "今天到期" : `${b.days_left} 天`}</span>
+                      <span className="num text-ink">{money(b.remaining)}</span>
+                    </div>
+                  ))}
+                </div>
+              </Card>
+            )}
+          </>}
+          {tab === "benefits" && <>
+            {d.cards.filter((c) => c.benefits.length).map((c) => <CardBlock key={c.id} c={c} editable={!month} onChanged={() => setTick((x) => x + 1)} />)}
+            {d.cards.some((c) => !c.benefits.length) && (
+              <div className="text-[11.5px] text-faint lg:col-span-12">
+                还没登记权益的卡：{d.cards.filter((c) => !c.benefits.length).map((c) => c.name).join("、")}
+              </div>
+            )}
+          </>}
         </>
       )}
     </div>

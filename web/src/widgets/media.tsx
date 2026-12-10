@@ -99,7 +99,7 @@ const LINKS: [string, string][] = [
   ["Glances 192.168.10.57", "http://192.168.10.57:61208/browser"], ["路由器 192.168.10.1", "https://192.168.10.1"],
 ];
 
-function RescueCard() {
+export function RescueCard() {
   return (
     <Card id="rescue" label="rescue // 集群挂了怎么办" className="lg:col-span-12">
       <p className="text-[13px] leading-relaxed text-muted">
@@ -127,7 +127,6 @@ export function MediaRow() {
       <JellyfinCard info={apps.jellyfin} />
       <ImmichCard info={apps.immich} />
       <PaperlessCard info={apps.paperless} />
-      <RescueCard />
     </>
   );
 }
