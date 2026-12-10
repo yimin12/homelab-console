@@ -55,6 +55,7 @@ import datetime
 import errno
 import functools
 import hashlib
+import itertools
 import http.client
 import http.server
 import json
@@ -90,7 +91,7 @@ STATE_DB = os.environ.get("FILEHUB_STATE", "/state/filehub.db")
 TS_SOCKS = os.environ.get("FILEHUB_TS_SOCKS", "")  # host:port of the Tailscale sidecar's SOCKS5 proxy
 TRASH = ".trash"
 TRASH_DAYS = 30
-TRASH_BATCH = re.compile(r"^(\d{8}-\d{6})-[0-9a-f]{6}$")
+TRASH_BATCH = re.compile(r"^([0-9]{8}-[0-9]{6})-[0-9a-f]{6}\Z")
 JOB_SLOTS = 2
 UPLOAD_IDLE = 60  # seconds without a byte before an upload is given up
 SSH_KEY = os.environ.get("FILEHUB_SSH_KEY", "/secret/ssh/id_ed25519")
@@ -108,6 +109,9 @@ BLOCKED_DIRS = {".ssh", ".gnupg", ".aws", ".kube", ".docker", ".password-store",
                 ".config/op", ".op", ".cloudflared", ".wrangler", ".oci", ".minikube", ".talos", ".config/bitwarden cli",
                 "bitwarden", ".bitwarden", "keyrings", ".secrets", "secrets", ".config/1password", ".1password",
                 ".config/doctl", ".config/hub", ".config/netlify", ".config/vercel", ".netlify", ".vercel",
+                # their Windows and macOS homes, Copilot's token, Playwright's saved logins (code-review 2026-12-10)
+                "roaming/rclone", "roaming/github cli", "application support/doctl", "application support/rclone",
+                ".config/github-copilot", "github-copilot", ".auth",
                 # Windows credential stores, matched by their last two components so a legacy junction
                 # ("Application Data", "Local Settings") cannot reach them under another name; the
                 # junctions themselves are refused too.
@@ -133,7 +137,7 @@ MARK = (r" copy( [0-9]+| \([0-9]+\))?| - copy( \([0-9]+\))?| ?\(((another|[0-9]+
         r" [0-9]+|[._-](backup|bak[0-9]*|old|orig|save|tmp|new|copy|rej|dist|enc|b64|txt|[0-9]+)|"
         # Chinese Finder and Explorer ("auth 副本.json", "auth - 副本 (2).json", "auth 拷贝 2.json", "auth的副本"),
         # Syncthing's and Dropbox's conflict copies (Fable 2026-12-10)
-        r"( - | ?)(副本|拷贝)( [0-9]+| \([0-9]+\))?|的副本|\.sync-conflict-[0-9]{8}-[0-9]{6}-[0-9a-z]{7}|"
+        r"( - | ?)(副本|拷贝)( [0-9]+| \([0-9]+\))?|的副本|\.sync-conflict-[0-9]{8}-[0-9]{6}-[0-9a-z]{7}|\.~[0-9]+~|#|"
         r" ?\([^()/]*conflicted copy[^()/]*\)")
 # ... and archives of a store: "auth.json.tar.gz", "Cookies.7z" (Fable 2026-12-10)
 COPY_TAIL = r"[0-9]*(" + MARK + r"|\.(gz|xz|bz2|zst|zip|tar|tgz|7z|rar|lz4|lzma|br|z|part|partial|crdownload)|~){0,4}"
@@ -141,26 +145,27 @@ PRE_TAIL = r"[0-9]*(" + MARK + r"){0,4}"
 COOKIE_FILES = (r"((extension )?cookies|cookies" + PRE_TAIL + r"\.sqlite3?)(-wal|-shm|-journal)?|.*\.binarycookies|"
                 r".*cookies?([^a-z/][^/]*)?\.(txt|json|db|pkl|jar|zip)")
 BLOCKED_FILES = re.compile(
-    r"^(copy of )?(\.homelab.*|\.env(\..*)?|\.credentials\.json|\.claude\.json|\.netrc|\.git-credentials|\.npmrc|\.pypirc|"
+    r"^(copy of |#)?(\.homelab.*|\.env(\..*)?|\.credentials\.json|\.claude\.json|\.netrc|\.git-credentials|\.npmrc|\.pypirc|"
     r"\.vault-token|\.pgpass|\.my" + PRE_TAIL + r"\.cnf|id_(rsa|dsa|ecdsa|ed25519)(_sk)?(-cert)?(\.pub)?|.*\.(pem|key|p12|pfx|kdbx|keychain-db)|"
     r"auth" + PRE_TAIL + r"\.json|credentials(" + PRE_TAIL + r"\.json)?|secrets?" + PRE_TAIL + r"\.(json|ya?ml|toml)|kubeconfig|"
     r"(k3s|rke2)" + PRE_TAIL + r"\.yaml|talosconfig|.*\.tfstate(\.[0-9]+)?(\.backup)?|"
-    r"(terraform|.*\.auto)" + PRE_TAIL + r"\.tfvars(\.json)?|\..*\.sw[a-p]|.*\.ovpn|wg[0-9]*" + PRE_TAIL + r"\.conf|.*_history|\.(bash|zsh)rc|\.profile|\.zshenv|\.zprofile|\.bash_profile|\.bash_login|(login data( for account)?|(account )?web data)(-journal)?|" + COOKIE_FILES + r"|key[34]" + PRE_TAIL + r"\.db|logins" + PRE_TAIL + r"\.json|"
+    r"(terraform|.*\.auto)" + PRE_TAIL + r"\.tfvars(\.json)?|\..*\.sw[a-p]|.*\.ovpn|wg[0-9]*" + PRE_TAIL + r"\.conf|\..*_history|(fish|bash|zsh|ksh|sh|python|node_repl|psql|mysql|sqlite|rediscli|irb|php)_history|\.(bash|zsh)rc|\.profile|\.zshenv|\.zprofile|\.bash_profile|\.bash_login|(login data( for account)?|(account )?web data)(-journal)?|" + COOKIE_FILES + r"|key[34]" + PRE_TAIL + r"\.db|logins" + PRE_TAIL + r"\.json|"
     # Exact file names and kinds (ignoring case): env files with any suffix (.env*, .envrc*, *.env, *.env.*),
     # key and key-store files, .terraformrc, .claude.json* and .credentials.json* (backups too), wallets.
     r"\.env.*|.*\.env|.*\.env[._-].*|.*\.(keyring|jks|keystore|gpg|age|asc|kdb|1pux|ppk|wallet)|\.s3cfg|\.boto|\.dockercfg|\.htpasswd|"
     r"\.git-credentials.*|\.terraformrc|terraform" + PRE_TAIL + r"\.rc|\.claude" + PRE_TAIL + r"\.json.*|\.credentials" + PRE_TAIL + r"\.json.*|"
-    r"wallet" + PRE_TAIL + r"\.dat)" + COPY_TAIL + "$", re.I)
+    r"wallet" + PRE_TAIL + r"\.dat|rclone" + PRE_TAIL + r"\.conf|\.yarnrc(\.yml)?|(.*[._ -])?creds?" + PRE_TAIL + r"\.(json|ya?ml|toml|txt|env|ini))" +
+    COPY_TAIL + "$", re.I)
 # Folders named for the credential files they hold (cookiecutter's ".envs/.production/.postgres", an
 # "env.d", a "kubeconfig/" folder): hidden with all they hold.
 # Folders named like a credential file (".env.production/", ".environments/", "id_rsa/", "office.ovpn/", a
-# ".env/" holding env files): hidden with all they hold, as at the start of this branch, except "*_history"
-# without a leading dot ("price_history/", "chat_history/": ordinary data; ".directory_history/" is
-# per-directory shell history; "cookies.db/", "x.binarycookies/" stay hidden: Fable 2026-12-09). A virtualenv called
-# ".env" is hidden too (it does not move to another machine anyway; a copy says what it left out).
-# Code-review/Fable 2026-12-09.
-BLOCKED_FILE_FOLDERS = re.compile(BLOCKED_FILES.pattern.replace("|.*_history|", "|\\..*_history|"), re.I)
-assert "|.*_history|" in BLOCKED_FILES.pattern and "|.*_history|" not in BLOCKED_FILE_FOLDERS.pattern
+# ".env/" holding env files): hidden with all they hold ("cookies.db/", "x.binarycookies/" too: Fable 2026-12-09).
+# A virtualenv called ".env" is hidden too (it does not move to another machine anyway; a copy says what it left
+# out). History files are the shells' and REPLs' own names (".x_history", "fish_history"), for files and folders
+# alike: "price_history" and "chat_history" are ordinary data either way. A file rule wider than the folder rule
+# let a copy of a visible "price_history/" say whether a hidden file of that name was at the target
+# (code-review 2026-12-10). Code-review/Fable 2026-12-09.
+BLOCKED_FILE_FOLDERS = BLOCKED_FILES
 # ... and "cookies/" (a yt-dlp or Playwright cookie jar: cookies/<site>.json), everywhere. Accepted false
 # positives: a notes folder "Recipes/Cookies" and the "cookies" npm package in node_modules (an exception
 # for node_modules let a rename into one show the jar; code-review and Fable 2026-12-09).
@@ -191,10 +196,23 @@ CAMEL_WORDS = re.compile(r"^.*[A-Za-z0-9](Key(file|pair|ring|set|store|chain|Fil
 CAMEL_HINT = re.compile(r"key|seed|wallet")  # words CAMEL_WORDS can match, on fold()ed names
 
 
-# The last components of BLOCKED_DIRS with a copy or archive tail, on fold()ed names: the base it is a copy of
-# (Fable 2026-12-10). None of these names ends in something a tail could take for its own.
-DIR_LASTS = sorted({d.rsplit("/", 1)[-1] for d in BLOCKED_DIRS})
-DIR_TAILS = re.compile(r"^(?:copy of )?(" + "|".join(re.escape(d) for d in DIR_LASTS) + ")" + COPY_TAIL + "$")
+# Components of BLOCKED_DIRS with a copy or archive tail, on fold()ed names: the base it is a copy of (Fable
+# 2026-12-10), on every component of an entry (".config.bak/gh": code-review 2026-12-10). None of these names
+# ends in something a tail could take for its own.
+DIR_PARTS = sorted({c for d in BLOCKED_DIRS for c in d.split("/")})
+DIR_TAILS = re.compile(r"^(?:copy of )?(" + "|".join(re.escape(d) for d in DIR_PARTS) + ")" + COPY_TAIL + "$")
+
+
+@functools.lru_cache(maxsize=1 << 16)
+def dir_bases(name):
+    """The BLOCKED_DIRS components a (fold()ed or lower()ed) name stands for: itself, and what it is a copy of."""
+    m = DIR_TAILS.match(name)
+    return frozenset((name, m.group(1))) if m else frozenset((name,))
+
+
+def starts_entry(parts, pat):
+    """Do these (folded) components stand for pat, component by component, copies included?"""
+    return len(parts) == len(pat) and all(c in dir_bases(x) for x, c in zip(parts, pat))
 
 
 @functools.lru_cache(maxsize=1 << 16)  # pure; blocked() asks for every component of every name (code-review)
@@ -351,12 +369,14 @@ WRITE_BLOCKED_DIRS = [tuple(p.split("/")) for p in (
     ".config/systemd", ".config/autostart", ".config/environment.d", ".config/fish", ".config/git", ".config/nvim",
     ".config/upstart", ".local/bin", ".vim", ".oh-my-zsh", ".bashrc.d", ".profile.d", ".cargo", ".ipython",
     ".local/lib", "library/python",
+    # the XDG and newer homes of the same (code-review 2026-12-10)
+    ".local/share/systemd", ".config/tmux", ".local/share/nvim", ".config/vim", ".config/powershell",
     "appdata/roaming/microsoft/windows/start menu/programs/startup",
     "documents/windowspowershell", "documents/powershell")]
 WRITE_BLOCKED_FILES = re.compile(
     r"^(\.bash_logout|\.zlogin|\.zlogout|\.xprofile|\.xinitrc|\.xsession(rc)?|\.pam_environment|\.gitconfig|"
     r"\.vimrc|\.gvimrc|\.exrc|\.tmux\.conf|\.inputrc|\.wgetrc|\.curlrc|\.zshenv|\.zlogin|\.mkshrc|\.kshrc|\.cshrc|\.tcshrc|"
-    r"\.condarc|\.pythonrc(\.py)?|\.irbrc|\.lesskey|\.mailcap|authorized_keys2?|environment|rc|crontab|"
+    r"\.condarc|\.pythonrc(\.py)?|\.irbrc|\.?lesskey|\.mailcap|authorized_keys2?|environment|rc|crontab|"
     r"\.bash_aliases|\.bash_functions|\.aliases|\.zshrc\.local|\.zprofile\.local|usercustomize\.py|sitecustomize\.py)$", re.I)
 # Python runs *.pth files only from site-packages (any venv); elsewhere .pth is a PyTorch checkpoint.
 PTH_DIRS = ("site-packages", "dist-packages")
@@ -424,9 +444,8 @@ def blocked(rel, is_dir=False, home=False, pool=False):
     for i in range(len(parts)):  # every 1- to 4-component window ending at i, at any depth
         if i == 0 and exempt:  # the ".claude" / ".codex" of a skill folder (SKILL_DIRS)
             continue
-        m = DIR_TAILS.match(parts[i])
-        lasts = {parts[i], m.group(1)} if m else {parts[i]}
-        if any("/".join(parts[j:i] + [x]) in BLOCKED_DIRS for x in lasts for j in range(max(0, i - 3), i + 1)):
+        if any("/".join(c) in BLOCKED_DIRS for j in range(max(0, i - 3), i + 1)
+               for c in itertools.product(*(dir_bases(x) for x in parts[j:i + 1]))):
             return True
     if any(BLOCKED_COMPONENT.match(p) or BLOCKED_COMPONENT.match(o.lower()) for p, o in zip(parts, orig)):  # password managers, key stores
         return True
@@ -804,11 +823,9 @@ def resolve_write(sid, path, what="目标", allow_trash=False, is_dir=None):
 def check_target(s, rel, is_dir):
     """A name typed for mkdir, rename or upload, after resolve_write() judged it as the kind written. A name
     blocked() hides as the other kind is refused too, so the answer does not depend on whether a hidden entry
-    of that kind is there: a folder "fish_history" (the history file), a file "kubeconfigs" or "env.d"
-    (folders hidden by BLOCKED_FOLDER_NAMES). As on main for folders named like credential files; folders
-    named by KEY_FILES ("kubeconfig-templates/", "github_id_rsa/") too since Fable 2026-12-10, in transfers
-    as well. Left (code-review and Fable 2026-12-09): copies and moves of an existing visible folder
-    ("price_history/", also out of the trash), which main allowed; a
+    of that kind is there: a file "kubeconfigs" or "env.d" (folders hidden by BLOCKED_FOLDER_NAMES), a folder
+    named by KEY_FILES ("kubeconfig-templates/", "github_id_rsa/": Fable 2026-12-10, in transfers as well). History
+    names are hidden alike for both kinds (code-review 2026-12-10). Left (code-review and Fable 2026-12-09): a
     code or doc file whose name has a credential word ("token_utils.py") next to a hidden folder of that
     name, since refusing those would refuse ordinary uploads."""
     name = posixpath.basename(rel)
@@ -817,9 +834,10 @@ def check_target(s, rel, is_dir):
     if is_dir:
         other = blocked(rel, is_dir=False, home=is_home(s), pool=is_pool(s))
     else:
-        other = bool(BLOCKED_FOLDER_NAMES.match(name) or BLOCKED_FOLDER_NAMES.match(fold(name)))
+        other = bool(BLOCKED_FOLDER_NAMES.match(name) or BLOCKED_FOLDER_NAMES.match(hide_fold(name)))
     if other:
         raise Blocked("blocked path")
+
 
 
 WRITE_BLOCKED_MSG = "这个位置不能写入（开机自启动或会被自动执行的配置）"
@@ -855,11 +873,12 @@ def listing_or_none(s, rel, dirs_only):
         raise
 
 
-def subtree_has(s, base, rest, _left=None):
+def subtree_has(s, base, rest, _left=None, hide=True):
     """True when base/rest[0]/rest[1]/… exists, each component matched as a case-insensitive disk would
     (fold()). Every such twin is followed, not only the first: a case-sensitive source can hold "WINDOWS"
     next to "Windows", and NTFS merges both into one folder (code-review 2026-12-09). At most SUBTREE_MAX
-    listings, then Refused (so many twins are refused, not walked)."""
+    listings, then Refused (so many twins are refused, not walked). hide: names as blocked() reads them (hide_fold,
+    copies of an entry); without, as the write rules do (on ext4 "WindowsPowerShell." is another folder)."""
     if not rest:
         return True
     left = _left if _left is not None else [SUBTREE_MAX]
@@ -868,7 +887,9 @@ def subtree_has(s, base, rest, _left=None):
         raise Refused("这个文件夹里大小写不同的同名文件夹太多，无法检查，已拒绝")
     comp, more = rest[0], rest[1:]
     names = listing_or_none(s, base, dirs_only=bool(more))
-    return any(subtree_has(s, (base + "/" + n).lstrip("/"), more, left) for n in names or [] if fold(n) == comp)
+    # as blocked() reads names: hide_fold, and copies ("gh (1)", "rclone.bak") stand for the entry (code-review)
+    return any(subtree_has(s, (base + "/" + n).lstrip("/"), more, left, hide) for n in names or []
+               if (comp in dir_bases(hide_fold(n)) if hide else fold(n) == comp))
 
 
 EXPOSE_MSG = "这个文件夹里有受保护的凭据目录，不能改名，也不能以别的名字移动或复制"
@@ -880,14 +901,14 @@ def exposes_blocked(s_src, src, target):
     ".config/gh" into "cfg/gh", "Microsoft" -> "m" turns "microsoft/protect" into "m/protect". True when
     src's last components start a multi-component BLOCKED_DIRS entry that continues inside src and the
     target does not keep those components."""
-    sparts = [fold(p) for p in src.split("/") if p]
+    sparts = [hide_fold(p) for p in src.split("/") if p]
     # The target keeps the components only if rclone's filter (Go (?i): no NFKC, no ı) still matches them,
     # so lower() here, not fold(): ".config" -> "．config" would otherwise pass and carry .config/gh on.
     tparts = [p.lower() for p in target.split("/") if p]
     for entry in BLOCKED_DIRS:
         pat = tuple(entry.split("/"))
         for k in range(1, len(pat)):
-            if tuple(sparts[-k:]) == pat[:k] and tuple(tparts[-k:]) != pat[:k] and subtree_has(s_src, src, pat[k:]):
+            if starts_entry(sparts[-k:], pat[:k]) and not starts_entry(tparts[-k:], pat[:k]) and subtree_has(s_src, src, pat[k:]):
                 return True
     return False
 
@@ -908,7 +929,7 @@ def forms_write_blocked(s_src, src, target):
         return True
     for pat in WRITE_BLOCKED_DIRS:
         for k in range(len(pat) - 1):
-            if len(tparts) > k and tuple(tparts[-(k + 1):]) == pat[:k + 1] and subtree_has(s_src, src, pat[k + 1:]):
+            if len(tparts) > k and tuple(tparts[-(k + 1):]) == pat[:k + 1] and subtree_has(s_src, src, pat[k + 1:], hide=False):
                 return True
     return False
 
@@ -988,14 +1009,15 @@ def forget(sid):
         LISTING.pop(k, None)
 
 
-def rclone_filter(skill=False, src="", windows=False, plain_levels=0, agents=True):
+def rclone_filter(skill=False, src="", windows=False, plain_levels=0, agents=True, land=""):
     """Exclude credential and auto-start paths at any depth from a directory copy/move/check, in the same
     order blocked() decides (skill: the source is in a skill folder, so only docs, code and media files, as
     blocked() shows there). src: the folder being copied, which is the root of rclone's relative paths.
     windows: the target is a Windows storage (is_windows), so names NTFS resolves to another one stay behind.
     plain_levels: with skill, files this many levels down from src are plain files (a skills pool's own
     folders above <source>/<skill>/). Every rule carries its own case flag (no global IgnoreCase: the camelCase rule
-    must stay case-sensitive). Name rules are made path-segment-only: rclone anchors {{re}} as (^|/)re$."""
+    must stay case-sensitive). Name rules are made path-segment-only: rclone anchors {{re}} as (^|/)re$.
+    land: where the folder lands on the target (dst/name), for the write rules that start above it."""
     def rx(r, flags="(?i)"):
         body = r.pattern.removeprefix("^").removesuffix("$")
         body = body.replace(".*", "[^/]*")  # never across "/": nor may any negated class match it
@@ -1013,8 +1035,8 @@ def rclone_filter(skill=False, src="", windows=False, plain_levels=0, agents=Tru
         for path in paths:
             head, _, last = path.rpartition("/")
             heads.setdefault(head, set()).add(last)
-        return ["{{(?i)" + (esc(h) + "/" if h else "") + "(copy of )?(" + "|".join(esc(x) for x in sorted(ls)) + ")" + COPY_TAIL + "}}"
-                for h, ls in sorted(heads.items())]
+        return ["{{(?i)" + "".join("(copy of )?" + esc(c) + COPY_TAIL + "/" for c in h.split("/") if h) +
+                "(copy of )?(" + "|".join(esc(x) for x in sorted(ls)) + ")" + COPY_TAIL + "}}" for h, ls in sorted(heads.items())]
     wdirs = [p for p in WRITE_BLOCKED_DIRS if agents or p not in AGENT_DIRS]  # agents: the target runs agents
     folders = copies(BLOCKED_DIRS) + [lit("/".join(p)) for p in wdirs]
     folders += [rx(BLOCKED_COMPONENT), rx(CRED_WORDS), rx(CAMEL_WORDS, ""), rx(BLOCKED_FOLDER_NAMES), rx(BLOCKED_FILE_FOLDERS)]
@@ -1025,9 +1047,13 @@ def rclone_filter(skill=False, src="", windows=False, plain_levels=0, agents=Tru
     # 0. A folder copied by itself is the root of rclone's paths, so an entry that starts in the folder's own
     # name never matches below it (copying ".config" would carry "gh/hosts.yml"): exclude the rest of every
     # such entry, anchored at the root. QA 2026-12-09 (second review of the skill-folder change).
-    sparts = [fold(p) for p in src.split("/") if p]
+    # The read rules start from the source's own name (copies included), the write rules from where it lands too:
+    # "restore/Roaming" into "AppData" lands as AppData/Roaming (code-review 2026-12-10).
+    sparts = [hide_fold(p) for p in src.split("/") if p]
+    lparts = [hide_fold(p) for p in land.split("/") if p]
     rest = sorted({("/".join(pat[k:]), d) for d, pat in [(True, tuple(d.split("/"))) for d in BLOCKED_DIRS] + [(False, p) for p in wdirs]
-                   for k in range(1, len(pat)) if len(sparts) >= k and tuple(sparts[-k:]) == pat[:k]})
+                   for k in range(1, len(pat)) for parts in ([sparts, lparts] if not d else [sparts])
+                   if len(parts) >= k and starts_entry(parts[-k:], pat[:k])})
     rest = [copies([r])[0] if d else lit(r) for r, d in rest]
     rules = ["- /" + r + "/**" for r in rest] + ["- /" + r for r in rest] + rules
     # Names no copy carries, folders and files, ahead of everything: control characters (as rclone shows
@@ -1176,17 +1202,20 @@ def load_jobs():
             # interrupted while listing a second time: the listing may be what restarts us (a deploy is once)
             msg = "文件服务在列出源文件夹时重启了，任务停在这里：请重新开始" + ("；目标里留着之前复制的一部分" if job.get("bytes") else "")
             job.update(state="failed", phase=None, error=msg, finished=int(time.time()))
-            save_job(job)
+            save_final(job)
             sp = job["spec"]
             audit(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "failed", sp["dst"]["s"], sp["dst"]["p"], msg)
             continue
         if job["state"] == "running" and job.get("phase") == "count":
             job["spec"]["count_restarts"] = 1
-            with DB_LOCK:
-                DB.execute("UPDATE jobs SET spec=? WHERE id=?", (json.dumps(job["spec"], ensure_ascii=False), job["id"]))
+            try:
+                with DB_LOCK:
+                    DB.execute("UPDATE jobs SET spec=? WHERE id=?", (json.dumps(job["spec"], ensure_ascii=False), job["id"]))
+            except sqlite3.Error as e:  # read-only or full: start all the same (code-review 2026-12-10)
+                print(f"load job {job['id']}: {e!r}", flush=True)
         if job["state"] in ("queued", "running"):
             job.update(state="queued", phase=None, resumed=True)
-            save_job(job)  # a second restart before a worker takes it finds it queued, not "running" (Fable)
+            save_final(job)  # a second restart before a worker takes it finds it queued, not "running" (Fable)
             QUEUE.put(job["id"])
 
 
@@ -1210,6 +1239,15 @@ def job_worker():
             run_job(jid)
         except Exception as e:  # noqa: BLE001 - a full disk made audit() raise and the worker ended (code-review)
             print(f"job worker: job {jid}: {e!r}", flush=True)
+
+
+def no_roots(msg):
+    """msg without any storage's host path (an OSError or rclone names "/home/debian/…/x")."""
+    for st in sorted(STORAGES.values(), key=lambda x: -len(x.get("root") or "")):
+        root = (st.get("root") or "").rstrip("/")
+        if len(root) > 1:
+            msg = msg.replace(root + "/", "").replace(root, "")
+    return msg
 
 
 def without_roots(msg, sp):
@@ -1311,12 +1349,16 @@ def run_job(jid):
                 index_forget(STORAGES[sp["src"]["s"]], sp["src"]["p"])
         except Cancelled:
             removed = drop_unverified_target(job)
-            job.update(state="cancelled", phase=None, current=None, speed=None, eta=None,
-                       error="已取消，目标里未校验的副本已移到回收站（30 天后清理）" if removed else
-                       "已取消，但目标里未校验的副本没能移到回收站，还留在目标位置" if removed is None else None)
-            audit_quiet(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "cancelled", sp["dst"]["s"], sp["dst"]["p"])
+            msg = ("已取消，目标里未校验的副本已移到回收站（30 天后清理）" if removed else
+                   "已取消，但目标里未校验的副本没能移到回收站，还留在目标位置" if removed is None else None)
+            if job.get("backup"):
+                msg = (msg or "已取消") + f"；已被覆盖的旧文件在回收站 {job['backup']}"
+            job.update(state="cancelled", phase=None, current=None, speed=None, eta=None, error=msg)
+            audit_quiet(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "cancelled", sp["dst"]["s"], sp["dst"]["p"], msg)
         except Exception as e:  # noqa: BLE001 - every failure ends the job with a message, not the worker
             msg = without_roots(str(e), sp)[:400] or e.__class__.__name__
+            if job.get("backup"):
+                msg += f"；已被覆盖的旧文件在回收站 {job['backup']}"
             job.update(state="failed", error=msg, current=None, speed=None, eta=None)
             audit_quiet(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "failed", sp["dst"]["s"], sp["dst"]["p"], msg)
         finally:
@@ -1605,11 +1647,14 @@ def lands_on_link(into, p, cache):
         return True
     if got is None:
         return False
-    real, links = got
-    same = same_name_key(s2)
-    if not any(same(n) == same(name) for n in real):  # not there (in any spelling): nothing to list below
+    keys = cache.get(("keys", where))
+    if keys is None:  # once a folder, not once an entry (code-review 2026-12-10)
+        same = same_name_key(s2)
+        keys = cache[("keys", where)] = ({same(n) for n in got[0]}, {same(n) for n in got[1]}, same)
+    real, links, same = keys
+    if same(name) not in real:  # not there (in any spelling): nothing to list below
         cache.setdefault(f"{where}/{name}".lstrip("/"), None)
-    return any(same(n) == same(name) for n in links)
+    return same(name) in links
 
 
 def lands_on_hidden(into, p, seen):
@@ -1624,19 +1669,23 @@ def lands_on_hidden(into, p, seen):
     where = "/".join(x for x in (dst, parent) if x)
     if where not in seen:
         try:
-            seen[where] = listing_or_none(s2, where, dirs_only=False) or []
+            names = listing_or_none(s2, where, dirs_only=False) or []
         except Exception:  # noqa: BLE001 - leave it out rather than guess
             seen[where] = None
-    names = seen[where]
-    if names is None:
+        else:  # by disk_key, once a folder (code-review 2026-12-10)
+            seen[where] = {}
+            for n in names:
+                if CAMEL_HINT.search(fold(n)):
+                    seen[where].setdefault(disk_key(n), []).append(n)
+    by_key = seen[where]
+    if by_key is None:
         return True
     home, pool = is_home(s2), is_pool(s2)
-    return any(n != name and disk_key(n) == disk_key(name)
-               and (blocked(f"{where}/{n}".lstrip("/"), True, home, pool) or blocked(f"{where}/{n}".lstrip("/"), False, home, pool))
-               for n in names)
+    return any(n != name and (blocked(f"{where}/{n}".lstrip("/"), True, home, pool) or blocked(f"{where}/{n}".lstrip("/"), False, home, pool))
+               for n in by_key.get(disk_key(name), []))
 
 
-def tighten_filter(job, s, rel, flt, into=None):
+def tighten_filter(job, s, rel, flt, into=None, land=None):
     """Before a folder copy. rclone's rules are RE2, which does no NFKC ("ｔｏｋｅｎ.txt", "API\u00a0Key.txt"
     pass them though blocked() hides them). So go through what the filter keeps, ask blocked() about each,
     and put a root-anchored exclude for every one it hides in front of the rules (a snapshot: what appears
@@ -1645,7 +1694,9 @@ def tighten_filter(job, s, rel, flt, into=None):
     entries that would land on a protected twin (lands_on_hidden) or
     entries that would land on a link in it (lands_on_link). Also count what the copy leaves behind:
     entries of the kept folders that are not kept (a folder counts once; nothing below it is listed), within
-    LEFT_OUT_SECONDS. Returns (filter, count, at_least): without a full count, the entries it excluded itself
+    LEFT_OUT_SECONDS. land (storage, path the folder lands at): entries that would land on a write-blocked path
+    (a Startup folder that appeared in the source after the plan: code-review 2026-12-10).
+    Returns (filter, count, at_least): without a full count, the entries it excluded itself
     (unreadable or hidden) as a lower bound, or None (code-review and Fable 2026-12-09)."""
     job["phase"] = "count"
     save_job(job)
@@ -1664,6 +1715,7 @@ def tighten_filter(job, s, rel, flt, into=None):
                 children.pop(p, None)
             continue
         if blocked(f"{rel}/{p}" if rel else p, is_dir=d, home=home, pool=pool) or name_only(p, d) or \
+                (land and runs_agents(land[0]) and write_blocked(f"{land[1]}/{p}")) or \
                 (into and (lands_on_hidden(into, p, seen) or lands_on_link(into, p, tcache))):
             extra += [f"- /{glob_literal(p)}/**", f"- /{glob_literal(p)}"] if d else [f"- /{glob_literal(p)}"]
             if d:
@@ -1750,13 +1802,15 @@ def run_transfer(job):
     cfg = {} if sp.get("overwrite") else {"IgnoreExisting": True}
     if sp.get("overwrite"):  # whatever an overwrite replaces goes to the trash, at its own path
         check_trash_folder(s2, batch)  # not through a link named .trash (Fable 2026-12-10)
+        job["backup"] = f"{TRASH}/{batch}"  # a cancel or failure says where replaced files went (code-review 2026-12-10)
         cfg["BackupDir"] = fs_of(s2, f"{TRASH}/{batch}/{dst if is_dir else dst_dir}".rstrip("/"))
     if is_dir:
         parts = [p for p in src.split("/") if p]
         skill = in_skill_dir(parts, any_case=True, anywhere=True)  # a pool's own folders ("claude/") hold plain files
         flt = rclone_filter(skill=skill or is_pool(s1), src=src, windows=is_windows(s2),
-                            plain_levels=0 if skill or not is_pool(s1) else max(0, 2 - len(parts)), agents=runs_agents(s2))
-        flt, job["left_out"], job["left_out_min"] = tighten_filter(job, s1, src, flt, into=(s2, dst) if existing else None)
+                            plain_levels=0 if skill or not is_pool(s1) else max(0, 2 - len(parts)), agents=runs_agents(s2), land=dst)
+        flt, job["left_out"], job["left_out_min"] = tighten_filter(job, s1, src, flt, into=(s2, dst) if existing else None,
+                                                                   land=(s2, dst))
         if sp.pop("count_restarts", None):  # this count finished: a later restart starts afresh (Fable 2026-12-09)
             with DB_LOCK:
                 DB.execute("UPDATE jobs SET spec=? WHERE id=?", (json.dumps(sp, ensure_ascii=False), job["id"]))
@@ -1810,8 +1864,8 @@ def run_transfer(job):
 def name_only(rel, is_dir):
     """A file named like a hidden folder or a folder named like a key file (refuse_name_only)."""
     name = posixpath.basename(rel)
-    return bool((not is_dir and (BLOCKED_FOLDER_NAMES.match(name) or BLOCKED_FOLDER_NAMES.match(fold(name)))) or
-                (is_dir and (KEY_FILES.match(name) or KEY_FILES.match(fold(name)))))
+    return bool((not is_dir and (BLOCKED_FOLDER_NAMES.match(name) or BLOCKED_FOLDER_NAMES.match(hide_fold(name)))) or
+                (is_dir and (KEY_FILES.match(name) or KEY_FILES.match(hide_fold(name)))))
 
 
 def refuse_name_only(rel, k):
@@ -2031,7 +2085,8 @@ def check_trash_folder(s, batch):
                 raise Refused("回收站 .trash 不是文件夹：请在主机上处理")
         except FileNotFoundError:
             pass
-    elif any(n == TRASH or (case_insensitive(s) and disk_key(n) == TRASH) for n in sftp_links(s, "")):
+    elif real_entries(s, "", fresh=True) is not None and \
+            any(n == TRASH or (case_insensitive(s) and disk_key(n) == TRASH) for n in sftp_links(s, "")):
         raise Refused("回收站 .trash 是符号链接：请在主机上处理")
     if len(TRASH_CHECKED) > 1000:
         TRASH_CHECKED.clear()
@@ -2083,18 +2138,24 @@ def purge_trash(now=None):
             m = TRASH_BATCH.match(n)
             if not m:
                 continue  # not ours (someone's own .trash folder): never touched
-            t = datetime.datetime.strptime(m.group(1), "%Y%m%d-%H%M%S").replace(tzinfo=datetime.timezone.utc).timestamp()
+            try:  # a batch-shaped name with an impossible date ("20261301-…") is not ours (code-review)
+                t = datetime.datetime.strptime(m.group(1), "%Y%m%d-%H%M%S").replace(tzinfo=datetime.timezone.utc).timestamp()
+            except ValueError:
+                continue
             if now - t < TRASH_DAYS * 86400:
                 continue
             try:
-                if s["type"] == "local":
-                    shutil.rmtree(os.path.join(s["root"], TRASH, n))
-                else:
-                    rc("operations/purge", {"fs": fs_of(s, TRASH), "remote": n}, timeout=600)
+                with holding([(s, f"{TRASH}/{n}")]):  # not while a job restores from it (code-review 2026-12-10)
+                    if s["type"] == "local":
+                        shutil.rmtree(os.path.join(s["root"], TRASH, n))
+                    else:
+                        rc("operations/purge", {"fs": fs_of(s, TRASH), "remote": n}, timeout=600)
                 audit("filehub", "purge", s["id"], f"{TRASH}/{n}", "ok")
                 gone.append((s["id"], n))
+            except Refused:
+                continue  # busy: the next run
             except Exception as e:  # noqa: BLE001
-                audit("filehub", "purge", s["id"], f"{TRASH}/{n}", "failed", detail=e)
+                audit("filehub", "purge", s["id"], f"{TRASH}/{n}", "failed", detail=no_roots(str(e)))
         forget(s["id"])
     return gone
 
@@ -2616,13 +2677,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if isinstance(e, FileNotFoundError):
             return self.send_json(404, {"ok": False, "error": "不存在"})
         if isinstance(e, FileExistsError):  # created meanwhile, between clash() and the write
-            return self.send_json(409, {"ok": False, "error": "目标已存在", "conflicts": [posixpath.basename(rel)]})
+            return self.send_json(409, {"ok": False, "error": "目标已存在",
+                                        "conflicts": [posixpath.basename(str(e.filename or rel)).strip("/")]})
         if isinstance(e, (IOError, OSError)):
-            msg = str(e)
-            for st in STORAGES.values():  # storage-relative, as everything else filehub shows (Fable 2026-12-10)
-                root = (st.get("root") or "").rstrip("/")
-                if len(root) > 1:
-                    msg = msg.replace(root + "/", "").replace(root, "")
+            msg = no_roots(str(e))  # storage-relative, as everything else filehub shows (Fable 2026-12-10)
             self.audit(action, sid, rel, "failed", *rest, detail=msg)
             return self.send_json(502, {"ok": False, "error": msg[:300] or "操作失败"})
         raise e
@@ -2690,8 +2748,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         try:
                             moved = move_to_trash(s, r, batch)
                         except Exception as e:  # noqa: BLE001 - report each item; the earlier ones stay trashed
-                            self.audit("trash", s["id"], r, "failed", detail=e)
-                            failed.append({"s": s["id"], "p": r, "error": str(e)[:200] or e.__class__.__name__})
+                            self.audit("trash", s["id"], r, "failed", detail=no_roots(str(e)))
+                            failed.append({"s": s["id"], "p": r, "error": no_roots(str(e))[:200] or e.__class__.__name__})
                             continue
                         index_forget(s, r)
                         self.audit("trash", s["id"], r, "ok", s["id"], moved)
@@ -2742,7 +2800,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001 - refuse() re-raises what it does not know
             extra = ()
             if path == "/transfer":
-                d = body.get("dst") or {}
+                d = body.get("dst") if isinstance(body.get("dst"), dict) else {}
                 extra = (str(d.get("s", "")), str(d.get("p", "")))
             sid, rel = getattr(e, "item", (sid, rel))
             return self.refuse(e, path[1:], sid, rel, *extra)
@@ -2819,7 +2877,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_json(200, {"ok": True, "runs": IDX.status(), "running": sorted(INDEXING)})
         if url.path == "/audit":
             before = q.get("before", "")
-            return self.send_json(200, {"ok": True, "entries": audit_view(int(before) if before.isdigit() else None)})
+            return self.send_json(200, {"ok": True, "entries": audit_view(int(before) if before.isascii() and before.isdigit() else None)})
         if url.path == "/zip":
             z = zip_take(q.get("t", ""), self.user())
             if not z:

@@ -204,6 +204,8 @@ function Pane({ pane, index, side, storages, active, other, otherPath, desktop, 
     if (!canWriteIn(target ? join(st.path, target) : st.path) || !(t.includes(DRAG) || (t.includes("Files") && !t.includes(DRAG)))) {
       // A row that takes no drop is not the pane's folder either: without this the pane took it (code-review 2026-12-10)
       if (target) { e.stopPropagation(); setOver(null); }
+      // ... and the browser must not take it: a file dropped there would open in place of the dashboard (code-review)
+      if (t.includes("Files") || t.includes(DRAG)) { e.preventDefault(); e.dataTransfer.dropEffect = "none"; }
       return;
     }
     e.preventDefault();
@@ -213,6 +215,7 @@ function Pane({ pane, index, side, storages, active, other, otherPath, desktop, 
   };
   const dropOn = (target: string) => (e: React.DragEvent) => {
     if (!canWriteIn(target ? join(st.path, target) : st.path) || !st.storage) {
+      e.preventDefault(); // never the browser's own drop (it would leave the page)
       if (target) e.stopPropagation();
       return;
     }
