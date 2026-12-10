@@ -204,6 +204,42 @@ async function m2(browser, url) {
   }
 }
 
+async function swipe(page, x0, y0, x1, y1) {
+  const cdp = await page.context().newCDPSession(page);
+  const send = (type, touchPoints) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+  await send("touchStart", [{ x: x0, y: y0 }]);
+  for (let i = 1; i <= 10; i++) {
+    await send("touchMove", [{ x: x0 + (x1 - x0) * i / 10, y: y0 + (y1 - y0) * i / 10 }]);
+    await delay(20);
+  }
+  await send("touchEnd", []);
+  await delay(750);
+  await cdp.detach();
+}
+
+async function m3(browser, url) {
+  const page = await openHome(browser, url, true, true);
+  try {
+    const canvas = card(page, "globe").locator("canvas");
+    await canvas.waitFor();
+    const hero = page.locator(".snap-row");
+    await hero.evaluate((el) => el.scrollTo({ left: el.scrollWidth, behavior: "instant" }));
+    await delay(450);
+    const { x, y, width, height } = await canvas.boundingBox();
+    const touchAction = await canvas.evaluate((el) => getComputedStyle(el).touchAction);
+    await swipe(page, x + width / 2, y + height - 40, x + width / 2, y + 30);
+    const vertical = await page.evaluate(() => scrollY);
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+    const before = await hero.evaluate((el) => el.scrollLeft);
+    await swipe(page, x + 30, y + height / 2, x + width - 30, y + height / 2);
+    const after = await hero.evaluate((el) => el.scrollLeft);
+    console.log("M3", { touchAction, vertical, horizontal: [before, after] });
+    assert(vertical > 40 && after < before - 40);
+  } finally {
+    await page.close();
+  }
+}
+
 (async () => {
   await startBackend();
   proxy.listen(0, "127.0.0.1");
@@ -211,7 +247,7 @@ async function m2(browser, url) {
   const browser = await chromium.launch({ channel: process.env.HOME_QA_BROWSER, args: ["--enable-unsafe-swiftshader"] });
   try {
     const url = `http://127.0.0.1:${proxy.address().port}/`;
-    for (const [name, run] of Object.entries({ H1: h1, M1: m1, M2: m2 })) {
+    for (const [name, run] of Object.entries({ H1: h1, M1: m1, M2: m2, M3: m3 })) {
       if (!selected.has(name)) continue;
       try {
         await run(browser, url);
