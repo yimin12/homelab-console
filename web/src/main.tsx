@@ -55,7 +55,10 @@ function App() {
               <>
                 <PageTabs page={page} tabs={tabs} active={active} />
                 <div id="route-panel" role="tabpanel" aria-labelledby={`tab-${active}`} tabIndex={0}>
-                  <View tab={active} />
+                  {/* A crash in one tab keeps the tab bar, and switching tabs starts the next one clean. */}
+                  <Boundary key={active} label={`${page.label} · ${active}`} className="card mt-2">
+                    <View tab={active} />
+                  </Boundary>
                 </div>
               </>
             ) : <View tab={active} />}
