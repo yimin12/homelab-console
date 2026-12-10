@@ -20,7 +20,7 @@ async function until(predicate, message, timeout = 10_000) {
   assert.fail(message);
 }
 let backend, port, blocked = false, expired = false, failures = 0;
-let streamRequests = 0;
+let streamRequests = 0, expiredProbes = 0;
 async function startBackend() {
   backend = spawn(process.env.HOME_QA_PYTHON || "python3", [
     path.join(__dirname, "home-fixture.py"), process.env.HOME_QA_FIXTURES,
@@ -51,6 +51,7 @@ const proxy = http.createServer((req, res) => {
     return;
   }
   if (expired && req.url === "/api/whoami") {
+    expiredProbes++;
     res.writeHead(302, { Location: "/test-login" }).end();
     return;
   }
@@ -101,6 +102,10 @@ async function h1(browser, url) {
     await rejected;
     await until(() => page.evaluate(() => window.testStream?.readyState === EventSource.CLOSED), "EventSource did not close");
     console.log("H1 after backend stop and HTTP 502", { failures, readyState: 2, badge: await page.locator(badge).innerText() });
+    // A longer outage: retries must back off (about 1 s, 2 s, 4 s...), not hammer the proxy.
+    await delay(7500);
+    console.log("H1 502s during a 7.5 s outage", failures);
+    assert(failures >= 2 && failures <= 4, `expected 2-4 attempts with backoff, got ${failures}`);
     await startBackend();
     const recoveredAt = Date.now();
     const atRecovery = streamRequests;
@@ -120,9 +125,10 @@ async function h1(browser, url) {
 
     await page.evaluate(() => sessionStorage.setItem("hl_relogin_at", String(Date.now())));
     blocked = expired = true;
-    const checked = page.waitForResponse((r) => r.url().endsWith("/api/whoami") && r.status() === 302);
+    // Counted at the proxy: Chrome does not report a redirect: "manual" fetch as a page response.
+    const probesBefore = expiredProbes;
     await stopBackend();
-    await checked;
+    await until(() => expiredProbes > probesBefore, "session was not checked", 15_000);
     await until(() => page.evaluate(() => window.testStream?.readyState === EventSource.CLOSED), "expired stream did not close");
     const requestsAtExpiry = streamRequests;
     await delay(3500);
