@@ -6,6 +6,8 @@ import datetime
 import http.client
 import io
 import json
+import sys
+import http.server
 import os
 import urllib.parse
 import posixpath
@@ -88,12 +90,16 @@ class Policy(unittest.TestCase):
         for p in ["a\nb.md", "id_rsa\n", "notes/x\ty.py", "dir\x7f/a.md"]:  # control characters: Python and RE2 disagree
             self.assertTrue(F.blocked(p), repr(p))
         # folders named for credential files are hidden; ordinary folders that only look like a blocked file are not
-        for p in [".envs/.production/.postgres", "kubeconfig/prod.yaml", "cookies/site.json", "my.env.d/a.txt", ".env.d/db.conf"]:
+        for p in [".envs/.production/.postgres", "kubeconfig/prod.yaml", ".directory_history/home/u/history", "my.env.d/a.txt", ".env.d/db.conf"]:
             self.assertTrue(F.blocked(p), p)
         for p in ["price_history/AAPL.csv", "chat_history/2026.md", "web/node_modules/cookie/index.js",
-                  "web/src/cookie/consent.tsx", "web/src/use-cookies.ts", "Recipes/christmas-cookies.txt"]:
+                  "web/src/cookie/consent.tsx", "web/src/use-cookies.ts", "web/node_modules/cookies/index.js",
+                  "Recipes/Cookies/chocolate chip.md", "Library/Cookies/HSTS.plist", "cookies/site.json"]:
             self.assertFalse(F.blocked(p), p)
-        for p in ["Library/Cookies/HSTS.plist", "Library/Cookies/Cookies.binarycookies", "Downloads/www.youtube.com_cookies.txt",
+        for p in ["Recipes/christmas-cookies.txt", "Downloads/bilibili-cookies.txt", "Downloads/cookies.work.txt",
+                  "Firefox/abc.default/cookies.sqlite-wal", ".directory_history/home/u/proj/history",
+                  "Library/Application Support/Firefox/Profiles/abc.default/sessionstore.jsonlz4",
+                  "Library/Cookies/Cookies.binarycookies", "Downloads/www.youtube.com_cookies.txt",
                   "proj/cookies.json", "Downloads/x.binarycookies", "Downloads/site.cookies.json",
                   # folders named like a credential file hide what they hold (only *_history folders are ordinary)
                   ".env/lib/site.py", "proj/.env/production", "svc/.env.production/db", "deploy/.environments/prod.yaml",
@@ -103,7 +109,8 @@ class Policy(unittest.TestCase):
         for p in ["Documents/price_history", "Documents/chat_history"]:
             self.assertFalse(F.blocked(p, True), p)
             self.assertTrue(F.blocked(p, None), p)
-        for p in ["proj/cookies", "proj/kubeconfig", "proj/.envs", "proj/tokens", "proj/.env", "a/Web Data"]:
+        self.assertFalse(F.blocked("proj/cookies", True))
+        for p in ["proj/kubeconfig", "proj/.envs", "proj/tokens", "proj/.env", "a/Web Data", "a/.directory_history"]:
             self.assertTrue(F.blocked(p, True), p)
         # a skills pool (nas-skills: <source>/<skill>/…): the skill-folder file rule two folders down
         self.assertTrue(F.blocked("claude/nb/data/browser_state/state.json", pool=True))
@@ -470,6 +477,65 @@ class Policy(unittest.TestCase):
         F.move_to_trash(nas, "fn/price_history", batch)
         self.assertFalse(os.path.exists(os.path.join(root, "fn", "price_history")))
 
+    def test_names_are_judged_as_what_they_will_be(self):
+        """mkdir and rename say the kind they mean: a *_history folder can be made, a folder named for
+        credentials cannot (it would vanish); a missing protected name is Hidden (audited as missing)."""
+        F.STORAGES["nas"]["readonly"] = False
+        os.makedirs(os.path.join(self.tmp.name, "q"))
+        self.assertEqual(F.make_dir({"s": "nas", "p": "q", "name": "chat_history"})[1], "q/chat_history")
+        for name in ["kubeconfigs", ".envs", ".directory_history"]:
+            with self.assertRaises(F.Blocked, msg=name):
+                F.make_dir({"s": "nas", "p": "q", "name": name})
+        with self.assertRaises(F.Hidden):
+            F.resolve("nas", "q/gone.env")
+        write(os.path.join(self.tmp.name, "q", "real.env"), "x")
+        with self.assertRaises(F.Blocked) as cm:
+            F.resolve("nas", "q/real.env")
+        self.assertNotIsInstance(cm.exception, F.Hidden)
+        # a skill folder kept in the trash does not move out whole (its state files would show elsewhere)
+        write(os.path.join(self.tmp.name, ".trash", "b2", "proj", ".agents", "skills", "nb", "SKILL.md"), "x")
+        with self.assertRaises(F.WriteBlocked):
+            F.resolve_write("nas", ".trash/b2/proj/.agents/skills/nb", allow_trash=True)
+        self.assertEqual(F.resolve_write("nas", ".trash/b2/proj", allow_trash=True)[1], ".trash/b2/proj")
+
+    def test_rclone_errors_keep_their_meaning(self):
+        """404 is missing, "permission denied" is the storage refusing (403, not a 502 retried forever)."""
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                code, msg = (404, "directory not found") if "missing" in self.path else (500, "permission denied")
+                body = json.dumps({"error": msg}).encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        old = F.RC
+        F.RC = f"http://127.0.0.1:{srv.server_address[1]}"
+        try:
+            with self.assertRaises(FileNotFoundError):
+                F.rc("missing", {})
+            with self.assertRaises(PermissionError) as cm:
+                F.rc("denied", {})
+            self.assertNotIsInstance(cm.exception, F.Blocked)
+        finally:
+            F.RC = old
+            srv.shutdown()
+            srv.server_close()
+
+    @unittest.skipIf(sys.platform == "darwin", "APFS refuses names that are not UTF-8")
+    def test_names_that_are_not_utf8_are_left_out(self):
+        d = os.path.join(self.tmp.name, "dl")
+        os.makedirs(d)
+        with open(os.fsencode(d) + b"/\xc4\xe3\xba\xc3.txt", "w") as fh:
+            fh.write("x")
+        write(os.path.join(d, "ok.md"), "x")
+        self.assertEqual([e["name"] for e in F.list_dir(F.STORAGES["nas"], "dl", True)], ["ok.md"])
+        json.dumps(F.list_dir(F.STORAGES["nas"], "dl", True)).encode()
+
     def test_trashed_protected_items_can_be_restored(self):
         write(os.path.join(self.tmp.name, ".trash", "b1", "claude-config", "CLAUDE.md"), "x")
         F.STORAGES["nas"]["readonly"] = False
@@ -563,6 +629,11 @@ class Policy(unittest.TestCase):
             calls.clear()
             fail["at"] = {2, 3}  # and putting back fails too: say where it is
             with self.assertRaisesRegex(IOError, "现在叫 filehub-rename-"):
+                F.same_storage_rename(box, "d/Report.pdf", "d/report.pdf", False)
+            calls.clear()
+            fail["at"] = {2}
+            F.kind_of = lambda s, rel: (_ for _ in ()).throw(IOError("connection lost"))  # cannot even look
+            with self.assertRaisesRegex(IOError, "请查看 filehub-rename-"):
                 F.same_storage_rename(box, "d/Report.pdf", "d/report.pdf", False)
             F.exposes_blocked = lambda s, a, b: True  # ".config" -> tmp would expose ".config/gh"
             calls.clear()
@@ -856,6 +927,25 @@ class SkillReads(unittest.TestCase):
         c.close()
         return r.status, r.getheader("X-Write-Blocked")
 
+    def post_json(self, path, body):
+        data = json.dumps(body).encode()
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=5)
+        c.request("POST", path, body=data, headers={"X-Filehub-User": "alice", "Content-Type": "application/json"})
+        r = c.getresponse()
+        out = json.loads(r.read() or b"{}")
+        c.close()
+        return r.status, out
+
+    def test_hidden_names_answer_the_same_whether_they_exist(self):
+        write(os.path.join(self.a, "proj", "kubeconfigs", "prod.yaml"), "k")
+        write(os.path.join(self.a, ".claude", "skills", "x", "kubeconfigs", "a.yaml"), "k")
+        answers = [self.post_json("/trash", {"items": [{"s": "a", "p": p}]}) for p in ["proj/kubeconfigs", "proj2/kubeconfigs"]]
+        self.assertEqual([a[0] for a in answers], [403, 403])
+        self.assertEqual(answers[0][1], answers[1][1])
+        self.assertTrue(os.path.exists(os.path.join(self.a, "proj", "kubeconfigs", "prod.yaml")))
+        self.assertEqual(self.get(".claude/skills/x/kubeconfigs")[0], 403)  # a hidden folder: like a hidden file
+        self.assertEqual(self.get(".claude/skills/x/gone")[0], 403)
+
     def test_state_file_is_403_and_audited(self):
         self.assertEqual(self.get(".claude/skills/x/data/state.json"), (403, None))  # only the skill rule hides it
         row = F.audit_view()[0]
@@ -970,12 +1060,13 @@ class Transfers(unittest.TestCase):
         try:
             for n in ["SKILL.md", "scripts/run.sh", "data/state.json", "NOTES"]:
                 write(os.path.join(self.a, "claude", "nb", n), "x")
-            for src in ["claude/nb", "claude"]:
+            write(os.path.join(self.a, "claude", "README.txt"), "x")  # the pool's own folder: a plain file
+            for src, want in [("claude/nb", ["nb/SKILL.md", "nb/scripts/run.sh"]),
+                              ("claude", ["claude/README.txt", "claude/nb/SKILL.md", "claude/nb/scripts/run.sh"])]:
                 os.makedirs(os.path.join(self.b, src.replace("/", "_")))
                 [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": src}], "dst": {"s": "b", "p": src.replace("/", "_")}}))
                 self.assertEqual(job["state"], "done", job.get("error"))
-                got = self.tree(os.path.join(self.b, src.replace("/", "_")))
-                self.assertEqual(sorted(g.split("nb/")[-1] for g in got), ["SKILL.md", "scripts/run.sh"], got)
+                self.assertEqual(self.tree(os.path.join(self.b, src.replace("/", "_"))), want)
         finally:
             F.STORAGES["a"].pop("skills")
 
@@ -999,7 +1090,7 @@ class Transfers(unittest.TestCase):
         self.assertEqual(self.tree(os.path.join(self.b, "proj")), ["readme.md", "sub/data.csv"])
         self.assertEqual(job["left_out"], 4)  # .git/config, .ENV, id_rsa, server.pem: the job says so
         self.assertEqual(next(j for j in F.jobs_view() if j["id"] == job["id"])["left_out"], 4)  # and the page gets it
-        self.assertIn("4 个文件没有复制", F.audit_view()[0]["detail"])
+        self.assertIn("4 项没有复制", F.audit_view()[0]["detail"])
         self.assertTrue(os.path.isdir(os.path.join(self.b, "proj", "empty")))
         self.assertTrue(os.path.exists(os.path.join(self.a, "proj", "readme.md")))  # a copy keeps the source
 
@@ -1120,16 +1211,19 @@ class Transfers(unittest.TestCase):
     def test_odd_names_and_folders_named_like_blocked_files_stay_behind(self):
         """Not carried by a copy: names Windows resolves to another one (trailing dot or space, "~1"; ".git."
         would land in .git on NTFS), control characters (rclone shows them as control pictures), and folders
-        named like a blocked file (.envs, kubeconfig/, cookies/), which blocked() hides as well."""
+        named like a blocked file (.envs, kubeconfig/, .directory_history/), which blocked() hides as well, and
+        names blocked() hides only after NFKC ("ｔｏｋｅｎ.txt", a no-break space), which RE2 does not fold."""
         os.makedirs(os.path.join(self.b, "backup"))
         names = ["WindowsPowerShell./profile.ps1", "WINDOW~1/x.ps1", "WindowsPowerShell /y.ps1", "ctl\nname/a.md",
-                 "id_rsa\n", "bell\x07.md", ".envs/.production/.postgres", "kubeconfig/prod.yaml", "cookies/site.json",
-                 ".env.d/db.conf", "notes.md", "sub/ok.py"]
+                 "id_rsa\n", "bell\x07.md", ".envs/.production/.postgres", "kubeconfig/prod.yaml", ".directory_history/u/history",
+                 ".env.d/db.conf", "notes.md", "sub/ok.py", "ｔｏｋｅｎ.txt", "API\u00a0Key.txt", "ｓｅｃｒｅｔｓ/x.md",
+                 "ｔｏｋｅｎ*[1].txt", "kubeconﬁg"]
         for n in names:
             write(os.path.join(self.a, "Documents", n), "x")
-        for n in [".envs/.production/.postgres", "kubeconfig/prod.yaml", "cookies/site.json", ".env.d/db.conf", "ctl\nname/a.md"]:
+        for n in [".envs/.production/.postgres", "kubeconfig/prod.yaml", ".directory_history/u/history", ".env.d/db.conf",
+                  "ctl\nname/a.md", "ｔｏｋｅｎ.txt", "API\u00a0Key.txt", "ｓｅｃｒｅｔｓ/x.md", "ｔｏｋｅｎ*[1].txt", "kubeconﬁg"]:
             self.assertTrue(F.blocked("Documents/" + n), repr(n))
-        ordinary = ["app-2026-12-09T10:30:00.log", "foo_1.2-1~22.04_amd64.deb", "photo~2.jpg", "Acme Ltd./x.md",
+        ordinary = ["app-2026-12-09T10:30:00.log", "foo_1.2-1~22.04_amd64.deb", "photo~2.jpg", "Acme Ltd./x.md", "Recipes/Cookies/x.md",
                     "a\\b.txt", "..\\..\\Startup\\evil.bat", "price_history/AAPL.csv"]
         for n in ordinary:
             write(os.path.join(self.a, "Documents", n), "x")
@@ -1141,7 +1235,7 @@ class Transfers(unittest.TestCase):
             F.STORAGES["b"].pop("windows")
         self.assertEqual(job["state"], "done", job.get("error"))
         self.assertEqual(self.tree(os.path.join(self.b, "backup", "Documents")),
-                         ["foo_1.2-1~22.04_amd64.deb", "notes.md", "price_history/AAPL.csv", "sub/ok.py"])
+                         ["Recipes/Cookies/x.md", "foo_1.2-1~22.04_amd64.deb", "notes.md", "price_history/AAPL.csv", "sub/ok.py"])
         os.makedirs(os.path.join(self.b, "plain"))
         [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "Documents"}], "dst": {"s": "b", "p": "plain"}}))
         self.assertEqual(job["state"], "done", job.get("error"))
@@ -1149,6 +1243,7 @@ class Transfers(unittest.TestCase):
         for n in ordinary + ["WindowsPowerShell./profile.ps1", "WINDOW~1/x.ps1", "WindowsPowerShell /y.ps1"]:
             self.assertIn(n, got)
         self.assertEqual([g for g in got if F.blocked("Documents/" + g)], [])
+        self.assertEqual(job["left_out"], 12)  # the 12 hidden names above, a folder once (the Windows aliases go along here)
         self.assertEqual([g for g in got if "\n" in g or "\x07" in g or ".envs" in g or "env.d" in g or "kube" in g or "cookies" in g], [])
 
     def test_files_named_like_blocked_folders_stay_behind(self):

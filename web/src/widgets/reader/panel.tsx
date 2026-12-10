@@ -285,7 +285,7 @@ export function ReaderPanel() {
     const s = current.s;
     storageReadonly(s).then((ro) => alive && setWritable({ s, ok: !ro }));
     return () => { alive = false; };
-  }, [current?.s, current?.p, isText]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [current?.s, current?.p, isText, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A new file starts in 预览 with nothing pending. A restore offer belongs to its own file only (it stays
   // in sessionStorage and is offered again on the next visit).
