@@ -185,8 +185,9 @@ CAMEL_HINT = re.compile(r"key|seed|wallet")  # words CAMEL_WORDS can match, on f
 
 
 def disk_key(name):
-    """The name as APFS / ext4 lookups and clash() compare it: NFKC and casefold, no upper() (dotless "ı"
-    and "i" are different letters there: code-review 2026-12-09)."""
+    """The name as a case-insensitive disk (APFS, NTFS) and clash() compare it: NFKC and casefold, no upper()
+    (dotless "ı" and "i" are different letters there: code-review 2026-12-09). On ZFS and ext4 two such names
+    are two entries: same-name checks there use same_name_key()."""
     return unicodedata.normalize("NFKC", name).casefold()
 
 
@@ -201,6 +202,9 @@ SAFE_EXT = re.compile(
     r"svg|png|jpe?g|gif|webp|heic|bmp|tiff?|mp4|mkv|mov|webm|avi|m4v|mp3|m4a|flac|wav|ogg|aac|srt|vtt|ass|tex|bib|epub)$", re.I)
 BLOCKED_ALLOW = re.compile(r"^(tokeniz(e|ed|er|ers|ation|ing)|secretar(y|ies)|tokenizer(_config)?\.json|special_tokens_map\.json|added_tokens\.json|tokenizer\.model|"
                            r"vocab\.json|merges\.txt)$", re.I)
+# ... of which a skill folder hides all but merges.txt (a plain .txt doc there: SKILL_DOC). code-review 2026-12-10.
+SKILL_HIDDEN_ALLOW = re.compile(BLOCKED_ALLOW.pattern.replace("|merges\\.txt", ""), re.I)
+assert SKILL_HIDDEN_ALLOW.pattern != BLOCKED_ALLOW.pattern
 # Any path component (folder or file) naming a password manager or key store, wherever it sits: macOS keeps
 # 1Password in "Library/Group Containers/<team>.com.1password" and "Library/Application Support/1Password".
 BLOCKED_COMPONENT = re.compile(r"^(.*(1password|bitwarden|keepass(xc)?|lastpass|dashlane|keychains?|password[-_ ]?store).*|"
@@ -256,6 +260,17 @@ def in_skill_dir(parts, any_case=False, anywhere=False):
     starts = range(len(parts)) if anywhere else (0,)
     return any(len(parts) - i >= len(pat) and all(q == "*" or q == p for q, p in zip(pat, parts[i:]))
                for i in starts for pat in SKILL_DIRS)
+
+
+def case_insensitive(s):
+    """APFS or NTFS: "case_insensitive": true in the storage's config (the Macs' homes), or Windows."""
+    return is_windows(s) or s.get("case_insensitive") is True
+
+
+def same_name_key(s):
+    """How the storage itself tells two names apart: disk_key on case-insensitive disks, exactly elsewhere
+    (ZFS, ext4: "Photos" and "photos" are two folders; code-review and Fable 2026-12-10)."""
+    return disk_key if case_insensitive(s) else (lambda n: n)
 
 
 def is_windows(s):
@@ -703,7 +718,8 @@ def writable(s):
 
 
 def in_trash(rel):
-    return rel == TRASH or rel.startswith(TRASH + "/")
+    """At or below the trash, in any spelling: on APFS ".Trash" is the same folder (code-review 2026-12-10)."""
+    return disk_key(rel.split("/")[0]) == TRASH
 
 
 class Refused(Exception):
@@ -904,7 +920,7 @@ def clash_entry(s, rel, allow=None):
         if disk_key(n) == disk_key(name) and n != allow:  # the same "same name" as the disk's (case, NFKC)
             if d is None:
                 raise Refused("目标是符号链接")
-            if n != name and blocked((parent + "/" + n).lstrip("/"), is_dir=bool(d)):
+            if n != name and blocked((parent + "/" + n).lstrip("/"), is_dir=bool(d), home=is_home(s), pool=is_pool(s)):
                 # A protected entry that differs only in case (sshKeys vs sshkeys on a case-insensitive
                 # disk): never overwrite or trash it, and never say what it is called.
                 raise Blocked("blocked path")
@@ -976,7 +992,7 @@ def rclone_filter(skill=False, src="", windows=False, plain_levels=0, agents=Tru
                 "[^/]*\\\\[^/]*"]  # a backslash: a separator on Windows ("..\\Startup\\x.bat" is one name on ext4)
     rules = [r for o in odd for r in ("- {{" + o + "}}/**", "- {{" + o + "}}")] + rules
     sk = "(?i)(\\.agents|claude-config)/skills/([^/]*/)*"
-    rules.append("- {{" + sk + rx(BLOCKED_ALLOW)[len("{{(?i)"):])  # 1b. not those names in a skill folder (5b) (Fable)
+    rules.append("- {{" + sk + rx(SKILL_HIDDEN_ALLOW)[len("{{(?i)"):])  # 1b. not those names in a skill folder (5b) (Fable)
     if not skill:  # (in a skill folder none of these is a doc, code or media file)
         rules.append("+ " + rx(BLOCKED_ALLOW))                       # 2. model files by exact name
     else:  # ... but at a pool's own levels, plain files (claude/added_tokens.json): files only, root-anchored
@@ -1131,6 +1147,22 @@ def jobs_view(now=None):
 def job_worker():
     while True:
         jid = QUEUE.get()
+        try:
+            run_job(jid)
+        except Exception as e:  # noqa: BLE001 - a full disk made audit() raise and the worker ended (code-review)
+            print(f"job worker: job {jid}: {e!r}", flush=True)
+
+
+def audit_quiet(*a, **k):
+    """audit() for a job's end: the row is in the pod log first; a database error must not end the worker."""
+    try:
+        audit(*a, **k)
+    except Exception as e:  # noqa: BLE001
+        print(f"audit failed: {e!r}", flush=True)
+
+
+def run_job(jid):
+    if True:
         job = JOBS.get(jid)
         with JOBS_LOCK:  # against /cancel: a job cancelled while queued never starts (Fable 2026-12-10)
             state = job["state"] if job else None
@@ -1141,13 +1173,13 @@ def job_worker():
             CANCEL.discard(jid)
             if state == "queued":
                 save_job(job)
-            continue
+            return
         save_job(job)
         sp = job["spec"]
         try:
             run_transfer(job)
-            audit(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "ok", sp["dst"]["s"], sp["dst"]["p"], left_out_note(job))
             job.update(state="done", phase=None, current=None, speed=None, eta=None)
+            audit_quiet(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "ok", sp["dst"]["s"], sp["dst"]["p"], left_out_note(job))
             name = posixpath.basename(sp["src"]["p"])
             index_refresh(STORAGES[sp["dst"]["s"]], (sp["dst"]["p"] + "/" + name).lstrip("/"))
             if job["op"] == "move":
@@ -1157,11 +1189,11 @@ def job_worker():
             job.update(state="cancelled", phase=None, current=None, speed=None, eta=None,
                        error="已取消，目标里未校验的副本已移到回收站" if removed else
                        "已取消，但目标里未校验的副本没能移到回收站，还留在目标位置" if removed is None else None)
-            audit(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "cancelled", sp["dst"]["s"], sp["dst"]["p"])
+            audit_quiet(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "cancelled", sp["dst"]["s"], sp["dst"]["p"])
         except Exception as e:  # noqa: BLE001 - every failure ends the job with a message, not the worker
             msg = str(e)[:400] or e.__class__.__name__
             job.update(state="failed", error=msg, current=None, speed=None, eta=None)
-            audit(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "failed", sp["dst"]["s"], sp["dst"]["p"], msg)
+            audit_quiet(job["user"], job["op"], sp["src"]["s"], sp["src"]["p"], "failed", sp["dst"]["s"], sp["dst"]["p"], msg)
         finally:
             CANCEL.discard(jid)
             job["finished"] = int(time.time())
@@ -1190,14 +1222,17 @@ def drop_unverified_target(job):
             return False
         # To the trash, not deleted: someone may have put something there meanwhile (Fable 2026-12-09)
         moved = move_to_trash(s2, dst, trash_batch())
-        index_forget(s2, dst)
-        audit(job.get("user"), "trash", s2["id"], dst, "ok", s2["id"], moved, f"cancelled job {job['id']}")
-        return True
     except Exception as e:  # noqa: BLE001 - the job is cancelled either way; it says what is left
         print(f"cancel cleanup job {job['id']}: {e}", flush=True)
-        audit(job.get("user"), "trash", sp["dst"]["s"], (sp["dst"]["p"] + "/" + posixpath.basename(sp["src"]["p"])).lstrip("/"),
-              "failed", detail=f"cancelled job {job['id']}: {e}")
+        audit_quiet(job.get("user"), "trash", sp["dst"]["s"], (sp["dst"]["p"] + "/" + posixpath.basename(sp["src"]["p"])).lstrip("/"),
+                    "failed", detail=f"cancelled job {job['id']}: {e}")
         return None
+    audit_quiet(job.get("user"), "trash", s2["id"], dst, "ok", s2["id"], moved, f"cancelled job {job['id']}")
+    try:
+        index_forget(s2, dst)
+    except Exception as e:  # noqa: BLE001 - the search index catches up at night
+        print(f"cancel cleanup job {job['id']}: index: {e}", flush=True)
+    return True
 
 
 def rc_job(job, phase, method, args):
@@ -1282,7 +1317,12 @@ def same_storage_rename(s, src, dst, is_dir):
                 left = kind_of(s, tmp)
             except Exception:  # noqa: BLE001 - cannot tell: say where it may be
                 raise IOError(f"改名可能只完成了一半：请查看 {posixpath.basename(tmp)}（{str(e)[:200]}）") from None
-            if left is None:  # nothing under the temporary name
+            if left is None:  # nothing under the temporary name: done if the new name is there, else untouched
+                try:
+                    if kind_of(s, dst) is not None and kind_of(s, src) is None:
+                        return
+                except Exception:  # noqa: BLE001 - cannot tell: the first error stands
+                    pass
                 raise
             try:
                 same_storage_rename(s, tmp, src, is_dir)
@@ -1385,6 +1425,55 @@ def kept_entries(job, s, rel, flt):
                 yield d, None
 
 
+def target_entries(s2, where, cache):
+    """A merge target's folder: ({name: is_dir} of real entries, names of links and other entries rclone skips),
+    or None when where is not a real folder there (rclone creates it; nothing below it is a link). Cached."""
+    if where not in cache:
+        if s2["type"] == "local":
+            path = os.path.join(s2["root"], where)
+            try:
+                if not stat.S_ISDIR(os.lstat(path).st_mode):
+                    cache[where] = None
+                else:
+                    real, links = {}, set()
+                    for n in os.listdir(path):
+                        m = os.lstat(os.path.join(path, n)).st_mode
+                        if stat.S_ISDIR(m) or stat.S_ISREG(m):
+                            real[n] = stat.S_ISDIR(m)
+                        else:
+                            links.add(n)
+                    cache[where] = (real, links)
+            except (FileNotFoundError, NotADirectoryError):
+                cache[where] = None
+        else:
+            try:
+                real = real_entries(s2, where, fresh=True)
+            except FileNotFoundError:
+                cache[where] = None
+            else:
+                cache[where] = (real, set(sftp_links(s2, where)))
+    return cache[where]
+
+
+def lands_on_link(into, p, cache):
+    """A merge into an existing folder: would the source entry p land on a link in the target (or on something
+    else rclone skips)? rclone lists the target without links, so it would create p through the link and write
+    wherever it points: "conf -> ~/.ssh" (code-review 2026-12-10). A listing that fails counts as yes."""
+    s2, dst = into
+    parent, name = posixpath.split(p)
+    where = "/".join(x for x in (dst, parent) if x)
+    try:
+        got = target_entries(s2, where, cache)
+    except Exception:  # noqa: BLE001 - leave it out rather than guess
+        return True
+    if got is None:
+        return False
+    real, links = got
+    if not any(disk_key(n) == disk_key(name) for n in real):  # not there (in any spelling): nothing to list below
+        cache.setdefault(f"{where}/{name}".lstrip("/"), None)
+    return any(disk_key(n) == disk_key(name) for n in links)
+
+
 def lands_on_hidden(into, p, seen):
     """A merge into an existing folder: would the source entry p land on a protected entry spelled
     differently? On a case-insensitive disk (APFS, NTFS) "sshkeys" is the hidden "sshKeys", and rclone, which
@@ -1415,14 +1504,15 @@ def tighten_filter(job, s, rel, flt, into=None):
     and put a root-anchored exclude for every one it hides in front of the rules (a snapshot: what appears
     during the copy meets the static rules only; on the target blocked() hides it all the same). Folders
     rclone may not open are left out too, and with into (storage, path of a target folder that exists)
-    entries that would land on a protected twin (lands_on_hidden). Also count what the copy leaves behind:
+    entries that would land on a protected twin (lands_on_hidden) or
+    entries that would land on a link in it (lands_on_link). Also count what the copy leaves behind:
     entries of the kept folders that are not kept (a folder counts once; nothing below it is listed), within
     LEFT_OUT_SECONDS. Returns (filter, count, at_least): without a full count, the entries it excluded itself
     (unreadable or hidden) as a lower bound, or None (code-review and Fable 2026-12-09)."""
     job["phase"] = "count"
     save_job(job)
     home, pool = is_home(s), is_pool(s)
-    extra, cut, children, seen, known = [], set(), {"": set()}, {}, 0
+    extra, cut, children, seen, known, tcache = [], set(), {"": set()}, {}, 0, {}
     for p, d in kept_entries(job, s, rel, flt):
         anc = p.split("/")
         if any("/".join(anc[:k]) in cut for k in range(1, len(anc))):
@@ -1435,7 +1525,8 @@ def tighten_filter(job, s, rel, flt, into=None):
                 children.get(posixpath.dirname(p), set()).discard(posixpath.basename(p))
                 children.pop(p, None)
             continue
-        if blocked(f"{rel}/{p}" if rel else p, is_dir=d, home=home, pool=pool) or (into and lands_on_hidden(into, p, seen)):
+        if blocked(f"{rel}/{p}" if rel else p, is_dir=d, home=home, pool=pool) or \
+                (into and (lands_on_hidden(into, p, seen) or lands_on_link(into, p, tcache))):
             extra += [f"- /{glob_literal(p)}/**", f"- /{glob_literal(p)}"] if d else [f"- /{glob_literal(p)}"]
             if d:
                 cut.add(p)
@@ -1469,8 +1560,9 @@ def tighten_filter(job, s, rel, flt, into=None):
 
 def left_out_note(job):
     n = job.get("left_out")
-    if not n:
-        return None
+    if not n:  # nothing, or not counted (too many folders): then say it may be so
+        return f"可能有项目{'留在原处' if job['op'] == 'move' else '没有复制'}（受保护、读不了，或目标不支持的名字）：太多文件夹，没有逐个统计" \
+            if job.get("left_out_min") else None
     return f"{'至少 ' if job.get('left_out_min') else ''}{n} 项{'留在原处' if job['op'] == 'move' else '没有复制'}（受保护、读不了，或目标不支持的名字）"
 
 
@@ -1491,7 +1583,7 @@ def run_transfer(job):
     if exposes_blocked(s1, src, dst):
         raise Refused(EXPOSE_MSG)
     check_no_links(s2, dst_dir, want_dir=True)
-    if blocked(dst, is_dir):
+    if blocked(dst, is_dir, home=is_home(s2), pool=is_pool(s2)):
         raise Blocked("blocked path")
     existing = clash(s2, dst)
     # A cancel before the source is touched removes a target this job created (QA: a cancelled copy left a
@@ -1576,19 +1668,54 @@ def run_transfer(job):
 
 # ---------------------------------------------------------------- writes: requests
 
-PLAN_LOCK = threading.Lock()  # one plan at a time: the busy check and the new jobs belong together
+def refuse_name_only(rel, k):
+    """A file named like a hidden folder ("env.d", "kubeconfigs") or a folder named like a key file
+    ("kubeconfig-templates/", "github_id_rsa/"): a copy or move of it would meet a hidden entry of that name
+    and say so (Fable 2026-12-10), so neither is copied, moved or deleted (a delete would be one-way: the way
+    back is a move). By the name alone, so the answer says nothing about the target."""
+    name = posixpath.basename(rel)
+    if (k == "file" and (BLOCKED_FOLDER_NAMES.match(name) or BLOCKED_FOLDER_NAMES.match(fold(name)))) or \
+            (k == "dir" and (KEY_FILES.match(name) or KEY_FILES.match(fold(name)))):
+        raise Refused(f"{name}：名字像凭据文件或文件夹，不能复制、移动或删除：请先改名")
+
+
+PLAN_LOCK = threading.Lock()
+BUSY_MSG = "已有任务在使用 {} 或它所在的位置：等它完成后再试"  # one plan at a time: the busy check and the new jobs belong together
+
+
+def target_of(sp):
+    return (sp["dst"]["p"] + "/" + posixpath.basename(sp["src"]["p"])).strip("/")
+
+
+def bkey(sid, path):
+    """A path as its storage tells paths apart (same_name_key)."""
+    return same_name_key(STORAGES.get(sid) or {})(path)
 
 
 def busy_targets():
-    """(storage, disk_key(target)) of every queued or running job."""
+    """(mode, storage, bkey(path)) of every queued or running job: "w" for its target and a move's source,
+    "r" for a copy's source (code-review 2026-12-10)."""
+    out = set()
     with JOBS_LOCK:
-        return {(j["spec"]["dst"]["s"], disk_key((j["spec"]["dst"]["p"] + "/" + posixpath.basename(j["spec"]["src"]["p"])).strip("/")))
-                for j in JOBS.values() if j.get("state") in ("queued", "running")}
+        for j in JOBS.values():
+            if j.get("state") in ("queued", "running"):
+                sp = j["spec"]
+                out.add(("w", sp["dst"]["s"], bkey(sp["dst"]["s"], target_of(sp))))
+                out.add(("w" if j.get("op") == "move" else "r", sp["src"]["s"], bkey(sp["src"]["s"], sp["src"]["p"])))
+    return out
 
 
-def busy_at(busy, sid, tk):
-    """A job writes at, above or below this target: a cancel trashes the target its job created (Fable)."""
-    return any(b_sid == sid and (b == tk or b.startswith(tk + "/") or tk.startswith(b + "/")) for b_sid, b in busy)
+def busy_at(busy, sid, key, mode="w"):
+    """A job uses a path at, above or below this one, and one of the two writes: a cancel trashes the target its
+    job created (Fable), and a folder moved or renamed while a copy writes it splits the copy (code-review)."""
+    return any(b_sid == sid and "w" in (m, mode) and (b == key or b.startswith(key + "/") or key.startswith(b + "/"))
+               for m, b_sid, b in busy)
+
+
+def refuse_busy(s, rel):
+    """For rename and delete: no job may be using the path."""
+    if busy_at(busy_targets(), s["id"], bkey(s["id"], rel)):
+        raise Refused(f"有任务正在使用 {posixpath.basename(rel)}：等它完成后再试")
 
 
 def plan_transfer(user, body):
@@ -1600,12 +1727,12 @@ def plan_transfer(user, body):
     with PLAN_LOCK:
         busy = busy_targets()
         for p in plans:
-            tk = disk_key((p["dst"]["p"] + "/" + posixpath.basename(p["src"]["p"])).strip("/"))
-            if busy_at(busy, p["dst"]["s"], tk):
-                e = Refused(f"已有任务在写入 {posixpath.basename(p['src']['p'])} 或它所在的位置：等它完成后再试")
+            tk, sk, sm = bkey(p["dst"]["s"], target_of(p)), bkey(p["src"]["s"], p["src"]["p"]), "w" if op == "move" else "r"
+            if busy_at(busy, p["dst"]["s"], tk) or busy_at(busy, p["src"]["s"], sk, sm):
+                e = Refused(BUSY_MSG.format(posixpath.basename(p["src"]["p"])))
                 e.item = (p["src"]["s"], p["src"]["p"])
                 raise e
-            busy.add((p["dst"]["s"], tk))
+            busy |= {("w", p["dst"]["s"], tk), (sm, p["src"]["s"], sk)}
         return [new_job(user, op, p)["id"] for p in plans]
 
 
@@ -1619,6 +1746,7 @@ def _plan_transfer(user, body):
         raise ValueError("bad request")
     s2, dst_dir = resolve_write(dst.get("s", ""), dst.get("p", ""))
     check_no_links(s2, dst_dir, want_dir=True)
+    same = same_name_key(s2)
     plans, conflicts, names = [], [], set()
     busy = busy_targets()  # early, to name the item; plan_transfer checks again with the lock
     for it in items:
@@ -1630,9 +1758,9 @@ def _plan_transfer(user, body):
             if src == "":
                 raise Refused("不能复制或移动整个存储，请选择其中的文件或文件夹")
             name = posixpath.basename(src)
-            if disk_key(name) in names:  # "Report" and "report" are one folder on APFS and NTFS
+            if same(name) in names:  # "Report" and "report" are one folder on APFS and NTFS
                 raise Refused(f"选中了两个同名的项目：{name}")
-            names.add(disk_key(name))
+            names.add(same(name))
             k = kind_unlinked(s1, src)
             if k is None:  # missing: 403 all the same when the name is protected either way (no existence oracle)
                 if blocked(src, False, home=is_home(s1), pool=is_pool(s1)) or blocked(src, True, home=is_home(s1), pool=is_pool(s1)):
@@ -1642,23 +1770,20 @@ def _plan_transfer(user, body):
                 raise Blocked("blocked path")
             check_no_links(s1, src, want_dir=k == "dir")
             target = (dst_dir + "/" + name).lstrip("/")
-            if blocked(target, k == "dir"):
+            if blocked(target, k == "dir", home=is_home(s2), pool=is_pool(s2)):
                 raise Blocked("blocked path")
             if forms_write_blocked(s1, src, target):
                 raise WriteBlocked(SKILL_WRITE_MSG if skill_write(target) else WRITE_BLOCKED_MSG)
             if exposes_blocked(s1, src, target):
                 raise Refused(EXPOSE_MSG)
-            tk = disk_key(target)
-            if busy_at(busy, s2["id"], tk):
-                raise Refused(f"已有任务在写入 {name} 或它所在的位置：等它完成后再试")
-            if k == "file" and (BLOCKED_FOLDER_NAMES.match(name) or BLOCKED_FOLDER_NAMES.match(fold(name))):
-                raise Blocked("blocked path")  # a file named like a hidden folder: the clash would say the folder is there
-            if k == "dir" and (KEY_FILES.match(name) or KEY_FILES.match(fold(name))):
-                raise Blocked("blocked path")  # a folder named like a key file: the clash would say the file is there
-            if s1["id"] == s2["id"]:  # as a case-insensitive disk compares ("Proj" into "proj/sub")
-                if disk_key(target) == disk_key(src):
+            tk, sk, sm = bkey(s2["id"], target), bkey(s1["id"], src), "w" if op == "move" else "r"
+            if busy_at(busy, s2["id"], tk) or busy_at(busy, s1["id"], sk, sm):
+                raise Refused(BUSY_MSG.format(name))
+            refuse_name_only(src, k)
+            if s1["id"] == s2["id"]:  # as the disk compares ("Proj" into "proj/sub" on APFS)
+                if same(target) == same(src):
                     raise Refused("源和目标相同")
-                if k == "dir" and (disk_key(dst_dir) == disk_key(src) or disk_key(dst_dir).startswith(disk_key(src) + "/")):
+                if k == "dir" and (same(dst_dir) == same(src) or same(dst_dir).startswith(same(src) + "/")):
                     raise Refused("不能把文件夹放进它自己里面")
             existing = clash(s2, target)
             if existing and existing != k:
@@ -1666,7 +1791,7 @@ def _plan_transfer(user, body):
             if existing:
                 conflicts.append(name)
             plans.append({"src": {"s": s1["id"], "p": src}, "dst": {"s": s2["id"], "p": dst_dir}, "dir": k == "dir"})
-            busy.add((s2["id"], tk))
+            busy |= {("w", s2["id"], tk), (sm, s1["id"], sk)}
         except Exception as e:  # the audit row names the item that was refused, not the first one
             e.item = (str(it.get("s", "")), str(it.get("p", "")))
             raise
@@ -1717,6 +1842,7 @@ def rename(body):
         raise WriteBlocked(WRITE_BLOCKED_MSG)
     if exposes_blocked(s, src, dst):
         raise Refused(EXPOSE_MSG)
+    refuse_busy(s, src)
     same_storage_rename(s, src, dst, k == "dir")
     forget(s["id"])
     return s, src, dst
@@ -1725,7 +1851,7 @@ def rename(body):
 def move_to_trash(s, rel, batch):
     """<root>/.trash/<batch>/<rel>; a rename on the same storage, nothing is copied."""
     k = kind_of(s, rel)
-    if blocked(rel, is_dir=None if k is None else k == "dir"):  # the real name (callers may have found it ignoring case)
+    if blocked(rel, is_dir=None if k is None else k == "dir", home=is_home(s), pool=is_pool(s)):  # the real name (callers may have found it ignoring case)
         raise Blocked("blocked path")
     if k is None:
         raise FileNotFoundError
@@ -1756,7 +1882,7 @@ def purge_trash(now=None):
                     continue
                 names = [e.name for e in os.scandir(base) if e.is_dir(follow_symlinks=False)]
             else:
-                if TRASH not in real_entries(s, "", fresh=True):
+                if not any(n == TRASH or (case_insensitive(s) and disk_key(n) == TRASH) for n in real_entries(s, "", fresh=True)):
                     continue
                 names = [n for n, d in real_entries(s, TRASH, fresh=True).items() if d]
         except Exception as e:  # noqa: BLE001 - one storage being down must not stop the others
@@ -1882,7 +2008,7 @@ def upload(s, rel, size, stream, overwrite, user, if_match=None):
         try:
             same_storage_rename(s, part, rel, False)
         except FileNotFoundError as e:  # a 404 here is not "missing": something was written; 502, audited
-            raise IOError(f"上传的文件没能放到位置上：{e or '目标文件夹不见了'}") from e
+            raise IOError(f"上传的文件没能放到位置上：{str(e) or '目标文件夹不见了'}") from e
         part = None
         try:
             return file_version(s, rel)
@@ -2342,6 +2468,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if blocked(r, is_dir=k == "dir", **rules):
                         raise Blocked("blocked path")
                     check_no_links(s, r, want_dir=k == "dir")
+                    refuse_name_only(r, k)  # deleted, it could never be moved back (code-review 2026-12-10)
+                    refuse_busy(s, r)
                     checked.append((s, r))
                 if missing:  # nothing moved; say which ones
                     return self.send_json(404, {"ok": False, "missing": missing,
@@ -2377,7 +2505,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     raise ValueError("bad request")
                 conflicts = []
                 for n in names:
-                    s, target = resolve_write(s["id"], (parent + "/" + check_name(n)).lstrip("/"))
+                    s, target = resolve_write(s["id"], (parent + "/" + check_name(n)).lstrip("/"), is_dir=False)
                     try:
                         upload_check(s, target, False)
                     except Conflict as c:
@@ -2429,7 +2557,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             s, parent = resolve_write(sid, q.get("p", ""))
             name = check_name(q.get("name"))
-            s, rel = resolve_write(s["id"], (parent + "/" + name).lstrip("/"))
+            s, rel = resolve_write(s["id"], (parent + "/" + name).lstrip("/"), is_dir=False)
             check_no_links(s, parent, want_dir=True)
             version = upload(s, rel, size, body, q.get("overwrite") == "1", self.user(), q.get("if_match"))
             index_refresh(s, rel)
@@ -2471,6 +2599,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send_json(400, {"ok": False, "error": str(e)})
             except (IOError, OSError) as e:
                 return self.send_json(502, {"ok": False, "error": str(e)[:300] or "读取失败"})
+            if rel and blocked(rel, is_dir=True, home=is_home(s), pool=is_pool(s)):  # "kubeconfigs/": as /list (code-review)
+                return self.send_json(404, {"ok": False, "error": "不存在"})
             sp = IDX.space(s["id"], rel)
             sp["items"] = [i for i in sp.get("items", []) if not index_blocked(i["path"], i.get("dir", False), s)]
             sp["largest"] = [i for i in sp.get("largest", []) if not index_blocked(i["path"], False, s)]
@@ -2727,6 +2857,7 @@ def index_storage(s):
         ok = IDX.build(s["id"], index_walk(s), index_rules(s))
         print(json.dumps({"at": int(time.time()), "action": "index", "storage": s["id"], "ok": ok,
                           "seconds": round(time.time() - t, 1)}), flush=True)
+        return ok
     finally:
         INDEXING.discard(s["id"])
 
@@ -2752,21 +2883,20 @@ def index_loop():
     time.sleep(int(os.environ.get("FILEHUB_INDEX_DELAY", "300")))
     done_day = None
     fp = blocklist_fingerprint()
-    rules_changed = IDX.meta("blocklist") != fp
     while True:
         known = {r["storage"]: r for r in IDX.status()}
         now = time.gmtime()
         nightly = now.tm_hour == INDEX_HOUR_UTC and done_day != now.tm_yday
         for s in list(STORAGES.values()):
-            if rules_changed or nightly or s["id"] not in known or known[s["id"]].get("entries") is None:
+            # per storage: a machine that was off when the rules changed is re-indexed when it is back (code-review)
+            stale = IDX.meta("blocklist:" + s["id"]) != fp
+            if stale or nightly or s["id"] not in known or known[s["id"]].get("entries") is None:
                 if s["type"] == "sftp" and PROBE.get(s["id"]) is False:
                     continue  # the machine is off: keep its last index
-                index_storage(s)
+                if index_storage(s) and stale:
+                    IDX.meta("blocklist:" + s["id"], fp)
         if nightly:
             done_day = now.tm_yday
-        if rules_changed:
-            IDX.meta("blocklist", fp)
-            rules_changed = False
         time.sleep(600)
 
 

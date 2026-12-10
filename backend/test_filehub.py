@@ -17,6 +17,8 @@ import socket
 import tempfile
 import threading
 import time
+import queue
+import sqlite3
 import unittest
 import zipfile
 from unittest import mock
@@ -835,7 +837,7 @@ class Policy(unittest.TestCase):
             F.DB = None
 
     def test_one_job_per_target_and_not_into_itself(self):
-        F.STORAGES["nas"]["readonly"] = False
+        F.STORAGES["nas"].update(readonly=False, case_insensitive=True)  # compared as APFS does
         write(os.path.join(self.tmp.name, "Proj", "sub", "a.md"), "x")
         os.makedirs(os.path.join(self.tmp.name, "proj", "sub"), exist_ok=True)
         os.makedirs(os.path.join(self.tmp.name, "out"))
@@ -859,11 +861,23 @@ class Policy(unittest.TestCase):
             write(os.path.join(self.tmp.name, "f", "\uff4bubeconfigs"), "x")  # ... in another spelling
             os.makedirs(os.path.join(self.tmp.name, "f", "github_id_rsa"))  # a folder named like a key file
             for n in ["kubeconfigs", "\uff4bubeconfigs", "github_id_rsa"]:
-                with self.assertRaises(F.Blocked, msg=n):
+                with self.assertRaises(F.Refused, msg=n):  # by the name alone: it says to rename first
                     F.plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": "f/" + n}], "dst": {"s": "nas", "p": "other"}})
             write(os.path.join(self.tmp.name, "z", "out", "a.md"), "x")
             with self.assertRaises(F.Refused):  # above a busy target ("out" holds the job's out/Proj)
                 F.plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": "z/out"}], "dst": {"s": "nas", "p": ""}})
+            with self.assertRaises(F.Refused):  # a move of what a copy reads (its source "Proj")
+                F.plan_transfer("t", {"op": "move", "items": [{"s": "nas", "p": "Proj/sub"}], "dst": {"s": "nas", "p": "other"}})
+            with self.assertRaises(F.Refused):  # a rename of what a job writes
+                F.rename({"s": "nas", "p": "out", "name": "out2"})
+            os.makedirs(os.path.join(self.tmp.name, "c2"))
+            self.assertEqual(len(F.plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": "Proj"}],
+                                                       "dst": {"s": "nas", "p": "c2"}})), 1)  # two copies may read one source
+            F.STORAGES["nas"]["case_insensitive"] = False  # ZFS, ext4: twins are two folders
+            os.makedirs(os.path.join(self.tmp.name, "c3"))
+            self.assertEqual(len(F.plan_transfer("t", {"op": "copy", "items": [{"s": "nas", "p": "y1/Report"}, {"s": "nas", "p": "y2/report"}],
+                                                       "dst": {"s": "nas", "p": "c3"}})), 2)
+            self.assertIs(F.same_name_key({"windows": True}), F.disk_key)
         finally:
             F.JOBS.clear()
             while not F.QUEUE.empty():
@@ -1081,6 +1095,7 @@ class LocalWrites(unittest.TestCase):
         F.open_db(os.path.join(self.tmp, "state", "fh.db"))
 
     def tearDown(self):
+        F.JOBS.clear()  # a queued job left here would be a busy target for later tests
         F.DB.close()
         F.DB = None
         shutil.rmtree(self.tmp)
@@ -1337,6 +1352,15 @@ class SkillReads(unittest.TestCase):
         body = json.loads(r.read())
         c.close()
         self.assertEqual((r.status, body["error"]), (403, F.BLOCKED_MSG))
+        write(os.path.join(self.a, "proj", "kubeconfigs", "prod.yaml"), "k")
+        got = []
+        for p in ["proj/kubeconfigs", "proj2/kubeconfigs"]:  # there or not: as /list answers
+            c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=5)
+            c.request("GET", "/space?" + urllib.parse.urlencode({"s": "a", "p": p}), headers={"X-Filehub-User": "alice"})
+            r = c.getresponse()
+            got.append((r.status, json.loads(r.read())))
+            c.close()
+        self.assertEqual(got, [(404, {"ok": False, "error": "不存在"})] * 2)
 
     def test_bodies_that_cannot_be_stored_are_refused(self):
         self.assertEqual(self.post("/trash", {"items": [{"s": "a", "p": "x\udc80y"}]}), 400)
@@ -1424,6 +1448,7 @@ class Transfers(unittest.TestCase):
         with socket.socket() as so:
             so.bind(("127.0.0.1", 0))
             port = so.getsockname()[1]
+        cls.saved = (F.RCLONE, F.RC_PORT, F.RC, F.RCLONE_CONF)
         F.RCLONE, F.RC_PORT, F.RC = RCLONE_BIN, port, f"http://127.0.0.1:{port}"
         F.RCLONE_CONF = os.path.join(cls.tmp, "rclone.conf")
         F.STORAGES.clear()
@@ -1437,6 +1462,9 @@ class Transfers(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        F.QUEUE = queue.Queue()  # the workers stay blocked on the old queue: later tests' jobs are theirs alone
+        F.JOBS.clear()
+        F.RCLONE, F.RC_PORT, F.RC, F.RCLONE_CONF = cls.saved
         cls.proc.terminate()
         cls.proc.wait()
         F.DB.close()
@@ -1539,11 +1567,12 @@ class Transfers(unittest.TestCase):
         """Their skill state stays behind by the static rules too (what appears after the listing meets only those)."""
         state = ["state.json", "README.session", "Makefile.state.json", "agents/openai.yaml", "tokenizer.json", "vocab.json"]
         for n in [".agents/skills/x/SKILL.md", ".agents/skills/x/LICENSE", ".agents/skills/x/requirements.txt",
-                  "claude-config/README.md", "a.md"] + [".agents/skills/x/" + n for n in state]:
+                  ".agents/skills/x/merges.txt", "claude-config/README.md", "a.md"] + [".agents/skills/x/" + n for n in state]:
             write(os.path.join(self.a, "proj", n), "x")
         kept = [p for p, d in F.kept_entries({"id": 0}, F.STORAGES["a"], "proj", F.rclone_filter(src="proj", agents=False)) if not d]
-        self.assertEqual(sorted(kept), [".agents/skills/x/LICENSE", ".agents/skills/x/SKILL.md", ".agents/skills/x/requirements.txt",
-                                        "a.md", "claude-config/README.md"])
+        self.assertEqual(sorted(kept), [".agents/skills/x/LICENSE", ".agents/skills/x/SKILL.md", ".agents/skills/x/merges.txt",
+                                        ".agents/skills/x/requirements.txt", "a.md", "claude-config/README.md"])
+        self.assertFalse(F.blocked("proj/.agents/skills/x/merges.txt", False))  # shown there: copied as well
         [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "proj"}], "dst": {"s": "b", "p": ""}}))
         self.assertEqual(job["state"], "done", job.get("error"))
         self.assertEqual(self.tree(os.path.join(self.b, "proj")), sorted(kept))
@@ -1682,6 +1711,52 @@ class Transfers(unittest.TestCase):
             F.same_storage_rename = old
         self.assertEqual(code, 502)
         self.assertEqual(rows, [("trash", "ok"), ("upload", "failed")])
+
+    def test_a_merge_never_writes_through_a_link_in_the_target(self):
+        """b:m/conf links to a folder outside: the copy of a:m/conf/config must not land there (code-review)."""
+        outside = tempfile.mkdtemp(dir=self.tmp)
+        write(os.path.join(self.a, "m", "conf", "config"), "new")
+        write(os.path.join(self.a, "m", "x.md"), "x")
+        write(os.path.join(self.b, "m", "old.md"), "o")
+        os.symlink(outside, os.path.join(self.b, "m", "conf"))
+        [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "m"}], "dst": {"s": "b", "p": ""}, "overwrite": True}))
+        self.assertEqual(job["state"], "done", job.get("error"))
+        self.assertEqual(os.listdir(outside), [])
+        self.assertEqual(read(os.path.join(self.b, "m", "x.md")), "x")
+        self.assertEqual(job["left_out"], 1)
+
+    def test_names_that_could_not_come_back_are_not_deleted(self):
+        write(os.path.join(self.a, "n", "env.d"), "a file")
+        os.makedirs(os.path.join(self.a, "n", "kubeconfig-templates"))
+        for p in ["n/env.d", "n/kubeconfig-templates"]:
+            code, body, rows = self.ask("POST", "/trash", json.dumps({"items": [{"s": "a", "p": p}]}))
+            self.assertEqual((code, rows), (403, [("trash", "refused")]), p)
+            self.assertIn("请先改名", body)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.a, "n"))), ["env.d", "kubeconfig-templates"])
+
+    def test_a_worker_outlives_a_failing_audit(self):
+        old = F.audit
+
+        def broken(*a, **k):
+            raise sqlite3.OperationalError("database or disk is full")
+        F.audit = broken
+        try:
+            ids = []
+            for i in range(3):
+                write(os.path.join(self.a, f"w{i}", "a.md"), "x")
+                ids += F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": f"w{i}"}], "dst": {"s": "b", "p": ""}})
+            for job in self.wait(ids):
+                self.assertEqual(job["state"], "done", job.get("error"))
+        finally:
+            F.audit = old
+        write(os.path.join(self.a, "w9", "a.md"), "x")
+        [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "w9"}], "dst": {"s": "b", "p": ""}}))
+        self.assertEqual(job["state"], "done")
+
+    def test_uncounted_and_trash_spellings(self):
+        self.assertIn("没有逐个统计", F.left_out_note({"op": "move", "left_out": None, "left_out_min": True}))
+        self.assertIsNone(F.left_out_note({"op": "move", "left_out": 0, "left_out_min": False}))
+        self.assertTrue(F.in_trash(".Trash/20261210-000000-abcdef/x"))  # APFS: the same folder
 
     def test_a_finished_count_clears_the_restart_mark(self):
         write(os.path.join(self.a, "c", "a.md"), "1")

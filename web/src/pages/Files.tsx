@@ -37,7 +37,10 @@ const noWriteHere = (path: string) => skillFloor(path) > 0 || path.split("/").so
 const SKILL_ANY = /(^|\/)(\.claude\/skills|\.codex\/skills|\.claude\/plugins\/(cache\/[^/]+\/[^/]+\/[^/]+|synced\/[^/]+\/[^/]+)\/skills|\.agents\/skills|claude-config\/skills)(\/|$)/i;
 // What a move may take away: as noWriteHere, except that anything but a skill folder may leave the trash
 // (backend resolve_write with allow_trash), and a drag offers no move the server refuses (code-review 2026-12-10).
-const noMoveFrom = (path: string) => (path === ".trash" || path.startsWith(".trash/") ? SKILL_ANY.test(path) : noWriteHere(path));
+const noMoveFrom = (path: string) =>
+  path === ".trash" || path.startsWith(".trash/")
+    ? path === ".trash" || SKILL_ANY.test(path) || /^(\.agents|claude-config)$/i.test(base(path)) // its target would be write-blocked
+    : noWriteHere(path);
 // One level up, skipping the blocked folders above a skill folder (straight to the storage root).
 const upOf = (p: string) => (p.split("/").length <= skillFloor(p) ? "" : parent(p));
 const base = (p: string) => p.split("/").pop() ?? p;
@@ -198,14 +201,21 @@ function Pane({ pane, index, side, storages, active, other, otherPath, desktop, 
   const otherWritable = Boolean(other && !other.readonly) && !noWriteHere(otherPath);
   const dragOver = (target: string) => (e: React.DragEvent) => {
     const t = e.dataTransfer.types;
-    if (!canWriteIn(target ? join(st.path, target) : st.path) || !(t.includes(DRAG) || (t.includes("Files") && !t.includes(DRAG)))) return;
+    if (!canWriteIn(target ? join(st.path, target) : st.path) || !(t.includes(DRAG) || (t.includes("Files") && !t.includes(DRAG)))) {
+      // A row that takes no drop is not the pane's folder either: without this the pane took it (code-review 2026-12-10)
+      if (target) { e.stopPropagation(); setOver(null); }
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = t.includes(DRAG) && MOVE_KEYS(e) ? "move" : "copy";
     setOver(target);
   };
   const dropOn = (target: string) => (e: React.DragEvent) => {
-    if (!canWriteIn(target ? join(st.path, target) : st.path) || !st.storage) return;
+    if (!canWriteIn(target ? join(st.path, target) : st.path) || !st.storage) {
+      if (target) e.stopPropagation();
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     setOver(null);
@@ -689,6 +699,7 @@ export default function Files() {
                   {OPS[j.op]} {base(j.spec.src.p)}{j.spec.dir ? "/" : ""} <span className="text-faint">{label(j.spec.src.s)} → {label(j.spec.dst.s)}{j.spec.dst.p ? `/${j.spec.dst.p}` : ""}</span>
                   {j.state === "running" && j.phase ? <span className="text-faint"> · {PHASE[j.phase] ?? j.phase}{j.speed ? ` ${bytes(j.speed, 1)}/s` : ""}{j.current ? ` · ${base(j.current)}` : ""}</span> : null}
                   {j.error ? <span className="text-red"> · {j.error}</span> : null}
+                  {j.state === "done" && !j.left_out && j.left_out_min ? <span className="text-amber"> · 可能有项目{j.op === "move" ? "留在原处" : "没有复制"}（文件夹太多，没有逐个统计）</span> : null}
                   {j.state === "done" && j.left_out ? <span className="text-amber" title="凭据文件或文件夹、skill 的状态文件、没有权限读的文件夹，或目标系统存不下的名字（如复制到 Windows 时带冒号的文件名）；一个文件夹算一项"> · {j.left_out_min ? "至少 " : ""}{j.left_out} 项{j.op === "move" ? "留在原处" : "没有复制"}（受保护、读不了，或目标不支持的名字）</span> : null}
                 </span>
                 <div className="h-1.5 overflow-hidden rounded bg-white/[0.06]"><div className={`h-full origin-left transition-transform ${j.state === "failed" ? "bg-red" : j.state === "done" ? "bg-green" : "bg-violet"}`} style={{ transform: `scaleX(${pct / 100})` }} /></div>
