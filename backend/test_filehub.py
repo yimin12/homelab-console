@@ -1063,6 +1063,28 @@ class Policy(unittest.TestCase):
             F.DB = None
             F.JOBS.clear()
 
+    def test_jobs_load_once_the_database_answers(self):
+        F.open_db(os.path.join(self.tmp.name, "state", "fh3.db"))
+        try:
+            now = int(time.time())
+            spec = json.dumps({"src": {"s": "nas", "p": "q"}, "dst": {"s": "nas", "p": "r"}, "dir": True})
+            F.DB.execute("INSERT INTO jobs(id,created,user,op,spec,state,bytes,total) VALUES(7,?,'t','copy',?,'queued',0,0)", (now, spec))
+            F.DB.execute("INSERT INTO jobs(id,created,user,op,spec,state,bytes,total) VALUES(8,?,'t','copy',?,'queued',0,0)", (now, spec))
+            F.JOBS.clear()
+            F.JOBS[8] = {"id": 8, "state": "running", "spec": json.loads(spec)}  # made after the failed start, running
+            q, F.QUEUE = F.QUEUE, queue.Queue()
+            try:
+                F.load_jobs()
+                self.assertEqual(list(F.QUEUE.queue), [7])  # 8 is not queued a second time
+            finally:
+                F.QUEUE = q
+            self.assertEqual(F.JOBS[8]["state"], "running")
+            self.assertTrue(F.JOBS_LOADED[0])
+        finally:
+            F.DB.close()
+            F.DB = None
+            F.JOBS.clear()
+
     def test_unfinished_jobs_are_loaded_however_many_came_after(self):
         F.open_db(os.path.join(self.tmp.name, "state", "fh.db"))
         try:
@@ -1807,6 +1829,16 @@ class Transfers(unittest.TestCase):
         write(os.path.join(self.b, "cfg", ".config", "tmux", "tmux.conf"), "x")
         with self.assertRaises(F.WriteBlocked):  # renamed away, it could not be renamed back
             F.rename({"s": "b", "p": "cfg/.config", "name": "config-old"})
+        # where ".Trash" is an ordinary folder (case-sensitive disk) it is no trash to put back from (Fable 2026-12-10)
+        F.STORAGES["b"]["case_sensitive"] = True
+        try:
+            write(os.path.join(self.b, ".Trash", "20261210-120000-abcdef", ".config", "systemd", "user", "evil.service"), "x")
+            with self.assertRaises(F.WriteBlocked):
+                F.plan_transfer("t", {"op": "move", "items": [{"s": "b", "p": ".Trash/20261210-120000-abcdef/.config"}],
+                                      "dst": {"s": "b", "p": ""}})
+        finally:
+            F.STORAGES["b"].pop("case_sensitive")
+        self.assertEqual(F.trash_origin(F.STORAGES["b"], ".Trash/20261210-120000-abcdef/.config"), ".config")  # APFS-like: the trash
 
     def test_an_unreadable_folder_is_left_out_not_fatal(self):
         """The copy could not read it either: it is left out and counted, the rest is copied."""
