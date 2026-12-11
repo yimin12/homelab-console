@@ -88,27 +88,31 @@ export const unlockAdmin = (password: string) => unlock("/api/admin/unlock", { p
 
 // Passkeys (backend/passkeys.py). The options are fetched before the click that uses them: Safari only
 // opens the passkey sheet straight from a user's action.
+// Not in the iPhone app: its WKWebView has no associated domain, so the system refuses passkeys there.
 export const passkeySupported = () =>
+  !navigator.userAgent.includes("HomelabApp/") &&
   typeof PublicKeyCredential !== "undefined" && "parseRequestOptionsFromJSON" in PublicKeyCredential &&
   "parseCreationOptionsFromJSON" in PublicKeyCredential;
 
-// null: this user has no passkey yet (or passkeys do not work right now).
-export async function passkeyOptions(): Promise<PublicKeyCredentialRequestOptionsJSON | null> {
-  const { out } = await ask("/api/admin/passkey/options", {}, "读不到 passkey");
-  return (out?.options as PublicKeyCredentialRequestOptionsJSON | undefined) ?? null;
+// options null without an error: this user has no passkey yet.
+export type PasskeyLookup = { options: PublicKeyCredentialRequestOptionsJSON | null; error?: string };
+
+export async function passkeyOptions(): Promise<PasskeyLookup> {
+  const { out, error } = await ask("/api/admin/passkey/options", {}, "读不到 passkey");
+  return { options: (out?.options as PublicKeyCredentialRequestOptionsJSON | undefined) ?? null, error };
 }
 
 // null once unlocked; "" when the user closed the browser's sheet (nothing to report).
 export async function unlockWithPasskey(options: PublicKeyCredentialRequestOptionsJSON, abort: AbortSignal): Promise<string | null> {
-  let credential: PublicKeyCredential;
+  let credential: unknown;
   try {
     const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options);
-    credential = (await navigator.credentials.get({ publicKey, signal: abort })) as PublicKeyCredential;
+    credential = ((await navigator.credentials.get({ publicKey, signal: abort })) as PublicKeyCredential).toJSON();
   } catch (e) {
     const name = (e as Error).name;
     return name === "NotAllowedError" || name === "AbortError" ? "" : `passkey 用不了（${name}）`;
   }
-  return unlock("/api/admin/passkey/unlock", { credential: credential.toJSON() });
+  return unlock("/api/admin/passkey/unlock", { credential });
 }
 
 export async function preparePasskey(password: string): Promise<{ options?: PublicKeyCredentialCreationOptionsJSON; error?: string }> {
@@ -116,18 +120,22 @@ export async function preparePasskey(password: string): Promise<{ options?: Publ
   return out ? { options: out.options as PublicKeyCredentialCreationOptionsJSON } : { error };
 }
 
-export async function addPasskey(options: PublicKeyCredentialCreationOptionsJSON): Promise<string | null> {
-  let credential: PublicKeyCredential;
+// null once added. spent: the server has used up the challenge, so a retry needs new options.
+export async function addPasskey(
+  options: PublicKeyCredentialCreationOptionsJSON, abort: AbortSignal,
+): Promise<{ error: string; spent: boolean } | null> {
+  let credential: unknown;
   try {
     const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(options);
-    credential = (await navigator.credentials.create({ publicKey })) as PublicKeyCredential;
+    credential = ((await navigator.credentials.create({ publicKey, signal: abort })) as PublicKeyCredential).toJSON();
   } catch (e) {
     const name = (e as Error).name;
-    if (name === "InvalidStateError") return "这里已经有 passkey 了";
-    return name === "NotAllowedError" ? "没有添加（已取消）" : `添加失败（${name}）`;
+    if (name === "InvalidStateError") return { error: "这里已经有 passkey 了", spent: false };
+    const cancelled = name === "NotAllowedError" || name === "AbortError";
+    return { error: cancelled ? "没有添加（已取消）" : `添加失败（${name}）`, spent: false };
   }
-  const { error } = await ask("/api/admin/passkey/register", { credential: credential.toJSON() }, "添加失败");
-  return error ?? null;
+  const { error } = await ask("/api/admin/passkey/register", { credential }, "添加失败");
+  return error ? { error, spent: true } : null;
 }
 
 // Locks only once the server has cleared the cookie; otherwise a reload would unlock again.

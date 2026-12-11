@@ -24,7 +24,7 @@ it lets through. A NetworkPolicy only admits traffic from Authentik, so the head
 from inside the cluster. DEV_NO_AUTH=1 skips the check for local development.
 
 Topics are only loaded while someone is subscribed (or a snapshot is asked for), each on its own
-interval; a topic is pushed only when its JSON changed. Python standard library only.
+interval; a topic is pushed only when its JSON changed. Python standard library, plus py_webauthn for passkeys.
 """
 import base64
 import concurrent.futures
@@ -99,9 +99,11 @@ def admin_token(username, exp):
     return f"{exp}.{base64.urlsafe_b64encode(sig).decode().rstrip('=')}"
 
 
-def passkey_fingerprint():
-    """Ties a passkey to the current admin password: change the password and the old passkeys are void."""
-    return hmac.new(ADMIN_SESSION_KEY, b"passkey|" + ADMIN_PASSWORD.encode(), hashlib.sha256).hexdigest()
+def passkey_seal(*parts):
+    """MAC for what the passkey store keeps (passkeys.py). It covers the admin password too: change the
+    password or the session key and every stored passkey and challenge is void."""
+    message = json.dumps(["passkey", ADMIN_PASSWORD, *parts]).encode()
+    return hmac.new(ADMIN_SESSION_KEY, message, hashlib.sha256).hexdigest()
 
 
 def admin_until(username, cookie_header):
@@ -776,20 +778,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         name = user["username"]
         try:
             if step == "options":
-                options = passkeys.login_options(name, passkey_fingerprint())
+                options = passkeys.login_options(passkey_seal, name)
                 return self.send(200, json.dumps({"ok": True, "options": options}).encode())
             if step == "unlock":
-                if passkeys.check_login(name, passkey_fingerprint(), data.get("credential")):
+                if passkeys.check_login(passkey_seal, name, data.get("credential")):
                     print(f"admin mode: {name!r} unlocked with a passkey", flush=True)
                     return self.send_unlocked(name)
                 return self.send(401, '{"ok":false,"error":"passkey 验证没通过"}'.encode())
             if step == "register-options":
                 if not self.password_ok(name, data.get("password")):
                     return
-                options = passkeys.register_options(name, passkey_fingerprint())
+                options = passkeys.register_options(passkey_seal, name)
                 return self.send(200, json.dumps({"ok": True, "options": options}).encode())
             if step == "register":
-                if passkeys.register(name, passkey_fingerprint(), data.get("credential")):
+                if passkeys.register(passkey_seal, name, data.get("credential")):
                     print(f"admin mode: passkey added for {name!r}", flush=True)
                     return self.send(200, b'{"ok":true}')
                 return self.send(400, '{"ok":false,"error":"passkey 没有添加成功"}'.encode())

@@ -187,6 +187,44 @@ class Passkeys(unittest.TestCase):
             self.assertIsNone(self.login_options())
             self.assert_refused(credential)
 
+    def test_an_old_password_does_not_bring_them_back(self):
+        auth = self.enroll()
+        with mock.patch.object(app, "ADMIN_PASSWORD", "another"):
+            self.assertIsNone(self.login_options())
+        self.assertIsNone(self.login_options())
+        self.assert_refused(auth.get({"challenge": b64(os.urandom(64))}))
+
+    def test_a_new_password_ends_a_registration_under_way(self):
+        options = self.post("register-options", {"password": "pw-for-tests"})[1]["options"]
+        with mock.patch.object(app, "ADMIN_PASSWORD", "another"):
+            self.assertEqual(self.post("register", {"credential": Authenticator().create(options)})[0], 400)
+            self.assertIsNone(self.login_options())
+
+    def test_writing_the_database_gives_no_way_in(self):
+        self.enroll()
+        mine, db = Authenticator(), filehub.DB
+        mac = db.execute("SELECT mac FROM passkeys").fetchone()[0]
+        options = self.login_options()
+        n = mine.key.public_key().public_numbers()
+        cose = cbor2.dumps({1: 2, 3: -7, -1: 1, -2: n.x.to_bytes(32, "big"), -3: n.y.to_bytes(32, "big")})
+        db.execute("INSERT INTO passkeys VALUES(?,?,?,0,?,0,NULL)", (b64(mine.id), "alice", b64(cose), mac))
+        self.assert_refused(mine.get(options))  # a key put there with a copied MAC
+        forged = b64(int(time.time()).to_bytes(8, "big") + os.urandom(56))
+        db.execute("INSERT INTO passkey_challenges VALUES(?,?,?,?)", (forged, "alice", "register", int(time.time()) + 300))
+        self.assertEqual(self.post("register", {"credential": mine.create({"challenge": forged})})[0], 400)
+        self.assertNotIn(b64(mine.id), [c["id"] for c in self.login_options()["allowCredentials"]])
+
+    def test_the_dashboard_checks_a_challenge_s_age_itself(self):
+        auth = self.enroll()
+        credential = auth.get(self.login_options())
+        with mock.patch.object(passkeys.time, "time", return_value=time.time() + passkeys.CHALLENGE_TTL + 5):
+            self.assert_refused(credential)
+
+    def test_registering_without_the_library_says_so(self):
+        with mock.patch.object(passkeys, "webauthn", None):
+            self.assertEqual(self.post("register-options", {"password": "pw-for-tests"})[0], 503)
+            self.assertEqual(self.post("register", {"credential": {}})[0], 503)
+
     def test_only_admins(self):
         auth = self.enroll()
         credential = auth.get(self.login_options())
@@ -226,7 +264,7 @@ class Passkeys(unittest.TestCase):
             passkey_store.handle(db, lock, "challenge", {"user": "u", "purpose": "login", "challenge": f"c{i}"})
         self.assertEqual(db.execute("SELECT count(*) FROM passkey_challenges").fetchone()[0], passkey_store.MAX_CHALLENGES)
         for i in range(passkey_store.MAX_KEYS + 3):
-            passkey_store.handle(db, lock, "add", {"user": "u", "id": f"k{i}", "public_key": "p", "sign_count": 0, "pw": "f"})
+            passkey_store.handle(db, lock, "add", {"user": "u", "id": f"k{i}", "public_key": "p", "sign_count": 0, "mac": "f"})
         keys = passkey_store.handle(db, lock, "list", {"user": "u"})[1]["keys"]
         self.assertEqual(len(keys), passkey_store.MAX_KEYS)
         self.assertNotIn("k0", [k["id"] for k in keys])

@@ -11,6 +11,7 @@ PY=(python3)
 if command -v uv >/dev/null; then
   PY=(uv run -q --no-project --python 3.13 --with-requirements backend/requirements.txt python)
 fi
+"${PY[@]}" -c "import webauthn" 2>/dev/null || { echo "backend tests need py_webauthn: install uv, or pip install -r backend/requirements.txt"; exit 1; }
 "${PY[@]}" -m unittest discover -s backend -p "test_*.py"
 
 step "web: install, typecheck, build"

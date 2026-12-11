@@ -1,4 +1,4 @@
-# Build the React app, then serve it and the API from one small Python image (standard library only).
+# Build the React app, then serve it and the API from one small Python image (standard library plus py_webauthn).
 FROM node:24-alpine AS web
 WORKDIR /web
 RUN corepack enable

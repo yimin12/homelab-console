@@ -1,7 +1,7 @@
 # homelab-dashboard
 
 Self-built dashboard for the homelab, replacing Homarr. React 19 + Motion + Tailwind on the front, a
-Python standard-library API on the back, one image. Deployment, DNS and SSO live in the homelab
+Python standard-library API (plus py_webauthn for passkeys) on the back, one image. Deployment, DNS and SSO live in the homelab
 repo (`k3s/platform/84-dashboard.yaml`, develop.md section 23).
 
 ## Layout
@@ -56,7 +56,8 @@ for the passkey as soon as it opens, and the password stays as the other way in.
 face or screen lock) is required, a challenge works once, and adding a passkey always takes the password.
 Public keys and challenges are in filehub's state database (`passkey_store.py`; only dashboard pods reach
 filehub), so with filehub down only the password works. Changing the admin password or session key voids every
-passkey: that is how to revoke a lost one. `PASSKEY_RP_ID` / `PASSKEY_ORIGIN` default to `home.dev.example.com`.
+passkey, for good: that is how to revoke a lost one. filehub only stores: keys and challenges carry a MAC
+the dashboard checks, so writing that database adds no way in. The iPhone app (WKWebView) has no passkeys. `PASSKEY_RP_ID` / `PASSKEY_ORIGIN` default to `home.dev.example.com`.
 
 **Cache first.** Every topic snapshot is also kept in `localStorage` (`topic:<build>:<name>`,
 written at most every 2 s), so a reload paints the last known data at once and the stream replaces
@@ -158,7 +159,7 @@ time since the last event, the clock and the user.
 ```bash
 cd backend && DEV_NO_AUTH=1 PORT=18931 python3 app.py     # API on :18931, no auth
 cd web && pnpm install && pnpm dev                       # Vite on :5173, proxies /api
-python3 -m unittest discover -s backend -p "test_*.py"   # backend tests
+uv run --no-project --python 3.13 --with-requirements backend/requirements.txt python -m unittest discover -s backend -p "test_*.py"   # backend tests
 cd web && pnpm test                                      # web unit tests (node --test, e.g. the 上下文 list layout)
 ```
 
