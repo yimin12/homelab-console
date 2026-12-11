@@ -7,4 +7,4 @@ resources: [dashboard.yaml, filehub.yaml]
 images:
   - name: ghcr.io/yimin12/homelab-dashboard
     newName: git.dev.example.com/yimin12/homelab-dashboard
-    newTag: sha-872ea3861f088e2e2578845fcffb46b675211903
+    newTag: sha-6fddaad8136501d69e905c8028cd4ff2c01ecdef
