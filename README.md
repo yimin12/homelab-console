@@ -134,7 +134,7 @@ no tab or an unknown tab resolves to its first tab in the current history entry.
 | 信用卡 `/cards` | 总览 `overview` · 卡片权益 `benefits` · 消费提醒 `alerts` |
 | 消费建议 `/spend` | 建议 `advice` · 预算 `budget` · 按月 `monthly` |
 | 股票 `/stocks` | 总览 `overview` · 持仓 `holdings` · 账户 `accounts` |
-| 基础设施 `/infra` | Proxmox `proxmox` · Kubernetes `kubernetes` · 存储 `storage` · 健康 `health` |
+| 基础设施 `/infra` | Proxmox `proxmox` · Kubernetes `kubernetes` · 存储 `storage` · 健康 `health` · 巡检 `doctor`（管理员；homelab doctor 的事件与审批，`GET /api/doctor`，批准/拒绝需管理员模式） |
 | AI · Agents `/ai` | 指挥 `command` · 进行中 `running` · 用量 `usage` · 开发 `dev` · 上下文 `context` (admins group) |
 | 代码 `/code` | 贡献 `contributions` · 流水线 `pipeline` |
 

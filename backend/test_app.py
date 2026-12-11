@@ -339,6 +339,93 @@ class AgentsProxy(Base):
             srv.shutdown()
 
 
+class DoctorProxy(Base):
+    """基础设施 → 巡检: admins only; approve/reject need admin mode, the operator comes from Authentik and only
+    the action hash passes on."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.seen = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def answer(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                DoctorProxy.seen.append({"method": self.command, "path": self.path, "token": self.headers.get("X-Agents-Token"),
+                                         "user": self.headers.get("X-Agents-User"),
+                                         "body": json.loads(self.rfile.read(n)) if n else None})
+                out = b'{"ok":true,"open":[],"recent":[],"approvals":[]}'
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")  # must not pass through
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+            do_GET = do_POST = answer
+
+        cls.hub_port = free_port()
+        cls.hub = http.server.HTTPServer(("127.0.0.1", cls.hub_port), H)
+        threading.Thread(target=cls.hub.serve_forever, daemon=True).start()
+        cls.saved = (app.AGENTS_URL, app.AGENTS_TOKEN, app.ADMIN_GATE)
+        app.AGENTS_URL, app.AGENTS_TOKEN = f"http://127.0.0.1:{cls.hub_port}", "hub-tok"
+
+    @classmethod
+    def tearDownClass(cls):
+        app.AGENTS_URL, app.AGENTS_TOKEN, app.ADMIN_GATE = cls.saved
+        cls.hub.shutdown()
+        super().tearDownClass()
+
+    def setUp(self):
+        DoctorProxy.seen.clear()
+
+    def req(self, method, path, body=None, groups="homelab-admins"):
+        h = {"X-Authentik-Username": "alice", "X-Authentik-Groups": groups}
+        if method == "POST":
+            h |= {"X-Requested-With": "dashboard", "Content-Type": "application/json"}
+        r = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", method=method,
+                                   data=json.dumps(body).encode() if body is not None else None, headers=h)
+        try:
+            with urllib.request.urlopen(r, timeout=5) as resp:
+                return resp.status, resp.headers.get("Content-Type"), json.loads(resp.read() or b"null")
+        except urllib.error.HTTPError as err:
+            return err.code, err.headers.get("Content-Type"), json.loads(err.read() or b"null")
+
+    def test_view_admins_only(self):
+        self.assertEqual(self.req("GET", "/api/doctor", groups="users")[0], 403)
+        self.assertEqual(DoctorProxy.seen, [])
+        app.ADMIN_GATE = True  # reading needs only the group
+        code, ctype, body = self.req("GET", "/api/doctor")
+        self.assertEqual((code, ctype, body["open"]), (200, "application/json", []))
+        self.assertEqual(DoctorProxy.seen[-1] | {"body": None},
+                         {"method": "GET", "path": "/api/doctor", "token": "hub-tok", "user": "alice", "body": None})
+
+    def test_decisions_need_admin_mode(self):
+        app.ADMIN_GATE = True
+        code, _, body = self.req("POST", "/api/doctor/approvals/3/approve", {"hash": "a" * 64})
+        self.assertEqual((code, body.get("admin")), (403, True))
+        self.assertEqual(self.req("POST", "/api/doctor/approvals/3/approve", {"hash": "a" * 64}, groups="users")[0], 403)
+        self.assertEqual(DoctorProxy.seen, [])
+
+    def test_decisions_forward_operator_and_hash_only(self):
+        app.ADMIN_GATE = False
+        code, _, _ = self.req("POST", "/api/doctor/approvals/3/approve", {"hash": "a" * 64, "operator": "mallory", "x": 1})
+        self.assertEqual(code, 200)
+        self.assertEqual(DoctorProxy.seen[-1]["path"], "/api/doctor/approvals/3/approve")
+        self.assertEqual(DoctorProxy.seen[-1]["body"], {"operator": "alice", "hash": "a" * 64})
+        self.assertEqual(self.req("POST", "/api/doctor/approvals/4/reject", {"operator": "mallory"})[0], 200)
+        self.assertEqual(DoctorProxy.seen[-1]["body"], {"operator": "alice"})
+        n = len(DoctorProxy.seen)
+        for path, body in (("/api/doctor/approvals/3/approve", {}), ("/api/doctor/approvals/3/approve", {"hash": "x"}),
+                           ("/api/doctor/approvals/3/approve", [])):
+            self.assertEqual(self.req("POST", path, body)[0], 400, body)
+        for path in ("/api/doctor/approvals/x/approve", "/api/doctor/approvals/3/delete", "/api/doctor/approvals/3/approve/x"):
+            self.assertEqual(self.req("POST", path, {"hash": "a" * 64})[0], 404, path)
+        self.assertEqual(len(DoctorProxy.seen), n)
+
+
 class ContextProxy(Base):
     """AI page 上下文 card: admins only, only known paths and query keys, actor from Authentik."""
 

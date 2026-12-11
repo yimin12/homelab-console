@@ -1,6 +1,7 @@
 // 基础设施: PBS and the space left everywhere (the Proxmox nodes moved to the 资源 page), TrueNAS (heatmaps, treemap, I/O), VMs and containers, PBS, Kubernetes nodes, pods and
 // volumes, then disks, DNS, uptime probes and the version radar. Topics: pve, nas, storage, health
-// (backend/infra.py), cluster and radar (backend/sources.py).
+// (backend/infra.py), cluster and radar (backend/sources.py). 巡检: the homelab doctor (backend app.py /api/doctor,
+// admins only).
 import { Boundary } from "../components/Boundary";
 import { useTopic } from "../lib/stream";
 import type { ClusterTopic, HealthTopic, NasTopic, PveTopic, RadarTopic, StorageTopic } from "../lib/types";
@@ -8,6 +9,7 @@ import { GuestsCard, PbsCard, SpaceCard } from "../widgets/infra/proxmox";
 import { NasCard } from "../widgets/infra/nas";
 import { NodesCard, PodsCard, PvcCard } from "../widgets/infra/k8s";
 import { DisksCard, DnsCard, KumaCard, RadarCard } from "../widgets/infra/health";
+import { DoctorPanel } from "../widgets/infra/doctor";
 
 const col = "flex min-w-0 flex-col gap-4 [&>*:last-child]:flex-1";
 
@@ -39,6 +41,7 @@ export default function Infra({ tab }: { tab: string }) {
         <div className={`${col} lg:col-span-4`}><Boundary label="KumaCard" className="card mt-2"><KumaCard data={health} /></Boundary></div>
         <div className={`${col} lg:col-span-4`}><Boundary label="RadarCard" className="card mt-2"><RadarCard data={radar} /></Boundary></div>
       </>}
+      {tab === "doctor" && <div className="min-w-0 lg:col-span-12"><Boundary label="DoctorPanel" className="card mt-2"><DoctorPanel col={col} /></Boundary></div>}
     </div>
   );
 }
