@@ -91,6 +91,9 @@ class Policy(unittest.TestCase):
                   "claude-config/skills/x/.mcp.json", "Claude-Config/skills/x/session.json",
                   "agent-skills/skills/agent-reach/state.json", ".cache/agent-skills/vendor/grilling@f551b6e0d219/cookies.json",
                   ".cache/agent-skills/vendor/x@1/.mcp.json", "Agent-Skills/Skills/x/session.json",
+                  # the folders install.py moved aside, whole (Fable 2026-12-11), in their copies' spellings too
+                  ".agent-skills-archive", ".agent-skills-archive/2000-01-01/claude/demo-skill/data/session/example.json",
+                  ".agent-skills-archive/2000-01-01/claude/x/SKILL.md", ".Agent-Skills-Archive.bak/x/SKILL.md",
                   # the rest of the name rules, through a ſ (U+017F, "s" on APFS) as well
                   ".ſſh/config", ".claude/ſkills/x/SKILL.md", "ſecrets/a.md"]:
             self.assertTrue(F.blocked(p, home=True), p)

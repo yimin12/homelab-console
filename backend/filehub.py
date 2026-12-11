@@ -106,6 +106,9 @@ BLOCKED_DIRS = {".ssh", ".gnupg", ".aws", ".kube", ".docker", ".password-store",
                 # Agent and tool config dirs that hold tokens and secret stores (QA 2026-11-07 found
                 # .orca/orcad-secret-store-*.json, .config/orca/agent-hooks/endpoint.env, .hermes/…/.envrc).
                 ".orca", ".config/orca", ".hermes", ".config/hermes", ".config/claude", ".config/codex", ".gemini",
+                # where agent-skills' install.py moves replaced skill folders, state and all (browser logins:
+                # Fable 2026-12-11); a skill folder there would show it
+                ".agent-skills-archive",
                 ".config/op", ".op", ".cloudflared", ".wrangler", ".oci", ".minikube", ".talos", ".config/bitwarden cli",
                 "bitwarden", ".bitwarden", "keyrings", ".secrets", "secrets", ".config/1password", ".1password",
                 ".config/doctl", ".config/hub", ".config/netlify", ".config/vercel", ".netlify", ".vercel",
