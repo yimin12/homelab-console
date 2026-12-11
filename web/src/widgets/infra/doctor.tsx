@@ -5,10 +5,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { Card } from "../../components/Card";
 import { showAdminUnlock, useAdmin } from "../../lib/admin";
+import { actionView, type DoctorAction } from "./doctor-action";
 import { ago, C, Dot, Kpi, Problem } from "./kit";
 
 type Target = { ns: string; kind: string; name: string };
-type Action = { ts: number; label: string; ok: boolean; skipped?: boolean; forbidden?: boolean; result: string };
+type Action = DoctorAction;
 export type DoctorIncident = {
   id: number; fp: string; check: string; severity: "warning" | "critical"; target: Target; summary: string;
   status: "open" | "fixing" | "awaiting_approval" | "needs_human" | "resolved";
@@ -153,11 +154,14 @@ function Incident({ i }: { i: DoctorIncident }) {
         <div className="flex flex-col gap-1 pl-4 text-[11px]">
           {i.diagnosis ? <div className="text-muted">诊断：{i.diagnosis.text}<span className="num ml-1 text-faint">（把握 {Math.round(i.diagnosis.confidence * 100)}%）</span></div>
             : i.diagnosis_error && <div className="text-faint">没有诊断：{i.diagnosis_error}</div>}
-          {i.actions.map((a, k) => (
-            <div key={k} className={a.ok ? "text-green" : a.forbidden ? "text-red" : "text-faint"}>
-              {a.ok ? "✓" : a.skipped ? "⏭" : "✗"} <code>{a.label}</code> {a.result} <span className="num text-faint">{ago(a.ts)}</span>
-            </div>
-          ))}
+          {i.actions.map((a, k) => {
+            const v = actionView(a);
+            return (
+              <div key={k} className={v.tone}>
+                {v.mark} <code>{a.label}</code> {v.text} <span className="num text-faint">{ago(a.ts)}</span>
+              </div>
+            );
+          })}
           {!!i.manual_steps.length && (
             <ol className="list-decimal pl-4 text-ink">{i.manual_steps.map((s, k) => <li key={k}>{s}</li>)}</ol>
           )}
