@@ -213,6 +213,44 @@ function reconnect() {
   source = es;
 }
 
+// Coming back to the app. iOS suspends a Home Screen app (and a background Safari tab) and drops its
+// sockets; after a network change (Wi-Fi to cellular, Tailscale reconnecting) the old connection can
+// even look open while nothing arrives, and the server's ": ping" heartbeats never reach this code.
+// So after a real absence, check the login first (session.ts reloads if it expired), then always
+// open a fresh stream: the server sends every topic's snapshot at once. This also clears a stream
+// that gave up while the login looked expired but the reload was held back (once a minute).
+const RESUME_AFTER = 30_000;
+let hiddenAt = 0;
+async function resume() {
+  if (await checkSession()) return; // the session is gone: the page is reloading
+  clearTimeout(retryTimer);
+  retryTimer = 0;
+  retryDelay = 1000;
+  sessionExpired = false;
+  if (checkingClosed) return; // retryClosed is waiting on the same check and reconnects itself
+  source?.close();
+  source = null;
+  topicsKey = "";
+  if (status === "live") {
+    status = "connecting";
+    emit();
+  }
+  reconnect();
+}
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      hiddenAt = Date.now();
+    } else if (hiddenAt && Date.now() - hiddenAt >= RESUME_AFTER) {
+      hiddenAt = 0;
+      void resume();
+    }
+  });
+  // Back from the back/forward cache, or the network is back: the old connection is not to be trusted.
+  window.addEventListener("pageshow", (e) => e.persisted && void resume());
+  window.addEventListener("online", () => void resume());
+}
+
 let pending = 0;
 function schedule() {
   // Several components mount in the same tick: open one connection for all of them.
