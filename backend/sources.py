@@ -302,6 +302,9 @@ def ny_midnight_epoch(day):
     return int(datetime.datetime.combine(day, datetime.time(5), tzinfo=datetime.timezone.utc).timestamp())
 
 
+QUOTA_ORDER = ("claude", "codex", "antigravity")  # the quota card lists these first, in this order; other tools follow by name
+
+
 def load_ai():
     today = ny_today()
     days = [(today - datetime.timedelta(days=i)).isoformat() for i in range(29, -1, -1)]
@@ -398,7 +401,7 @@ def load_ai():
             "models": sorted(({**x, "usd": rnd(x["usd"])} for x in models.values()), key=lambda x: -x["usd"]),
             "unpriced": unpriced, "activity": act,
             "projects": [{"project": x["project"], "usd": rnd(x["usd"]), "nodes": sorted(x["nodes"])} for x in top],
-            "limits": [{**v, "at": int(v["at"])} for _, v in sorted(limits.items())],
+            "limits": [{**v, "at": int(v["at"])} for _, v in sorted(limits.items(), key=lambda kv: (QUOTA_ORDER.index(kv[0]) if kv[0] in QUOTA_ORDER else len(QUOTA_ORDER), kv[0]))],
             "orca": sorted(orca.values(), key=lambda x: -x.get("agents", 0))}
 
 
