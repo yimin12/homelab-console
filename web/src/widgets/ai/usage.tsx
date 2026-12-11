@@ -212,6 +212,9 @@ export function ActivityCard({ d }: { d: AiTopic }) {
   );
 }
 
+const TOOL_NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+const toolName = (tool: string) => TOOL_NAMES[tool] ?? tool;
+
 function QuotaBar({ used }: { used: number }) {
   const f = Math.min(1, used / 100);
   const color = f >= 0.8 ? "var(--color-red)" : f >= 0.5 ? "var(--color-amber)" : "var(--color-violet)";
@@ -232,9 +235,9 @@ export function QuotaCard({ d }: { d: AiTopic }) {
       {d.limits.length === 0 && <div className="text-[12px] text-faint">$ 还没有读到额度（需要状态栏上报）</div>}
       <div className="flex flex-col gap-3">
         {d.limits.map((l) => (
-          <div key={l.tool} className="inner px-3 py-2.5" title={`${l.tool === "claude" ? "Claude" : "Codex"}：${l.node} 上 ${ago(l.at)}读取`}>
+          <div key={l.tool} className="inner px-3 py-2.5" title={`${toolName(l.tool)}：${l.node} 上 ${ago(l.at)}读取`}>
             <div className="mb-2 flex items-baseline justify-between">
-              <span className="text-[14px] text-blue">{l.tool === "claude" ? "Claude" : "Codex"}</span>
+              <span className="text-[14px] text-blue">{toolName(l.tool)}</span>
               <span className="num text-[10px] text-faint">{l.node} · {ago(l.at)}</span>
             </div>
             {(["5h", "week"] as const).map((k) => {

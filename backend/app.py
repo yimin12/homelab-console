@@ -4,6 +4,8 @@
   GET /api/whoami                the signed-in user (from Authentik's headers)
   GET /api/admin                 admin mode: is the gate on, may this user unlock, is it unlocked
   POST /api/admin/unlock         {"password": ...} -> admin cookie (finance pages); /api/admin/lock
+  POST /api/admin/passkey/options, /api/admin/passkey/unlock   the same cookie with a passkey
+  POST /api/admin/passkey/register-options {"password": ...}, /api/admin/passkey/register   add one
   GET /api/topic/<name>          one snapshot, e.g. /api/topic/me
   GET /api/stream?topics=a,b     server-sent events: the current snapshot of each topic at once,
                                  then a new event whenever a topic's data changes
@@ -22,7 +24,7 @@ it lets through. A NetworkPolicy only admits traffic from Authentik, so the head
 from inside the cluster. DEV_NO_AUTH=1 skips the check for local development.
 
 Topics are only loaded while someone is subscribed (or a snapshot is asked for), each on its own
-interval; a topic is pushed only when its JSON changed. Python standard library only.
+interval; a topic is pushed only when its JSON changed. Python standard library, plus py_webauthn for passkeys.
 """
 import base64
 import concurrent.futures
@@ -50,6 +52,7 @@ import contrib
 import infra
 import integrations
 import manju
+import passkeys
 import repos
 import power
 import resources
@@ -72,6 +75,7 @@ GROUP_TOPICS = {"manju"}  # personal, not financial: FILES_GROUP members only, n
 # Admin mode. Financial pages (信用卡, 股票, Financial Brain/quant) are hidden until an admin (FILES_GROUP)
 # unlocks them with ADMIN_PASSWORD; no username, the Authentik login already says who it is. The
 # unlock is an HMAC-signed cookie (ADMIN_SESSION_KEY, shared by both replicas) that lasts ADMIN_TTL.
+# A passkey (passkeys.py) gives the same cookie without typing; adding one takes the password.
 # ADMIN_GATE=off turns the password step off: admins see the financial pages at once, as before.
 # Both values come from Secret dashboard/admin-gate (homelab scripts/dashboard_secrets.py); the gate
 # switch from ConfigMap dashboard/admin-gate (scripts/admin-gate.sh on|off).
@@ -93,6 +97,13 @@ def admin_token(username, exp):
     msg = f"{username}|{exp}".encode()
     sig = hmac.new(ADMIN_SESSION_KEY, msg, hashlib.sha256).digest()
     return f"{exp}.{base64.urlsafe_b64encode(sig).decode().rstrip('=')}"
+
+
+def passkey_seal(*parts):
+    """MAC for what the passkey store keeps (passkeys.py). It covers the admin password too: change the
+    password or the session key and every stored passkey and challenge is void."""
+    message = json.dumps(["passkey", ADMIN_PASSWORD, *parts]).encode()
+    return hmac.new(ADMIN_SESSION_KEY, message, hashlib.sha256).hexdigest()
 
 
 def admin_until(username, cookie_header):
@@ -124,6 +135,7 @@ HEARTBEAT = 20
 # Agent system hub (homelab develop.md 24); its API key comes from Secret dashboard/agents-hub.
 AGENTS_URL = os.environ.get("AGENTS_URL", "http://hub.agents.svc:8080")
 AGENTS_TOKEN = os.environ.get("AGENTS_TOKEN", "")
+DOCTOR_DECIDE_RE = re.compile(r"/api/doctor/approvals/([0-9]{1,9})/(approve|reject)")
 # Agent context index (homelab develop.md 30): the AI page's 上下文 card manages it through this proxy.
 CONTEXT_URL = os.environ.get("CONTEXT_URL", "http://api.context.svc:8080")
 CONTEXT_TOKEN = os.environ.get("CONTEXT_TOKEN", "")
@@ -662,6 +674,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.redirect(brokers.robinhood_return(query))
         if path == "/api/brokers/snaptrade/return":  # after SnapTrade's connection portal
             return self.redirect(brokers.back("snaptrade", brokers.snaptrade_result(query)))
+        if path == "/api/doctor":  # 基础设施 → 巡检: the homelab doctor's incidents and approvals (agents hub)
+            if not self.doctor_admin():
+                return
+            code, body, _ = agents_call("GET", "/api/doctor", user["username"])
+            return self.send(code, body)  # always JSON: the hub's answer is never served as anything else
         if path.startswith("/api/agents/tasks/"):
             rest = path[len("/api/agents/tasks/"):].split("/")
             if rest[0].isascii() and rest[0].isdigit() and rest[1:] in ([], ["report"]):
@@ -703,39 +720,97 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return (f"{ADMIN_COOKIE}={value}; Path=/api; Max-Age={max_age}; HttpOnly; Secure; "
                 "SameSite=Strict")
 
-    def admin_unlock(self, user, body):
+    def admin_ready(self):
+        """May this request try to unlock admin mode? Sends the refusal itself when not."""
         if not self.is_admin():
-            return self.send(403, '{"ok":false,"error":"只有管理员可以进入管理员模式"}'.encode())
-        if not ADMIN_GATE:
-            return self.send(200, json.dumps({"ok": True, **self.admin_state()}).encode())
-        if not (ADMIN_PASSWORD and ADMIN_SESSION_KEY):
-            return self.send(503, '{"ok":false,"error":"管理员密码还没配置"}'.encode())
-        try:
-            pw = json.loads(body or b"{}").get("password")
-        except (ValueError, AttributeError):
-            pw = None
+            self.send(403, '{"ok":false,"error":"只有管理员可以进入管理员模式"}'.encode())
+        elif not (ADMIN_PASSWORD and ADMIN_SESSION_KEY):
+            self.send(503, '{"ok":false,"error":"管理员密码还没配置"}'.encode())
+        else:
+            return True
+        return False
+
+    def password_ok(self, name, pw):
+        """Check the admin password, counting wrong ones. Sends the refusal itself when not right."""
         if not isinstance(pw, str):
-            return self.send(400, b'{"ok":false,"error":"bad body"}')
-        name = user["username"]
+            self.send(400, b'{"ok":false,"error":"bad body"}')
+            return False
         now = time.time()
         # Book the attempt as a failure before comparing, inside the lock, so parallel requests
         # cannot all pass the check at once; a right password removes it again.
         with _ADMIN_LOCK:
             fails = [t for t in _ADMIN_FAILS.get(name, []) if now - t < ADMIN_TRY_WINDOW]
-            if len(fails) >= ADMIN_TRIES:
-                _ADMIN_FAILS[name] = fails
-                return self.send(429, '{"ok":false,"error":"密码错太多次，过几分钟再试"}'.encode())
-            _ADMIN_FAILS[name] = fails + [now]
+            limited = len(fails) >= ADMIN_TRIES
+            _ADMIN_FAILS[name] = fails if limited else fails + [now]
+        if limited:
+            self.send(429, '{"ok":false,"error":"密码错太多次，过几分钟再试"}'.encode())
+            return False
         # Compare digests, so the time taken says nothing about the password's length.
-        if not hmac.compare_digest(hashlib.sha256(pw.encode()).digest(),
+        if not hmac.compare_digest(hashlib.sha256(pw.encode(errors="surrogatepass")).digest(),
                                    hashlib.sha256(ADMIN_PASSWORD.encode()).digest()):
-            return self.send(401, '{"ok":false,"error":"密码不对"}'.encode())
+            self.send(401, '{"ok":false,"error":"密码不对"}'.encode())
+            return False
         with _ADMIN_LOCK:
             _ADMIN_FAILS.pop(name, None)
-        exp = int(now) + ADMIN_TTL
+        return True
+
+    def send_unlocked(self, name):
+        exp = int(time.time()) + ADMIN_TTL
         out = {"ok": True, "gate": True, "eligible": True, "unlocked": True, "until": exp, "configured": True}
         return self.send(200, json.dumps(out).encode(),
                          cookies=[self.admin_cookie(admin_token(name, exp), ADMIN_TTL)])
+
+    def admin_unlock(self, user, body):
+        if self.is_admin() and not ADMIN_GATE:
+            return self.send(200, json.dumps({"ok": True, **self.admin_state()}).encode())
+        if not self.admin_ready():
+            return
+        try:
+            pw = json.loads(body or b"{}").get("password")
+        except (ValueError, AttributeError):
+            pw = None
+        if self.password_ok(user["username"], pw):
+            return self.send_unlocked(user["username"])
+
+    def admin_passkey(self, step, user, body):
+        if not ADMIN_GATE:  # nothing to unlock
+            return self.send(503, '{"ok":false,"error":"管理员模式没有开启密码"}'.encode())
+        if not self.admin_ready():
+            return
+        if len(body) > 16_000:  # a credential is a few KB
+            return self.send(413, b'{"ok":false,"error":"bad length"}')
+        try:
+            data = json.loads(body or b"{}")
+        except (ValueError, RecursionError):
+            data = None
+        if not isinstance(data, dict):
+            return self.send(400, b'{"ok":false,"error":"bad body"}')
+        name = user["username"]
+        try:
+            if step == "options":
+                options = passkeys.login_options(passkey_seal, name)
+                return self.send(200, json.dumps({"ok": True, "options": options}).encode())
+            if step == "unlock":
+                if passkeys.check_login(passkey_seal, name, data.get("credential")):
+                    print(f"admin mode: {name!r} unlocked with a passkey", flush=True)
+                    return self.send_unlocked(name)
+                return self.send(401, '{"ok":false,"error":"passkey 验证没通过"}'.encode())
+            if step == "register-options":
+                if not self.password_ok(name, data.get("password")):
+                    return
+                options = passkeys.register_options(passkey_seal, name)
+                return self.send(200, json.dumps({"ok": True, "options": options}).encode())
+            if step == "register":
+                if self.finance_until() <= 0:  # the password was just checked, and unlocked this browser
+                    return self.send(401, '{"ok":false,"error":"需要先输入管理员密码"}'.encode())
+                if passkeys.register(passkey_seal, name, data.get("credential")):
+                    print(f"admin mode: passkey added for {name!r}", flush=True)
+                    return self.send(200, b'{"ok":true}')
+                return self.send(400, '{"ok":false,"error":"passkey 没有添加成功"}'.encode())
+        except passkeys.Unavailable as e:
+            print(f"admin mode: passkeys unavailable: {e}", flush=True)
+            return self.send(503, '{"ok":false,"error":"passkey 暂时用不了，请用密码"}'.encode())
+        return self.send(404, b'{"error":"not found"}')
 
     def files_admin(self):
         """Every machine's home directory is behind the 文件 page: admins only, not just any Authentik
@@ -751,6 +826,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.is_admin():
             return True
         self.send(403, '{"ok":false,"error":"只有管理员可以管理 agent 上下文"}'.encode())
+        return False
+
+    def doctor_admin(self):
+        """The homelab doctor shows cluster internals and can approve actions on it: admins only."""
+        if self.is_admin():
+            return True
+        self.send(403, '{"ok":false,"error":"只有管理员可以查看巡检"}'.encode())
         return False
 
     def files_proxy(self, sub, query, user):
@@ -1004,6 +1086,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(n)
         if path == "/api/admin/unlock":
             return self.admin_unlock(user, body)
+        if path.startswith("/api/admin/passkey/"):
+            return self.admin_passkey(path[len("/api/admin/passkey/"):], user, body)
         if path == "/api/admin/lock":
             return self.send(200, b'{"ok":true}', cookies=[self.admin_cookie("", 0)])
         if path == "/api/cards/usage":  # 信用卡 page: record a benefit usage in Financial Brain (admin mode)
@@ -1088,6 +1172,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not self.files_admin():
                 return
             return self.files_call("POST", path[len("/api/files"):], "", user, body, len(body))
+        m = DOCTOR_DECIDE_RE.fullmatch(path)
+        if m:
+            # 巡检: approve or reject one action the doctor proposed. A write on the cluster's behalf, so admin
+            # mode as well (like the financial and context writes). The operator comes from Authentik, never
+            # the body; only the action's hash passes on (the hub binds the approval to it).
+            if not self.doctor_admin() or not self.finance_admin():
+                return
+            try:
+                payload = json.loads(body or b"{}")
+            except ValueError:
+                return self.send(400, b'{"ok":false,"error":"bad body"}')
+            h = payload.get("hash") if isinstance(payload, dict) else None
+            if m.group(2) == "approve" and not (isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h)):
+                return self.send(400, '{"ok":false,"error":"缺少动作的 hash"}'.encode())
+            out = {"operator": user["username"]}
+            if isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h):
+                out["hash"] = h
+            code, resp, _ = agents_call("POST", f"/api/doctor/approvals/{m.group(1)}/{m.group(2)}", user["username"],
+                                        json.dumps(out).encode())
+            return self.send(code, resp)
         target = None
         if path == "/api/agents/messages":
             target = "/api/messages"
@@ -1187,6 +1291,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 64  # the default 5 resets connections when a page's requests arrive together
 
 
 mimetypes.add_type("application/manifest+json", ".webmanifest")
@@ -1200,4 +1305,5 @@ if __name__ == "__main__":
     if ADMIN_GATE and not (ADMIN_PASSWORD and ADMIN_SESSION_KEY):
         print("admin mode: ADMIN_PASSWORD or ADMIN_SESSION_KEY missing, financial pages stay locked", flush=True)
     print(f"homelab-dashboard on :{port} (static {os.path.realpath(STATIC)})", flush=True)
+    threading.stack_size(16 << 20)  # the image's threads get 1 MiB: deeply nested JSON in a request must not overflow the C stack
     Server(("0.0.0.0", port), Handler).serve_forever()

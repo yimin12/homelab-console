@@ -1,0 +1,3 @@
+# Direct dependencies of the backend. After a change:
+#   uv pip compile --python-version 3.13 --universal --generate-hashes backend/requirements.in -o backend/requirements.txt
+webauthn==3.0.1

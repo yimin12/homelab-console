@@ -1,7 +1,7 @@
 # homelab-dashboard
 
 Self-built dashboard for the homelab, replacing Homarr. React 19 + Motion + Tailwind on the front, a
-Python standard-library API on the back, one image. Deployment, DNS and SSO live in the homelab
+Python standard-library API (plus py_webauthn for passkeys) on the back, one image. Deployment, DNS and SSO live in the homelab
 repo (`k3s/platform/84-dashboard.yaml`, develop.md section 23).
 
 ## Layout
@@ -50,6 +50,15 @@ lock in another tab takes effect. Locking clears the financial topics from the b
 without it the financial pages stay locked. `scripts/admin-gate.sh off|on|status` turns the password
 step off or on (ConfigMap `admin-gate`, `ADMIN_GATE`); off means admins see them at once, as before.
 Wrong passwords: 5 per user per 5 min per replica.
+**Passkey** (`backend/passkeys.py`, py_webauthn from `backend/requirements.txt`): after typing the password
+once, the dialog adds a passkey (Google Password Manager, iCloud Keychain, security key); from then on it asks
+for the passkey as soon as it opens, and the password stays as the other way in. User verification (fingerprint,
+face or screen lock) is required, a challenge works once, and adding a passkey always takes the password.
+Public keys and challenges are in filehub's state database (`passkey_store.py`; only dashboard pods reach
+filehub), so with filehub down only the password works. Changing the admin password or session key voids every
+passkey (they stop working; they would work again only if both the old password and the old session key came
+back): that is how to revoke a lost one. filehub only stores: keys and challenges carry a MAC
+the dashboard checks, so writing that database adds no way in. The iPhone app (WKWebView) has no passkeys. `PASSKEY_RP_ID` / `PASSKEY_ORIGIN` default to `home.dev.example.com`.
 
 **Cache first.** Every topic snapshot is also kept in `localStorage` (`topic:<build>:<name>`,
 written at most every 2 s), so a reload paints the last known data at once and the stream replaces
@@ -125,7 +134,7 @@ no tab or an unknown tab resolves to its first tab in the current history entry.
 | 信用卡 `/cards` | 总览 `overview` · 卡片权益 `benefits` · 消费提醒 `alerts` |
 | 消费建议 `/spend` | 建议 `advice` · 预算 `budget` · 按月 `monthly` |
 | 股票 `/stocks` | 总览 `overview` · 持仓 `holdings` · 账户 `accounts` |
-| 基础设施 `/infra` | Proxmox `proxmox` · Kubernetes `kubernetes` · 存储 `storage` · 健康 `health` |
+| 基础设施 `/infra` | Proxmox `proxmox` · Kubernetes `kubernetes` · 存储 `storage` · 健康 `health` · 巡检 `doctor`（管理员；homelab doctor 的事件与审批，`GET /api/doctor`，批准/拒绝需管理员模式） |
 | AI · Agents `/ai` | 指挥 `command` · 进行中 `running` · 用量 `usage` · 开发 `dev` · 上下文 `context` (admins group) |
 | 代码 `/code` | 贡献 `contributions` · 流水线 `pipeline` |
 
@@ -151,7 +160,7 @@ time since the last event, the clock and the user.
 ```bash
 cd backend && DEV_NO_AUTH=1 PORT=18931 python3 app.py     # API on :18931, no auth
 cd web && pnpm install && pnpm dev                       # Vite on :5173, proxies /api
-python3 -m unittest discover -s backend -p "test_*.py"   # backend tests
+uv run --no-project --python 3.13 --with-requirements backend/requirements.txt python -m unittest discover -s backend -p "test_*.py"   # backend tests
 cd web && pnpm test                                      # web unit tests (node --test, e.g. the 上下文 list layout)
 ```
 
