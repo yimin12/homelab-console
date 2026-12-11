@@ -54,16 +54,10 @@ def _same(mac, expected):
 
 
 def _keys(seal, user):
-    """This user's passkeys whose MAC holds. Others (an older password, or not written by us) are removed,
-    so that going back to an old password does not bring a revoked passkey back."""
-    good = []
-    for k in _store("list", user)["keys"]:
-        if _same(k["mac"], seal("key", user, k["id"], k["public_key"])):
-            good.append(k)
-        else:
-            print(f"admin mode: removing a retired passkey of {user!r}", flush=True)
-            _store("remove", user, id=k["id"])
-    return good
+    """This user's passkeys whose MAC holds. The others (from an older password or session key, or not
+    written by us) are skipped, not deleted: during a rollout the replicas hold different secrets for a
+    moment, and one must not erase what another just added."""
+    return [k for k in _store("list", user)["keys"] if _same(k["mac"], seal("key", user, k["id"], k["public_key"]))]
 
 
 def _descriptors(keys):
@@ -82,12 +76,14 @@ def _take_challenge(seal, user, purpose, credential):
     """The challenge the browser signed, if we made it for this user and purpose, it is recent, and nobody
     used it yet (the store's part)."""
     try:
-        data = json.loads(base64url_to_bytes(credential["response"]["clientDataJSON"]))
-        challenge = data["challenge"]
+        sent = credential["response"]["clientDataJSON"]
+        if not isinstance(sent, str) or len(sent) > 4096:  # a real one is under 1 KiB
+            return None
+        challenge = json.loads(base64url_to_bytes(sent))["challenge"]
         if not isinstance(challenge, str) or not 0 < len(challenge) <= 128:
             return None
         raw = base64url_to_bytes(challenge)
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, RecursionError):
         return None
     head, mac = raw[:32], raw[32:]
     if not _same(mac.hex(), seal(purpose, user, head.hex())):
@@ -123,7 +119,10 @@ def check_login(seal, user, credential):
     except Exception as e:  # noqa: BLE001 - any failure to verify means no
         print(f"admin mode: passkey refused for {user!r}: {type(e).__name__}", flush=True)
         return False
-    _store("used", user, id=key["id"], sign_count=got.new_sign_count)
+    try:
+        _store("used", user, id=key["id"], sign_count=got.new_sign_count)
+    except Unavailable as e:  # the touch was good; a stale counter only weakens clone detection
+        print(f"admin mode: passkey counter not saved: {e}", flush=True)
     return True
 
 

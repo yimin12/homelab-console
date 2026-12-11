@@ -44,7 +44,7 @@ export function AdminDialog() {
     if (!msg || ctl !== sheet.current) return; // dismissed: the same options still work for the button
     setErr(msg);
     const next = await passkeyOptions(); // that challenge is spent
-    if (mine === round.current) setPasskey(next.options);
+    if (mine === round.current && next.options) setPasskey(next.options); // a failed refetch keeps the old ones
   };
 
   useEffect(() => {
@@ -166,14 +166,14 @@ export function AdminDialog() {
                     <>
                       <p className="text-[12.5px] text-muted">信用卡、Financial Brain 这些财务信息只在管理员模式下显示。</p>
                       {passkey && (
-                        <button type="button" onClick={() => signIn(passkey)} className={`h-11 ${primary}`}>用 passkey 解锁</button>
+                        <button type="button" onClick={() => signIn(passkey)} disabled={busy} className={`h-11 ${primary}`}>用 passkey 解锁</button>
                       )}
                       <input type="password" autoFocus autoComplete="current-password" aria-label="管理员密码" placeholder={passkey ? "或者输入管理员密码" : "管理员密码"}
                         value={pw} onChange={(e) => { touched.current = true; setPw(e.target.value); }}
                         className="h-11 rounded-md border border-line bg-white/[0.04] px-3 text-[14px] text-ink outline-none placeholder:text-faint focus:border-violet/60" />
                       {passkeySupported() && (
                         <label className="flex items-center gap-2 text-[12.5px] text-muted">
-                          <input type="checkbox" checked={add} onChange={(e) => { touched.current = true; setChoice(e.target.checked); }} className="accent-violet" />
+                          <input type="checkbox" checked={add} disabled={busy} onChange={(e) => { touched.current = true; setChoice(e.target.checked); }} className="accent-violet" />
                           解锁后添加 passkey
                         </label>
                       )}

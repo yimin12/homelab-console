@@ -56,7 +56,8 @@ for the passkey as soon as it opens, and the password stays as the other way in.
 face or screen lock) is required, a challenge works once, and adding a passkey always takes the password.
 Public keys and challenges are in filehub's state database (`passkey_store.py`; only dashboard pods reach
 filehub), so with filehub down only the password works. Changing the admin password or session key voids every
-passkey, for good: that is how to revoke a lost one. filehub only stores: keys and challenges carry a MAC
+passkey (they stop working; they would work again only if both the old password and the old session key came
+back): that is how to revoke a lost one. filehub only stores: keys and challenges carry a MAC
 the dashboard checks, so writing that database adds no way in. The iPhone app (WKWebView) has no passkeys. `PASSKEY_RP_ID` / `PASSKEY_ORIGIN` default to `home.dev.example.com`.
 
 **Cache first.** Every topic snapshot is also kept in `localStorage` (`topic:<build>:<name>`,

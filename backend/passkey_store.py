@@ -2,10 +2,11 @@
 store both dashboard replicas reach (NetworkPolicy and AuthorizationPolicy `filehub` admit only the
 dashboard pods). Only public keys and one-time challenges live here; the dashboard does every check
 (passkeys.py). filehub serves these as POST /passkeys/<op>; the browser has no route to them."""
+import hashlib
 import time
 
 CHALLENGE_TTL = 300
-MAX_CHALLENGES = 5  # open ones per user and purpose
+MAX_CHALLENGES = 20  # open ones per user and purpose (the flood limit; a dialog opened a few times must not push a live one out)
 MAX_KEYS = 10  # per user; the oldest goes first
 
 
@@ -30,23 +31,26 @@ def handle(db, lock, op, body):
             raise ValueError("bad request")
         return value
 
+    def digest(name):  # challenges are kept hashed: reading this table gives nothing to sign
+        return hashlib.sha256(text(name).encode()).hexdigest()
+
     user, now = text("user"), int(time.time())
     with lock:
         if op == "list":
             rows = db.execute("SELECT id, public_key, sign_count, mac FROM passkeys WHERE user=?", (user,)).fetchall()
             return 200, {"ok": True, "keys": [dict(zip(("id", "public_key", "sign_count", "mac"), r)) for r in rows]}
         if op == "challenge":
-            purpose, challenge = text("purpose"), text("challenge")
+            purpose = text("purpose")
             db.execute("DELETE FROM passkey_challenges WHERE expires<=?", (now,))
             db.execute("INSERT INTO passkey_challenges(challenge,user,purpose,expires) VALUES(?,?,?,?)",
-                       (challenge, user, purpose, now + CHALLENGE_TTL))
+                       (digest("challenge"), user, purpose, now + CHALLENGE_TTL))
             db.execute("DELETE FROM passkey_challenges WHERE user=? AND purpose=? AND rowid NOT IN (SELECT rowid FROM"
                        " passkey_challenges WHERE user=? AND purpose=? ORDER BY rowid DESC LIMIT ?)",
                        (user, purpose, user, purpose, MAX_CHALLENGES))
             return 200, {"ok": True}
         if op == "consume":  # one statement: of two requests with the same challenge only one gets it
             cur = db.execute("DELETE FROM passkey_challenges WHERE challenge=? AND user=? AND purpose=? AND expires>?",
-                             (text("challenge"), user, text("purpose"), now))
+                             (digest("challenge"), user, text("purpose"), now))
             return 200, {"ok": cur.rowcount == 1}
         if op == "add":
             key_id = text("id")
@@ -58,11 +62,8 @@ def handle(db, lock, op, body):
             db.execute("DELETE FROM passkeys WHERE user=? AND rowid NOT IN"
                        " (SELECT rowid FROM passkeys WHERE user=? ORDER BY rowid DESC LIMIT ?)", (user, user, MAX_KEYS))
             return 200, {"ok": True}
-        if op == "remove":
-            db.execute("DELETE FROM passkeys WHERE id=? AND user=?", (text("id"), user))
-            return 200, {"ok": True}
         if op == "used":
-            db.execute("UPDATE passkeys SET sign_count=?, last_used=? WHERE id=? AND user=?",
+            db.execute("UPDATE passkeys SET sign_count=MAX(sign_count, ?), last_used=? WHERE id=? AND user=?",  # never back
                        (count(), now, text("id"), user))
             return 200, {"ok": True}
     return 404, {"ok": False, "error": "not found"}

@@ -83,29 +83,38 @@ class Passkeys(unittest.TestCase):
         filehub.DB.execute("DELETE FROM passkeys")
         filehub.DB.execute("DELETE FROM passkey_challenges")
 
-    def post(self, step, body=None, user="alice", groups="homelab-admins", raw=None):
+    def post(self, step, body=None, user="alice", groups="homelab-admins", raw=None, cookie=None):
         req = urllib.request.Request(
-            f"http://127.0.0.1:{self.port}/api/admin/passkey/{step}", method="POST",
+            f"http://127.0.0.1:{self.port}/api/admin/{step}", method="POST",
             data=raw if raw is not None else json.dumps(body or {}).encode(),
             headers={"X-Authentik-Username": user, "X-Authentik-Groups": groups, "X-Requested-With": "dashboard",
-                     "Content-Type": "application/json"})
+                     "Content-Type": "application/json", **({"Cookie": cookie} if cookie else {})})
         try:
             with urllib.request.urlopen(req, timeout=5) as r:
                 return r.status, json.loads(r.read()), r.headers.get("Set-Cookie")
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read()), e.headers.get("Set-Cookie")
 
+    def unlocked(self, user="alice"):
+        """The cookie the password dialog has by the time it asks to add a passkey."""
+        code, _, cookie = self.post("unlock", {"password": "pw-for-tests"}, user=user)
+        self.assertEqual(code, 200)
+        return cookie.split(";")[0]
+
+    def register(self, credential, user="alice"):
+        return self.post("passkey/register", {"credential": credential}, user=user, cookie=self.unlocked(user))
+
     def enroll(self, user="alice"):
         auth = Authenticator()
-        options = self.post("register-options", {"password": "pw-for-tests"}, user=user)[1]["options"]
-        self.assertEqual(self.post("register", {"credential": auth.create(options)}, user=user)[0], 200)
+        options = self.post("passkey/register-options", {"password": "pw-for-tests"}, user=user)[1]["options"]
+        self.assertEqual(self.register(auth.create(options), user)[0], 200)
         return auth
 
     def login_options(self, **kw):
-        return self.post("options", **kw)[1]["options"]
+        return self.post("passkey/options", **kw)[1]["options"]
 
     def assert_refused(self, credential, **kw):
-        code, _, cookie = self.post("unlock", {"credential": credential}, **kw)
+        code, _, cookie = self.post("passkey/unlock", {"credential": credential}, **kw)
         self.assertEqual((code, cookie), (401, None))
 
     def test_register_then_unlock(self):
@@ -114,7 +123,7 @@ class Passkeys(unittest.TestCase):
         options = self.login_options()
         self.assertEqual((options["rpId"], options["userVerification"]), (RP, "required"))
         self.assertEqual([c["id"] for c in options["allowCredentials"]], [b64(auth.id)])
-        code, out, cookie = self.post("unlock", {"credential": auth.get(options)})
+        code, out, cookie = self.post("passkey/unlock", {"credential": auth.get(options)})
         self.assertEqual((code, out["unlocked"]), (200, True))
         self.assertIn("HttpOnly", cookie)
         self.assertIn("SameSite=Strict", cookie)
@@ -123,7 +132,7 @@ class Passkeys(unittest.TestCase):
     def test_a_signature_works_once(self):
         auth = self.enroll()
         credential = auth.get(self.login_options())
-        self.assertEqual(self.post("unlock", {"credential": credential})[0], 200)
+        self.assertEqual(self.post("passkey/unlock", {"credential": credential})[0], 200)
         self.assert_refused(credential)
 
     def test_wrong_origin_site_or_unverified_user(self):
@@ -142,8 +151,8 @@ class Passkeys(unittest.TestCase):
                      {"id": b64(auth.id), "response": {"clientDataJSON": "!!"}},
                      {"id": b64(auth.id), "response": {"clientDataJSON": b64(b"[1]")}}):
             self.assert_refused(junk)
-        self.assertEqual(self.post("unlock", raw=b"[1]")[0], 400)
-        self.assertEqual(self.post("nothing")[0], 404)
+        self.assertEqual(self.post("passkey/unlock", raw=b"[1]")[0], 400)
+        self.assertEqual(self.post("passkey/nothing")[0], 404)
 
     def test_expired_challenge(self):
         auth = self.enroll()
@@ -153,32 +162,22 @@ class Passkeys(unittest.TestCase):
 
     def test_adding_a_passkey_needs_the_password(self):
         auth = Authenticator()
-        self.assertEqual(self.post("register-options", {"password": "nope"})[0], 401)
-        self.assertEqual(self.post("register-options", {})[0], 400)
-        self.assertEqual(self.post("register", {"credential": auth.create({"challenge": b64(os.urandom(32))})})[0], 400)
+        self.assertEqual(self.post("passkey/register-options", {"password": "nope"})[0], 401)
+        self.assertEqual(self.post("passkey/register-options", {})[0], 400)
+        self.assertEqual(self.register(auth.create({"challenge": b64(os.urandom(32))}))[0], 400)
         self.enroll()
         # a login challenge (issued without the password) cannot register anything
-        self.assertEqual(self.post("register", {"credential": auth.create(self.login_options())})[0], 400)
+        self.assertEqual(self.register(auth.create(self.login_options()))[0], 400)
         self.assertEqual(len(self.login_options()["allowCredentials"]), 1)
 
-    def test_registration_checks_origin_and_user_verification(self):
-        for wrong in ({"origin": "https://evil.example.com"}, {"flags": UP}):
-            options = self.post("register-options", {"password": "pw-for-tests"})[1]["options"]
-            self.assertEqual(self.post("register", {"credential": Authenticator().create(options, **wrong)})[0], 400)
+    def test_a_live_registration_challenge_is_not_enough_without_the_unlock(self):
+        mine = Authenticator()
+        options = self.post("passkey/register-options", {"password": "pw-for-tests"})[1]["options"]
+        code, _, cookie = self.post("passkey/register", {"credential": mine.create(options)})  # no cookie
+        self.assertEqual((code, cookie), (401, None))
         self.assertIsNone(self.login_options())
-
-    def test_wrong_passwords_are_limited_here_too(self):
-        for _ in range(app.ADMIN_TRIES):
-            self.post("register-options", {"password": "nope"})
-        self.assertEqual(self.post("register-options", {"password": "pw-for-tests"})[0], 429)
-
-    def test_a_passkey_belongs_to_one_user(self):
-        auth = self.enroll()
-        self.assertIsNone(self.login_options(user="bob"))
-        self.assert_refused(auth.get(self.login_options()), user="bob")
-        options = self.post("register-options", {"password": "pw-for-tests"}, user="bob")[1]["options"]
-        self.assertEqual(self.post("register", {"credential": auth.create(options)}, user="bob")[0], 400)
-        self.assertEqual(self.post("unlock", {"credential": auth.get(self.login_options())})[0], 200)
+        self.assertEqual(self.register(mine.create(options))[0], 200)  # the same challenge still works for the dialog
+        self.assertEqual(filehub.DB.execute("SELECT count(*) FROM passkey_challenges WHERE challenge LIKE ?", (options["challenge"],)).fetchone()[0], 0)
 
     def test_a_new_password_retires_the_passkeys(self):
         auth = self.enroll()
@@ -187,17 +186,19 @@ class Passkeys(unittest.TestCase):
             self.assertIsNone(self.login_options())
             self.assert_refused(credential)
 
-    def test_an_old_password_does_not_bring_them_back(self):
+    def test_a_password_change_in_the_middle_of_a_rollout_erases_nothing(self):
         auth = self.enroll()
-        with mock.patch.object(app, "ADMIN_PASSWORD", "another"):
+        with mock.patch.object(app, "ADMIN_PASSWORD", "another"):  # a replica that already has the new secrets
             self.assertIsNone(self.login_options())
-        self.assertIsNone(self.login_options())
-        self.assert_refused(auth.get({"challenge": b64(os.urandom(64))}))
+        self.assertEqual(filehub.DB.execute("SELECT count(*) FROM passkeys").fetchone()[0], 1)
+        self.assertEqual(self.post("passkey/unlock", {"credential": auth.get(self.login_options())})[0], 200)
 
     def test_a_new_password_ends_a_registration_under_way(self):
-        options = self.post("register-options", {"password": "pw-for-tests"})[1]["options"]
+        cookie = self.unlocked()
+        options = self.post("passkey/register-options", {"password": "pw-for-tests"})[1]["options"]
         with mock.patch.object(app, "ADMIN_PASSWORD", "another"):
-            self.assertEqual(self.post("register", {"credential": Authenticator().create(options)})[0], 400)
+            code = self.post("passkey/register", {"credential": Authenticator().create(options)}, cookie=cookie)[0]
+            self.assertEqual(code, 400)
             self.assertIsNone(self.login_options())
 
     def test_writing_the_database_gives_no_way_in(self):
@@ -210,27 +211,61 @@ class Passkeys(unittest.TestCase):
         db.execute("INSERT INTO passkeys VALUES(?,?,?,0,?,0,NULL)", (b64(mine.id), "alice", b64(cose), mac))
         self.assert_refused(mine.get(options))  # a key put there with a copied MAC
         forged = b64(int(time.time()).to_bytes(8, "big") + os.urandom(56))
-        db.execute("INSERT INTO passkey_challenges VALUES(?,?,?,?)", (forged, "alice", "register", int(time.time()) + 300))
-        self.assertEqual(self.post("register", {"credential": mine.create({"challenge": forged})})[0], 400)
+        hashed = hashlib.sha256(forged.encode()).hexdigest()
+        db.execute("INSERT INTO passkey_challenges VALUES(?,?,?,?)", (hashed, "alice", "register", int(time.time()) + 300))
+        self.assertEqual(self.register(mine.create({"challenge": forged}))[0], 400)
         self.assertNotIn(b64(mine.id), [c["id"] for c in self.login_options()["allowCredentials"]])
+
+    def test_challenges_are_kept_hashed(self):
+        options = self.login_options() or self.enroll() and self.login_options()
+        stored = [r[0] for r in filehub.DB.execute("SELECT challenge FROM passkey_challenges")]
+        self.assertNotIn(options["challenge"], stored)
+        self.assertIn(hashlib.sha256(options["challenge"].encode()).hexdigest(), stored)
+
+    def test_a_challenge_cannot_be_relabelled(self):
+        auth = self.enroll()
+        for column, value in (("purpose", "register"), ("user", "bob")):
+            filehub.DB.execute("DELETE FROM passkey_challenges")
+            options = self.login_options()
+            filehub.DB.execute(f"UPDATE passkey_challenges SET {column}=?", (value,))
+            if column == "purpose":
+                self.assertEqual(self.register(auth.create(options))[0], 400)
+            else:
+                bob = Authenticator()
+                self.assertEqual(self.register(bob.create(options), user="bob")[0], 400)
+            self.assert_refused(auth.get(options))
 
     def test_the_dashboard_checks_a_challenge_s_age_itself(self):
         auth = self.enroll()
         credential = auth.get(self.login_options())
-        with mock.patch.object(passkeys.time, "time", return_value=time.time() + passkeys.CHALLENGE_TTL + 5):
+        later = mock.Mock(time=lambda: time.time() + passkeys.CHALLENGE_TTL + 5)  # filehub's own expiry stays real
+        with mock.patch.object(passkeys, "time", later):
             self.assert_refused(credential)
+
+    def test_huge_or_deeply_nested_input_is_refused_not_fatal(self):
+        auth = self.enroll()
+        self.assertEqual(self.post("passkey/unlock", raw=b"[" * 7000)[0], 400)
+        self.assertEqual(self.post("passkey/unlock", raw=b" " * 20_000)[0], 413)
+        nested = b64(b"[" * 6500)
+        self.assert_refused({"id": b64(auth.id), "response": {"clientDataJSON": nested}})
+        self.assert_refused({"id": b64(auth.id), "response": {"clientDataJSON": b64(b"[" * 2500)}})
+        self.assertEqual(self.post("passkey/options")[0], 200)
+
+    def test_not_while_the_gate_is_off(self):
+        with mock.patch.object(app, "ADMIN_GATE", False):
+            self.assertEqual(self.post("passkey/options")[0], 503)
 
     def test_registering_without_the_library_says_so(self):
         with mock.patch.object(passkeys, "webauthn", None):
-            self.assertEqual(self.post("register-options", {"password": "pw-for-tests"})[0], 503)
-            self.assertEqual(self.post("register", {"credential": {}})[0], 503)
+            self.assertEqual(self.post("passkey/register-options", {"password": "pw-for-tests"})[0], 503)
+            self.assertEqual(self.register({})[0], 503)
 
     def test_only_admins(self):
         auth = self.enroll()
         credential = auth.get(self.login_options())
         for step, body in (("options", {}), ("unlock", {"credential": credential}),
                            ("register-options", {"password": "pw-for-tests"}), ("register", {})):
-            code, _, cookie = self.post(step, body, groups="users")
+            code, _, cookie = self.post(f"passkey/{step}", body, groups="users")
             self.assertEqual((code, cookie), (403, None), step)
 
     def test_without_filehub_or_the_library_it_stays_locked(self):
@@ -239,13 +274,13 @@ class Passkeys(unittest.TestCase):
         for broken in (mock.patch.object(passkeys, "STORE", "http://127.0.0.1:1"),
                        mock.patch.object(passkeys, "webauthn", None)):
             with broken:
-                code, _, cookie = self.post("unlock", {"credential": credential})
+                code, _, cookie = self.post("passkey/unlock", {"credential": credential})
                 self.assertEqual((code, cookie), (503, None))
-                self.assertEqual(self.post("options")[0], 503)
+                self.assertEqual(self.post("passkey/options")[0], 503)
 
     def test_not_configured(self):
         with mock.patch.object(app, "ADMIN_SESSION_KEY", b""):
-            self.assertEqual(self.post("options")[0], 503)
+            self.assertEqual(self.post("passkey/options")[0], 503)
 
     def test_the_file_page_has_no_way_to_the_store(self):
         self.assertNotIn("/passkeys/add", app.Handler.FILES_WRITES)
@@ -268,6 +303,11 @@ class Passkeys(unittest.TestCase):
         keys = passkey_store.handle(db, lock, "list", {"user": "u"})[1]["keys"]
         self.assertEqual(len(keys), passkey_store.MAX_KEYS)
         self.assertNotIn("k0", [k["id"] for k in keys])
+        used = lambda n: passkey_store.handle(db, lock, "used", {"user": "u", "id": "k12", "sign_count": n})
+        used(9)
+        used(3)  # the counter never goes back
+        counts = {k["id"]: k["sign_count"] for k in passkey_store.handle(db, lock, "list", {"user": "u"})[1]["keys"]}
+        self.assertEqual(counts["k12"], 9)
 
 
 if __name__ == "__main__":

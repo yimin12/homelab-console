@@ -740,7 +740,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send(429, '{"ok":false,"error":"密码错太多次，过几分钟再试"}'.encode())
             return False
         # Compare digests, so the time taken says nothing about the password's length.
-        if not hmac.compare_digest(hashlib.sha256(pw.encode()).digest(),
+        if not hmac.compare_digest(hashlib.sha256(pw.encode(errors="surrogatepass")).digest(),
                                    hashlib.sha256(ADMIN_PASSWORD.encode()).digest()):
             self.send(401, '{"ok":false,"error":"密码不对"}'.encode())
             return False
@@ -767,11 +767,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_unlocked(user["username"])
 
     def admin_passkey(self, step, user, body):
+        if not ADMIN_GATE:  # nothing to unlock
+            return self.send(503, '{"ok":false,"error":"管理员模式没有开启密码"}'.encode())
         if not self.admin_ready():
             return
+        if len(body) > 16_000:  # a credential is a few KB
+            return self.send(413, b'{"ok":false,"error":"bad length"}')
         try:
             data = json.loads(body or b"{}")
-        except ValueError:
+        except (ValueError, RecursionError):
             data = None
         if not isinstance(data, dict):
             return self.send(400, b'{"ok":false,"error":"bad body"}')
@@ -791,6 +795,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 options = passkeys.register_options(passkey_seal, name)
                 return self.send(200, json.dumps({"ok": True, "options": options}).encode())
             if step == "register":
+                if self.finance_until() <= 0:  # the password was just checked, and unlocked this browser
+                    return self.send(401, '{"ok":false,"error":"需要先输入管理员密码"}'.encode())
                 if passkeys.register(passkey_seal, name, data.get("credential")):
                     print(f"admin mode: passkey added for {name!r}", flush=True)
                     return self.send(200, b'{"ok":true}')
@@ -1266,4 +1272,5 @@ if __name__ == "__main__":
     if ADMIN_GATE and not (ADMIN_PASSWORD and ADMIN_SESSION_KEY):
         print("admin mode: ADMIN_PASSWORD or ADMIN_SESSION_KEY missing, financial pages stay locked", flush=True)
     print(f"homelab-dashboard on :{port} (static {os.path.realpath(STATIC)})", flush=True)
+    threading.stack_size(16 << 20)  # the image's threads get 1 MiB: deeply nested JSON in a request must not overflow the C stack
     Server(("0.0.0.0", port), Handler).serve_forever()
