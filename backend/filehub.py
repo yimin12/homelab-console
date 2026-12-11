@@ -284,14 +284,16 @@ class Hidden(Blocked):
 #    (".claude" / ".codex") is exempt, and only where the caller says the storage is a home (blocked()'s
 #    home=): a vault's .claude/skills on the NAS, or app.py's own checks, stay blocked.
 #  - .agents/skills and claude-config/skills are where most of the skills linked from ~/.claude/skills
-#    really live (npx skills; claude-config/install.sh).
+#    really live (npx skills; claude-config/install.sh); since 2026-12-10 ~/agent-skills/skills (the
+#    Forgejo agent-skills repo every node pulls) and ~/.cache/agent-skills/vendor (third-party skills it pins).
 # In all of them, matched ignoring case: files are shown only if they are docs, code or media (skill_ext_ok:
 # SAFE_EXT plus the SKILL_SH scripts),
 # so the state a skill keeps beside SKILL.md (browser state, cookies, session logs, .mcp.json) stays hidden;
 # directory copies out of them do the same (rclone_filter). None is writable (write_blocked): nothing can be
 # put there for an agent to run.
 SKILL_DIRS = [tuple(p.split("/")) for p in (".claude/skills", ".codex/skills", ".claude/plugins/cache/*/*/*/skills",
-                                             ".claude/plugins/synced/*/*/skills", ".agents/skills", "claude-config/skills")]
+                                             ".claude/plugins/synced/*/*/skills", ".agents/skills", "claude-config/skills",
+                                             "agent-skills/skills", "agent-skills/vendor")]
 SKILL_EXEMPT = (".claude", ".codex")
 SKILL_SH = ("sh", "bash", "zsh")  # scripts, beside SAFE_EXT; their names still get the credential-word rules
 # ... and plain docs skills ship beside SKILL.md (requirements.txt, LICENSE, Makefile): in .agents/skills and
@@ -369,6 +371,9 @@ WRITE_BLOCKED_DIRS = [tuple(p.split("/")) for p in (
     # Claude Code's own config, linked from ~/.claude (skills, agents, CLAUDE.md, settings.json whose hooks
     # run commands). Edited through the 上下文 list or on the host.
     "claude-config",
+    # The agent-skills checkout and its vendor cache (~/.cache/agent-skills): every node pulls the repo and
+    # runs its install.py and bin/; the skills there are linked from ~/.claude/skills. Changed in the repo.
+    "agent-skills",
     "library/launchagents", "library/launchdaemons", "library/startupitems", "library/loginitems",
     ".config/systemd", ".config/autostart", ".config/environment.d", ".config/fish", ".config/git", ".config/nvim",
     ".config/upstart", ".local/bin", ".vim", ".oh-my-zsh", ".bashrc.d", ".profile.d", ".cargo", ".ipython",
@@ -395,7 +400,7 @@ PTH_DIRS = ("site-packages", "dist-packages")
 # and its .agents/: code-review 2026-12-09); the skill state inside them is still left out (rclone_filter's
 # skill rules, tighten_filter). They stay write-blocked everywhere: renamed or moved out of the pattern on the
 # NAS, a skill folder would show its hidden state files (Fable 2026-12-09).
-AGENT_DIRS = {(".agents",), ("claude-config",)}
+AGENT_DIRS = {(".agents",), ("claude-config",), ("agent-skills",)}
 
 
 def runs_agents(s):
@@ -406,7 +411,7 @@ def runs_agents(s):
 def skill_write(rel):
     """write_blocked because of a skill folder or agent/Claude config (for the message)."""
     parts = [fold(p) for p in rel.split("/") if p]
-    return in_skill_dir(parts, anywhere=True) or "claude-config" in parts or ".agents" in parts
+    return in_skill_dir(parts, anywhere=True) or any(p in parts for p in ("claude-config", ".agents", "agent-skills"))
 
 
 def write_blocked(rel):
@@ -1084,7 +1089,7 @@ def rclone_filter(skill=False, src="", windows=False, plain_levels=0, agents=Tru
         odd += ["[^/]*[. ]", "[^/.~]{1,6}~[0-9]{1,6}(\\.[^/.]{1,3})?", "[^/]*:[^/]*",
                 "[^/]*\\\\[^/]*"]  # a backslash: a separator on Windows ("..\\Startup\\x.bat" is one name on ext4)
     rules = [r for o in odd for r in ("- {{" + o + "}}/**", "- {{" + o + "}}")] + rules
-    sk = "(?i)(\\.agents|claude-config)/skills/([^/]*/)*"
+    sk = "(?i)(\\.agents/skills|claude-config/skills|agent-skills/skills|agent-skills/vendor)/([^/]*/)*"  # SKILL_DIRS found anywhere
     rules.append("- {{" + sk + rx(SKILL_HIDDEN_ALLOW)[len("{{(?i)"):])  # 1b. not those names in a skill folder (5b) (Fable)
     if not skill:  # (in a skill folder none of these is a doc, code or media file)
         rules.append("+ " + rx(BLOCKED_ALLOW, tail=False))           # 2. model files by exact name (no trail on "+": code-review)

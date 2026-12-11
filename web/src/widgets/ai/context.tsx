@@ -53,7 +53,8 @@ const SKILL_HOME = /^~\/(\.claude\/skills|\.codex\/skills|\.claude\/plugins\/cac
 // Where filehub treats a folder as a skill's (read-only, docs/code/media only): a skill whose link leads
 // anywhere else (a repo of its own) gets no button, since there its state files would show and it would be
 // writable.
-const SKILL_RULES = /^~\/(\.claude\/skills|\.codex\/skills|\.claude\/plugins\/(cache\/[^/]+\/[^/]+\/[^/]+|synced\/[^/]+\/[^/]+)\/skills|claude-config\/skills|(.+\/)?\.agents\/skills)\//i;
+// Since 2026-12-10 most links lead into ~/agent-skills/skills or ~/.cache/agent-skills/vendor (filehub SKILL_DIRS).
+const SKILL_RULES = /^~\/(\.claude\/skills|\.codex\/skills|\.claude\/plugins\/(cache\/[^/]+\/[^/]+\/[^/]+|synced\/[^/]+\/[^/]+)\/skills|claude-config\/skills|(.+\/)?\.agents\/skills|(.+\/)?agent-skills\/(skills|vendor))\//i;
 function filesLink(it: Item): string | null {
   // Skills only: their folders are read-only in the files page. AGENTS.md, CLAUDE.md or a memory opened there
   // could be saved without the admin mode the 上下文 editor asks for (code-review 2026-12-09).

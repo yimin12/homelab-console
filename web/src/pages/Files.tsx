@@ -30,16 +30,17 @@ function skillFloor(path: string): number {
   const root = SKILL_ROOTS.find((r) => parts.length >= r.length && r.every((q, i) => q === "*" || q === parts[i]));
   return root ? root.length : 0;
 }
-// Folders filehub refuses every write in (skill folders, .agents, claude-config: backend write_blocked): the
+// Folders filehub refuses every write in (skill folders, .agents, claude-config, agent-skills: backend write_blocked): the
 // pane offers no write actions there, as on a read-only storage.
-const noWriteHere = (path: string) => skillFloor(path) > 0 || path.split("/").some((c) => /^(\.agents|claude-config)$/i.test(c));
+const AGENT_DIR = /^(\.agents|claude-config|agent-skills)$/i;
+const noWriteHere = (path: string) => skillFloor(path) > 0 || path.split("/").some((c) => AGENT_DIR.test(c));
 // A skill folder at any depth (backend in_skill_dir(anywhere=True)).
-const SKILL_ANY = /(^|\/)(\.claude\/skills|\.codex\/skills|\.claude\/plugins\/(cache\/[^/]+\/[^/]+\/[^/]+|synced\/[^/]+\/[^/]+)\/skills|\.agents\/skills|claude-config\/skills)(\/|$)/i;
+const SKILL_ANY = /(^|\/)(\.claude\/skills|\.codex\/skills|\.claude\/plugins\/(cache\/[^/]+\/[^/]+\/[^/]+|synced\/[^/]+\/[^/]+)\/skills|\.agents\/skills|claude-config\/skills|agent-skills\/(skills|vendor))(\/|$)/i;
 // What a move may take away: as noWriteHere, except that anything but a skill folder may leave the trash
 // (backend resolve_write with allow_trash), and a drag offers no move the server refuses (code-review 2026-12-10).
 const noMoveFrom = (path: string) =>
   path.split("/")[0].toLowerCase() === ".trash" // in any spelling: on a Mac it is ~/.Trash
-    ? !path.includes("/") || SKILL_ANY.test(path) || /^(\.agents|claude-config)$/i.test(base(path)) // its target would be write-blocked
+    ? !path.includes("/") || SKILL_ANY.test(path) || AGENT_DIR.test(base(path)) // its target would be write-blocked
     : noWriteHere(path);
 // One level up, skipping the blocked folders above a skill folder (straight to the storage root).
 const upOf = (p: string) => (p.split("/").length <= skillFloor(p) ? "" : parent(p));
