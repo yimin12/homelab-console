@@ -32,13 +32,16 @@ function skillFloor(path: string): number {
 }
 // Folders filehub refuses every write in (skill folders, .agents, claude-config, agent-skills: backend write_blocked): the
 // pane offers no write actions there, as on a read-only storage.
-// ... and their copies ("agent-skills.bak", ".agents (1)", "claude-config copy 2"; backend agent_copy, AGENT_MARK):
-// the common folder-copy marks only, no archive tails ("claude-config.zip" is a file). The server decides; this only
-// keeps the pane from offering what it would refuse.
-const COPY_MARK = String.raw`( copy( \d+| \(\d+\))?| - copy( \(\d+\))?| ?\(((another|\d+(st|nd|rd|th)) )?copy( \d+)?\)| ?\(\d+\)| \d+|` +
-  String.raw`[._-](backup|bak\d*|old|orig|save|tmp|new|copy|\d+)|( - | ?)(副本|拷贝)( \d+| \(\d+\))?|的副本|~|#)`;
-const copyOf = (names: string) => String.raw`(copy of )?(${names})\d*${COPY_MARK}{0,4}`;
-const AGENT_DIR = new RegExp(`^${copyOf(String.raw`\.agents|claude-config|agent-skills`)}$`, "iu"); // u: ſ and the Kelvin K fold as APFS does
+// ... and their copies ("agent-skills.bak", ".agents (1)", "claude-config copy 2"): the agent folder with the backend's
+// AGENT_MARK (folder-copy marks, no archive tails: "claude-config.zip" is a file), the skill folders below it with
+// COPY_TAIL, and without trailing blanks (readings()). Not NFKC: the server decides, this only keeps the pane from
+// offering what it would refuse.
+const AGENT_MARK = String.raw`( copy( \d+| \(\d+\))?| - copy( \(\d+\))?| ?\(((another|\d+(st|nd|rd|th)) )?copy( \d+)?\)| ?\(\d+\)| \d+|` +
+  String.raw`[._-](backup|bak\d*|old|orig|save|tmp|new|copy|\d+)|( - | ?)(副本|拷贝)( \d+| \(\d+\))?|的副本|` +
+  String.raw`\.sync-conflict-\d{8}-\d{6}-[0-9a-z]{7}|\.~\d+~|#| ?\([^()/]*conflicted copy[^()/]*\))`;
+const COPY_MARK = String.raw`(${AGENT_MARK}|[._-](rej|dist|enc|b64|txt)|\.(gz|xz|bz2|zst|zip|tar|tgz|7z|rar|lz4|lzma|br|z|part|partial|crdownload)|~)`;
+const copyOf = (names: string, mark = COPY_MARK) => String.raw`(copy of )?(${names})\d*${mark}{0,4}[\s.]*`;
+const AGENT_DIR = new RegExp(`^${copyOf(String.raw`\.agents|claude-config|agent-skills`, AGENT_MARK)}$`, "iu"); // u: ſ and the Kelvin K fold as APFS does
 // backend write_msg: the repo, 上下文, or (a copy, which neither changes) the host
 const lockMsg = (path: string) => {
   const cs = path.split("/");
@@ -49,8 +52,9 @@ const lockMsg = (path: string) => {
 const noWriteHere = (path: string) => skillFloor(path) > 0 || path.split("/").some((c) => AGENT_DIR.test(c));
 // A skill folder at any depth (backend in_skill_dir(anywhere=True)).
 const SKILL_ANY = new RegExp(String.raw`(^|\/)(\.claude\/skills|\.codex\/skills|\.claude\/plugins\/(cache\/[^/]+\/[^/]+\/[^/]+|synced\/[^/]+\/[^/]+)\/skills|` +
-  `${copyOf(String.raw`\.agents|claude-config`)}\/${copyOf("skills")}|${copyOf("agent-skills")}\/${copyOf("skills|vendor")}|` +
-  `${copyOf(String.raw`\.agents`)}\/${copyOf("skills-archive")}|${copyOf("claude-config")}\/${copyOf("archive")}\/${copyOf("skills")})(\/|$)`, "iu");
+  `${copyOf(String.raw`\.agents|claude-config`, AGENT_MARK)}\/${copyOf("skills")}|${copyOf("agent-skills", AGENT_MARK)}\/${copyOf("skills|vendor")}|` +
+  `${copyOf(String.raw`\.agents`, AGENT_MARK)}\/${copyOf("skills-archive")}|${copyOf("claude-config", AGENT_MARK)}\/${copyOf("archive")}\/` +
+  `${copyOf("skills")})(\/|$)`, "iu");
 // What a move may take away: as noWriteHere, except that anything but a skill folder may leave the trash
 // (backend resolve_write with allow_trash), and a drag offers no move the server refuses (code-review 2026-12-10).
 const noMoveFrom = (path: string) =>

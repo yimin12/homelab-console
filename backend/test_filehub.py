@@ -113,9 +113,25 @@ class Policy(unittest.TestCase):
                   ".agents.bak/skills/x/SKILL.md", "agent-skills.bak/README.md", "claude-config (1)/settings.json",
                   "agent-skills.bak/skills/x/scripts/run.sh", ".agents/skills-archive/x/SKILL.md",
                   # a file named like a skill folder's copy is not one: rclone's rule needs a "/" after the folder
-                  "proj/agent-skills/skills.zip", "proj/claude-config/skills.tar.gz"]:
+                  "proj/agent-skills/skills.zip", "proj/claude-config/skills.tar.gz",
+                  # an agent folder's archive-style name is an ordinary folder, as write_blocked() reads it (Fable)
+                  "agent-skills.zip/skills/x/state.json", "claude-config.dist/skills/x/state.json", ".agents.txt/skills/x/a.db"]:
             self.assertFalse(F.blocked(p, False), p)
+        for p in ["agent-skills.zip", "claude-config.dist", ".agents.txt", "claude-config.part"]:
+            self.assertFalse(F.write_blocked(p), p)
+        # folders above a skill folder, below its agent folder: copied by themselves, they copy as skill folders
+        for parts, want in [(["proj", "claude-config", "archive"], True), (["Claude-Config.old", "Archive"], True),
+                            (["claude-config", "archive (1)"], True), (["notes", "archive"], False), (["claude-config"], False),
+                            ([".agents"], False), (["claude-config", "archive", "skills"], False)]:
+            self.assertEqual(F.skill_prefix(parts), want, parts)
         self.assertTrue(F.blocked(".claude/skills.bak/x/SKILL.md", False, home=True))  # .claude: only its own skills folder
+        self.assertTrue(F.blocked(".claude/skills", False, home=True))  # a file there is in .claude, not in a skill folder
+        self.assertTrue(F.blocked(".codex/skills", False, home=True))
+        self.assertFalse(F.blocked(".claude/skills", True, home=True))  # the folder itself is the skill folder
+        self.assertFalse(F.blocked(".claude/skills/x/SKILL.md", False, home=True))
+        # credential folders' copies as rclone reads them too: ſ is s, and no NFKC for the "㈱" in a mark
+        self.assertTrue(F.blocked(".\u017fsh (\u3231Foo conflicted copy)/config", False, home=True))
+        self.assertTrue(F.blocked("p/.aw\u017f (\u3231Foo conflicted copy)/credentials.md", False))
         for p in [".agents/skills/x/requirements.txt", "claude-config/skills/x/LICENSE",
                   "claude-config/skills/x/Makefile",  # what skills ship beside SKILL.md
                   "agent-skills/skills/autosearch/SKILL.md", "agent-skills/skills/x/scripts/run.sh",
@@ -263,6 +279,8 @@ class Policy(unittest.TestCase):
         self.assertIn("上下文", F.write_msg(".agents/x"))
         for p in ["p/agent-skills.bak/x", ".agents (1)/x", "claude-config.old", "p/.agents.bak/skills/y"]:  # a copy: neither
             self.assertEqual(F.write_msg(p), F.COPY_WRITE_MSG, p)
+        for p in [".local/bin/agent-skills.bak", "Library/LaunchAgents/claude-config.old"]:  # autostart first
+            self.assertEqual(F.write_msg(p), F.WRITE_BLOCKED_MSG, p)
         self.assertFalse(F.blocked(".agents/skills/linear/SKILL.md"))
         self.assertFalse(F.write_blocked("agents/notes.md"))
         F.STORAGES["box"]["home"] = False
@@ -653,8 +671,14 @@ class Policy(unittest.TestCase):
         for n in [".agents/skills/x/state.json", "agent-skills.bak/vendor/v/a/b.db", "Claude-Config (1)/Skills 2/x/s.json",
                   "agent-skills/skills/x/state.json", "Copy of .agents/skills/x/y"]:
             self.assertTrue(sk[0].fullmatch(n), n)
-        for n in ["notes/skills/x/state.json", ".claude.bak/skills/x/state.json", "agent-skills.wt-x/skills/x/state.json"]:
+        for n in ["notes/skills/x/state.json", ".claude.bak/skills/x/state.json", "agent-skills.wt-x/skills/x/state.json",
+                  "agent-skills.zip/skills/x/state.json"]:
             self.assertFalse(sk[0].fullmatch(n), n)
+        cache = F.rclone_filter(src="home/.cache", agents=False)["FilterRule"]  # rule 0: the vendor cache's copies too
+        root = [re.compile(r[len("- /{{"):-len("}}/**")]) for r in cache if r.startswith("- /{{(?i)(copy of )?(agent-skills)") and r.endswith("/**")]
+        self.assertEqual(len(root), 1)
+        for n in ["agent-skills", "agent-skills.bak", "Agent-Skills (1)"]:
+            self.assertTrue(root[0].fullmatch(n), n)
         one = F.rclone_filter(skill=True, plain_levels=1)["FilterRule"]
         self.assertEqual(sum(1 for r in one if r.startswith("+ /") and "tokeniz" in r), 1)
         self.assertFalse(any(r.startswith("+ /{{[^/]*}}/{{(?i)(tokeniz") for r in one))
