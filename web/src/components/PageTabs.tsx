@@ -28,7 +28,7 @@ export function PageTabs({ page, tabs, active }: { page: Page; tabs: readonly Ta
           <a key={id} id={`tab-${id}`} href={tabPath(page, id)} role="tab" aria-selected={selected}
             aria-controls={selected ? "route-panel" : undefined} tabIndex={selected ? 0 : -1}
             onClick={followRoute} onKeyDown={(event) => onKeyDown(event, index)}
-            className={`shrink-0 rounded-md px-3 py-1.5 text-[13px] whitespace-nowrap focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-violet ${selected ? "bg-violet/25 text-ink" : "text-muted hover:text-ink"}`}>
+            className={`shrink-0 rounded-md px-3 py-1.5 max-md:py-2 text-[13px] whitespace-nowrap focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-violet ${selected ? "bg-violet/25 text-ink" : "text-muted hover:text-ink"}`}>
             {label}
           </a>
         );

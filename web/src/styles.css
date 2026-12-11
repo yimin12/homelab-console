@@ -36,6 +36,13 @@
 
 :root {
   color-scheme: dark;
+  /* Safe areas (Home Screen app: black-translucent status bar, so the page runs under the status bar
+     and the Dynamic Island, and beside the notch in landscape). Read once here so every inset uses
+     the same names; browser tests set these properties to simulate a notch. 0 everywhere else. */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
@@ -356,6 +363,38 @@ body {
     content: "";
     position: absolute;
     inset: -6px -4px;
+  }
+}
+/* The same for the small text buttons and links (11 px "全部 →", 忽略, a pipeline run's bar) and the
+   .btn controls: at least about 32 px to aim at, the look unchanged. */
+@media (pointer: coarse) {
+  .btn,
+  .hit {
+    position: relative;
+  }
+  .btn::before,
+  .hit::before {
+    content: "";
+    position: absolute;
+    inset: -8px -3px;
+  }
+}
+
+/* Full-screen dialog frames (the dim layer's flex box): keep sheets and dialogs clear of the status
+   bar, the notch and the home indicator. --pad is the frame's own padding (0 on phones, where the
+   sheet sits on the bottom edge). */
+.safe-pad {
+  --pad: 0px;
+  padding: max(var(--pad), var(--safe-top)) max(var(--pad), var(--safe-right)) max(var(--pad), var(--safe-bottom)) max(var(--pad), var(--safe-left));
+}
+
+/* Phones and touch screens: iOS zooms into any text field under 16 px when it gets focus and does not
+   zoom back. */
+@media (max-width: 767px), (pointer: coarse) {
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"]),
+  textarea,
+  select {
+    font-size: 16px;
   }
 }
 

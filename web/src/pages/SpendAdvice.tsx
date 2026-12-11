@@ -57,7 +57,7 @@ function CutRow({ c }: { c: SpendAdviceCut }) {
   const [conf, tone] = CONFIDENCE[c.confidence];
   return (
     <div className="inner flex flex-col gap-1 px-3 py-2">
-      <button type="button" className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 text-left text-[12.5px]" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+      <button type="button" className="hit grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 text-left text-[12.5px]" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
         <span className="min-w-0">
           <span className="mr-2 rounded-full border border-white/10 px-1.5 py-[1px] text-[10.5px] text-muted">{ACTION[c.action]}</span>
           <span className="text-ink">{c.title}</span>

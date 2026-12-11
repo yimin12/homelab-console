@@ -16,7 +16,7 @@ export function CodeSummary() {
   return (
     <div className="lg:col-span-12">
       <Card id="home-code" label="代码 // 流水线"
-        aside={<button type="button" className="text-[11px] text-violet hover:underline" onClick={() => navigate("/code")}>全部 →</button>}>
+        aside={<button type="button" className="hit text-[11px] text-violet hover:underline" onClick={() => navigate("/code")}>全部 →</button>}>
         <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
           <div className="num flex flex-wrap items-baseline gap-x-4 gap-y-1 text-[13px] text-muted">
             <span><span className="glow text-[18px] font-semibold text-violet">{d.moving}</span> 个在跑</span>
@@ -24,7 +24,7 @@ export function CodeSummary() {
             {!!d.failing && <span><span className="text-[18px] font-semibold text-red">{d.failing}</span> 个失败</span>}
             <span className="text-faint">最近一次上线 <span className="text-muted">{d.last ? `${ago(d.last.at)}（${d.last.repo}）` : "—"}</span></span>
           </div>
-          <div className="flex min-w-0 flex-1 flex-wrap gap-2">
+          <div className="flex min-w-0 flex-1 basis-[min(100%,16rem)] flex-wrap gap-2">
             {d.repos.map((r) => (
               <span key={r.id} className="inner flex items-center gap-2 px-2.5 py-1 text-[12px]">
                 <i className="inline-block h-2 w-2 rounded-full" style={{ background: REPO_COLOR[r.id] ?? "var(--color-violet)" }} />

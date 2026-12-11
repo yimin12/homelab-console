@@ -200,7 +200,7 @@ export function HostSheet({ m, onClose }: { m: ResMachine | null; onClose: () =>
             <Dialog.Overlay asChild forceMount>
               <motion.div className="fixed inset-0 z-40 bg-[#05030c]/80" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }} />
             </Dialog.Overlay>
-            <div className="pointer-events-none fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-8">
+            <div className="safe-pad pointer-events-none fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:[--pad:2rem]">
               <Dialog.Content asChild forceMount aria-describedby={undefined}>
                 <motion.div initial={{ opacity: 0, y: 24, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1, transition: spring.snappy }}
                   exit={{ opacity: 0, y: 12, scale: 0.98, transition: { duration: 0.14 } }}

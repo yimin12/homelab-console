@@ -61,7 +61,7 @@ export function StarsCard({ d }: { d: StarsTopic }) {
         {!list.length && <div className="py-4 text-[12px] text-faint">$ 没有数据</div>}
       </div>
       <a href="https://stars.dev.example.com" target="_blank" rel="noopener" onClick={(e) => e.stopPropagation()}
-        className="mt-auto text-[11px] text-faint hover:text-ink">完整榜单 stars.dev.example.com ↗</a>
+        className="hit mt-auto text-[11px] text-faint hover:text-ink">完整榜单 stars.dev.example.com ↗</a>
     </Card>
   );
 }
