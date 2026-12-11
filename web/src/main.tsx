@@ -9,6 +9,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { AdminDialog, AdminLocked } from "./components/AdminDialog";
 import { useAdmin } from "./lib/admin";
 import { navigate, pageTabs, usePage, useTab } from "./lib/router";
+import { ADMIN_TABS } from "./lib/tabs";
 import { PageTabs } from "./components/PageTabs";
 import { spring } from "./lib/motion";
 import { clearTopicCache } from "./lib/stream";
@@ -34,12 +35,13 @@ function App() {
   const View = PAGE_VIEWS[page.id];
   const admin = useAdmin();
   const tab = useTab(page);
-  const allowedContext = admin.eligible;
-  const tabs = pageTabs(page).filter(([id]) => id !== "context" || allowedContext);
-  const active = tab === "context" && !allowedContext ? "command" : tab ?? "";
+  const allowedAdminTabs = admin.eligible;
+  const tabs = pageTabs(page).filter(([id]) => !ADMIN_TABS.has(id) || allowedAdminTabs);
+  const hidden = !!tab && ADMIN_TABS.has(tab) && !allowedAdminTabs;
+  const active = hidden ? tabs[0]?.[0] ?? "" : tab ?? "";
   useEffect(() => {
-    if (tab === "context" && admin.known && !allowedContext) navigate("/ai/command", { replace: true });
-  }, [tab, admin.known, allowedContext]);
+    if (hidden && admin.known && tabs[0]) navigate(`${page.path}/${tabs[0][0]}`, { replace: true });
+  }, [hidden, admin.known, page.path, tabs]);
   // The tab title names the page, for history, bookmarks and screen readers.
   useEffect(() => {
     document.title = page.id === "home" ? "Homelab" : `${page.label} · Homelab`;

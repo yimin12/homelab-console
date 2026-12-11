@@ -135,6 +135,7 @@ HEARTBEAT = 20
 # Agent system hub (homelab develop.md 24); its API key comes from Secret dashboard/agents-hub.
 AGENTS_URL = os.environ.get("AGENTS_URL", "http://hub.agents.svc:8080")
 AGENTS_TOKEN = os.environ.get("AGENTS_TOKEN", "")
+DOCTOR_DECIDE_RE = re.compile(r"/api/doctor/approvals/([0-9]{1,9})/(approve|reject)")
 # Agent context index (homelab develop.md 30): the AI page's 上下文 card manages it through this proxy.
 CONTEXT_URL = os.environ.get("CONTEXT_URL", "http://api.context.svc:8080")
 CONTEXT_TOKEN = os.environ.get("CONTEXT_TOKEN", "")
@@ -673,6 +674,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.redirect(brokers.robinhood_return(query))
         if path == "/api/brokers/snaptrade/return":  # after SnapTrade's connection portal
             return self.redirect(brokers.back("snaptrade", brokers.snaptrade_result(query)))
+        if path == "/api/doctor":  # 基础设施 → 巡检: the homelab doctor's incidents and approvals (agents hub)
+            if not self.doctor_admin():
+                return
+            code, body, _ = agents_call("GET", "/api/doctor", user["username"])
+            return self.send(code, body)  # always JSON: the hub's answer is never served as anything else
         if path.startswith("/api/agents/tasks/"):
             rest = path[len("/api/agents/tasks/"):].split("/")
             if rest[0].isascii() and rest[0].isdigit() and rest[1:] in ([], ["report"]):
@@ -820,6 +826,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.is_admin():
             return True
         self.send(403, '{"ok":false,"error":"只有管理员可以管理 agent 上下文"}'.encode())
+        return False
+
+    def doctor_admin(self):
+        """The homelab doctor shows cluster internals and can approve actions on it: admins only."""
+        if self.is_admin():
+            return True
+        self.send(403, '{"ok":false,"error":"只有管理员可以查看巡检"}'.encode())
         return False
 
     def files_proxy(self, sub, query, user):
@@ -1159,6 +1172,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not self.files_admin():
                 return
             return self.files_call("POST", path[len("/api/files"):], "", user, body, len(body))
+        m = DOCTOR_DECIDE_RE.fullmatch(path)
+        if m:
+            # 巡检: approve or reject one action the doctor proposed. A write on the cluster's behalf, so admin
+            # mode as well (like the financial and context writes). The operator comes from Authentik, never
+            # the body; only the action's hash passes on (the hub binds the approval to it).
+            if not self.doctor_admin() or not self.finance_admin():
+                return
+            try:
+                payload = json.loads(body or b"{}")
+            except ValueError:
+                return self.send(400, b'{"ok":false,"error":"bad body"}')
+            h = payload.get("hash") if isinstance(payload, dict) else None
+            if m.group(2) == "approve" and not (isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h)):
+                return self.send(400, '{"ok":false,"error":"缺少动作的 hash"}'.encode())
+            out = {"operator": user["username"]}
+            if isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h):
+                out["hash"] = h
+            code, resp, _ = agents_call("POST", f"/api/doctor/approvals/{m.group(1)}/{m.group(2)}", user["username"],
+                                        json.dumps(out).encode())
+            return self.send(code, resp)
         target = None
         if path == "/api/agents/messages":
             target = "/api/messages"
