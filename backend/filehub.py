@@ -309,6 +309,21 @@ SKILL_NAMES = re.compile(r"(license|licence|readme|notice|changelog|makefile|doc
 SKILL_WRITE_MSG = "skill 和 Claude 配置在文件页只读：请到 AI 页的上下文分区，或在主机上修改"
 # agent-skills: an edit there is reset by the next pull on the nodes (install.py --pull), so not "上下文"
 AGENT_SKILLS_MSG = "agent-skills 由仓库管理，在文件页只读：在笔记本的 ~/agent-skills 里修改，commit 并 push（各节点 15 分钟内拉取）"
+# Copies of the agent folders and the skill folders in them ("agent-skills.bak", ".agents (1)", "claude-config.old",
+# "Copy of skills", "vendor 2"; code-review 2026-12-11) hold the same state files: they get the same rules,
+# as copies of BLOCKED_DIRS do (dir_bases). Not the .claude / .codex ones: those are BLOCKED_DIRS (hidden whole,
+# copies too) outside a home's own skill folders, and there only their exact spelling is readable.
+SKILL_COPY_DIRS = [p for p in SKILL_DIRS if p[0] not in SKILL_EXEMPT]
+SKILL_PARTS = sorted({c for p in SKILL_COPY_DIRS for c in p if c != "*"})  # none ends in what a tail could take
+SKILL_TAILS = re.compile(r"^(?:copy of )?(" + "|".join(re.escape(d) for d in SKILL_PARTS) + ")" + COPY_TAIL + "$")
+AGENT_NAMES = frozenset((".agents", "claude-config", "agent-skills"))  # AGENT_DIRS, one component each
+
+
+@functools.lru_cache(maxsize=1 << 16)
+def skill_bases(name):
+    """The SKILL_PARTS a (fold()ed or lower()ed) name stands for: itself, and what it is a copy of."""
+    m = SKILL_TAILS.match(name)
+    return frozenset((name, m.group(1))) if m else frozenset((name,))
 
 
 def in_skill_dir(parts, any_case=False, anywhere=False):
@@ -319,7 +334,8 @@ def in_skill_dir(parts, any_case=False, anywhere=False):
     if any_case:
         parts = [fold(p) for p in parts]
     starts = range(len(parts)) if anywhere else (0,)
-    return any(len(parts) - i >= len(pat) and all(q == "*" or q == p for q, p in zip(pat, parts[i:]))
+    return any(len(parts) - i >= len(pat) and all(q == "*" or q == p or (pat[0] not in SKILL_EXEMPT and q in skill_bases(p))
+                                                  for q, p in zip(pat, parts[i:]))  # copies (SKILL_COPY_DIRS)
                for i in starts for pat in SKILL_DIRS)
 
 
@@ -423,13 +439,14 @@ def runs_agents(s):
 def skill_write(rel):
     """write_blocked because of a skill folder or agent/Claude config (for the message)."""
     parts = [fold(p) for p in rel.split("/") if p]
-    return in_skill_dir(parts, anywhere=True) or any(p in parts for p in ("claude-config", ".agents", "agent-skills"))
+    return in_skill_dir(parts, anywhere=True) or any(skill_bases(p) & AGENT_NAMES for p in parts)
 
 
 def write_msg(rel):
     """Why a write_blocked path is refused, for the user."""
     parts = [fold(p) for p in rel.split("/") if p]
-    return AGENT_SKILLS_MSG if "agent-skills" in parts else SKILL_WRITE_MSG if skill_write(rel) else WRITE_BLOCKED_MSG
+    return (AGENT_SKILLS_MSG if any("agent-skills" in skill_bases(p) for p in parts) else SKILL_WRITE_MSG if skill_write(rel)
+            else WRITE_BLOCKED_MSG)
 
 
 def write_blocked(rel):
@@ -438,6 +455,9 @@ def write_blocked(rel):
     same folder as "skills" (QA 2026-12-09)."""
     parts = [fold(p) for p in rel.split("/") if p]
     if in_skill_dir(parts, anywhere=True):
+        return True
+    # copies of the agent folders too: renamed out of the pattern, their skill folders would show their state
+    if any(skill_bases(p) & AGENT_NAMES for p in parts):
         return True
     for pat in WRITE_BLOCKED_DIRS:
         n = len(pat)
@@ -489,8 +509,9 @@ def blocked(rel, is_dir=False, home=False, pool=False):
                 or BLOCKED_FOLDER_NAMES.match(p) or BLOCKED_FOLDER_NAMES.match(hide_fold(p)) \
                 or BLOCKED_FILE_FOLDERS.match(p) or BLOCKED_FILE_FOLDERS.match(hide_fold(p)):
             return True
-    if is_dir is False and (in_skill_dir(parts, anywhere=True) or (pool and len(parts) > 2)) \
-            and not skill_ext_ok(orig[-1]):  # skill folders: docs, code, media
+    if is_dir is False and (in_skill_dir(parts, anywhere=True) or in_skill_dir([o.lower() for o in orig], anywhere=True)
+                            or (pool and len(parts) > 2)) \
+            and not skill_ext_ok(orig[-1]):  # skill folders (both readings, as rclone's sk rule): docs, code, media
         return True
     return bool(orig) and is_dir is not True and (name_blocked(orig[-1]) or name_blocked(hide_fold(orig[-1])))
 
@@ -1079,7 +1100,9 @@ def rclone_filter(skill=False, src="", windows=False, plain_levels=0, agents=Tru
         return ["{{(?i)" + "".join("(copy of )?" + esc(c) + COPY_TAIL + trail + "/" for c in h.split("/") if h) +
                 "(copy of )?(" + "|".join(esc(x) for x in sorted(ls)) + ")" + COPY_TAIL + trail + "}}" for h, ls in sorted(heads.items())]
     wdirs = [p for p in WRITE_BLOCKED_DIRS if agents or p not in AGENT_DIRS]  # agents: the target runs agents
-    folders = copies(BLOCKED_DIRS) + [lit("/".join(p)) for p in wdirs]
+    # the agent folders with their copies (write_blocked: skill_bases)
+    folders = copies(BLOCKED_DIRS) + [lit("/".join(p)) for p in wdirs if p not in AGENT_DIRS] + \
+        (copies(sorted("/".join(p) for p in AGENT_DIRS)) if agents else [])
     folders += [rx(BLOCKED_COMPONENT), rx(CRED_WORDS), rx(CAMEL_WORDS, ""), rx(BLOCKED_FOLDER_NAMES), rx(BLOCKED_FILE_FOLDERS)]
     rules = ["- " + f + "/**" for f in folders]                      # 1. blocked folders, all they hold
     # ... and files named like a BLOCKED_DIRS entry: blocked() judges every component, a file's name too
@@ -1107,7 +1130,8 @@ def rclone_filter(skill=False, src="", windows=False, plain_levels=0, agents=Tru
         odd += ["[^/]*[. ]", "[^/.~]{1,6}~[0-9]{1,6}(\\.[^/.]{1,3})?", "[^/]*:[^/]*",
                 "[^/]*\\\\[^/]*"]  # a backslash: a separator on Windows ("..\\Startup\\x.bat" is one name on ext4)
     rules = [r for o in odd for r in ("- {{" + o + "}}/**", "- {{" + o + "}}")] + rules
-    sk = "(?i)(\\.agents/skills|claude-config/skills|agent-skills/skills|agent-skills/vendor)/([^/]*/)*"  # SKILL_DIRS found anywhere
+    # SKILL_DIRS found anywhere, and their copies (SKILL_COPY_DIRS: in_skill_dir)
+    sk = "(?i)(" + "|".join("/".join("(copy of )?" + esc(c) + COPY_TAIL + trail for c in p) for p in SKILL_COPY_DIRS) + ")/([^/]*/)*"
     rules.append("- {{" + sk + rx(SKILL_HIDDEN_ALLOW)[len("{{(?i)"):])  # 1b. not those names in a skill folder (5b) (Fable)
     if not skill:  # (in a skill folder none of these is a doc, code or media file)
         rules.append("+ " + rx(BLOCKED_ALLOW, tail=False))           # 2. model files by exact name (no trail on "+": code-review)
@@ -3289,10 +3313,10 @@ def blocklist_fingerprint():
     code of blocked() and name_blocked()), so the index
     is rebuilt and paths that became protected leave it, without anyone re-indexing by hand."""
     import inspect
-    parts = [inspect.getsource(f) for f in (blocked, name_blocked, fold, in_skill_dir, skill_ext_ok, index_blocked)]
+    parts = [inspect.getsource(f) for f in (blocked, name_blocked, fold, in_skill_dir, skill_bases, skill_ext_ok, index_blocked)]
     parts.append(repr(sorted(k for k, v in STORAGES.items() if is_pool(v))))  # a storage that became a pool
     for name in sorted(n for n in globals() if (n.startswith("BLOCKED") and n != "BLOCKED_MSG")
-                       or n in ("CRED_WORDS", "CAMEL_WORDS", "KEY_FILES", "SAFE_EXT", "CONTROL", "SKILL_DIRS", "SKILL_EXEMPT",
+                       or n in ("CRED_WORDS", "CAMEL_WORDS", "KEY_FILES", "SAFE_EXT", "CONTROL", "SKILL_DIRS", "SKILL_EXEMPT", "SKILL_TAILS",
                                 "SKILL_SH", "SKILL_DOC", "SKILL_NAMES")):
         v = globals()[name]
         parts.append(name + "=" + (v.pattern if hasattr(v, "pattern") else repr(sorted(v) if isinstance(v, (set, frozenset)) else v)))
