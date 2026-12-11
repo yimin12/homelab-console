@@ -89,12 +89,20 @@ class Policy(unittest.TestCase):
                   # the same in the folders the links point to, whatever the case or Unicode spelling
                   ".agents/skills/x/data/state.json", ".Agents/Skills/x/state.json", ".agents/ſkills/x/state.json",
                   "claude-config/skills/x/.mcp.json", "Claude-Config/skills/x/session.json",
+                  "agent-skills/skills/agent-reach/state.json", ".cache/agent-skills/vendor/grilling@f551b6e0d219/data/history.jsonl",
+                  "agent-skills/skills/x/agents/openai.yaml", ".cache/agent-skills/local-edits-20261211-0300.patch",
+                  ".cache/agent-skills/vendor/x@1/.mcp.json", "Agent-Skills/Skills/x/session.json",
+                  # the folders install.py moved aside, whole (Fable 2026-12-11), in their copies' spellings too
+                  ".agent-skills-archive", ".agent-skills-archive/2000-01-01/claude/demo-skill/data/session/example.json",
+                  ".agent-skills-archive/2000-01-01/claude/x/SKILL.md", ".Agent-Skills-Archive.bak/x/SKILL.md",
                   # the rest of the name rules, through a ſ (U+017F, "s" on APFS) as well
                   ".ſſh/config", ".claude/ſkills/x/SKILL.md", "ſecrets/a.md"]:
             self.assertTrue(F.blocked(p, home=True), p)
         self.assertFalse(F.blocked("data/history.jsonl"))  # only inside skill folders
         for p in [".agents/skills/x/requirements.txt", "claude-config/skills/x/LICENSE",
-                  "claude-config/skills/x/Makefile"]:  # what skills ship beside SKILL.md
+                  "claude-config/skills/x/Makefile",  # what skills ship beside SKILL.md
+                  "agent-skills/skills/autosearch/SKILL.md", "agent-skills/skills/x/scripts/run.sh",
+                  ".cache/agent-skills/vendor/grilling@f551b6e0d219/SKILL.md", "agent-skills/README.md", "agent-skills/install.py"]:
             self.assertFalse(F.blocked(p, False), p)
         for p in [".agents/skills/x/state.json", ".agents/skills/x/.mcp.json", ".agents/skills/x/NOTES", ".agents/skills/x/token.txt",
                   ".agents/skills/x/agents/openai.yaml", ".agents/skills/x/pyproject.toml", ".agents/skills/x/README.session",
@@ -217,7 +225,11 @@ class Policy(unittest.TestCase):
                   ".agents/skılls/evil/SKILL.md", "claude-confıg/settings.json", ".confıg/systemd/user/x.service",
                   # all of .agents: its lock file says where `npx skills update` installs from, and renaming or
                   # trashing .agents would take the skills along
-                  ".agents", ".agents/.skill-lock.json", ".agents/skills-archive/x/SKILL.md"]:
+                  ".agents", ".agents/.skill-lock.json", ".agents/skills-archive/x/SKILL.md",
+                  # the agent-skills checkout every node pulls and runs (install.py, bin/), and its vendor cache
+                  "agent-skills", "agent-skills/install.py", "agent-skills/bin/x", "agent-skills/skills/x/SKILL.md",
+                  ".cache/agent-skills", ".cache/agent-skills/lock", ".cache/agent-skills/vendor/grilling@1/SKILL.md",
+                  "Agent-Skills/skills.json"]:
             self.assertTrue(F.write_blocked(p), p)
         self.assertFalse(F.blocked(".agents/skills/linear/SKILL.md"))
         self.assertFalse(F.write_blocked("agents/notes.md"))
@@ -598,7 +610,7 @@ class Policy(unittest.TestCase):
         self.assertTrue(F.write_blocked(".agents/x"))  # everywhere: renamed on the NAS, a skill folder would show its state
         nas = F.rclone_filter(agents=False)["FilterRule"]
         self.assertIn("- {{(?i)library/launchagents}}/**", nas)  # only the agent folders go along
-        self.assertIn("- {{(?i)(\\.agents|claude-config)/skills/([^/]*/)*[^/]*}}", nas)  # and their state does not
+        self.assertIn("- {{(?i)(\\.agents/skills|claude-config/skills|agent-skills/skills|agent-skills/vendor)/([^/]*/)*[^/]*}}", nas)  # and their state does not
         one = F.rclone_filter(skill=True, plain_levels=1)["FilterRule"]
         self.assertEqual(sum(1 for r in one if r.startswith("+ /") and "tokeniz" in r), 1)
         self.assertFalse(any(r.startswith("+ /{{[^/]*}}/{{(?i)(tokeniz") for r in one))
@@ -1892,11 +1904,16 @@ class Transfers(unittest.TestCase):
         """Their skill state stays behind by the static rules too (what appears after the listing meets only those)."""
         state = ["state.json", "README.session", "Makefile.state.json", "agents/openai.yaml", "tokenizer.json", "vocab.json"]
         for n in [".agents/skills/x/SKILL.md", ".agents/skills/x/LICENSE", ".agents/skills/x/requirements.txt",
-                  ".agents/skills/x/merges.txt", "claude-config/README.md", "a.md"] + [".agents/skills/x/" + n for n in state]:
+                  ".agents/skills/x/merges.txt", "claude-config/README.md", "a.md",
+                  # agent-skills goes along with its skills' state left out; the vendor cache stays (code-review 2026-12-11)
+                  "agent-skills/README.md", "agent-skills/skills/y/SKILL.md", "agent-skills/skills/y/data/history.jsonl",
+                  "agent-skills/skills/y/agents/openai.yaml", ".cache/agent-skills/vendor/v@1/SKILL.md",
+                  ".cache/agent-skills/vendor/v@1/state.json", ".cache/pip/x.txt"] + [".agents/skills/x/" + n for n in state]:
             write(os.path.join(self.a, "proj", n), "x")
         kept = [p for p, d in F.kept_entries({"id": 0}, F.STORAGES["a"], "proj", F.rclone_filter(src="proj", agents=False)) if not d]
         self.assertEqual(sorted(kept), [".agents/skills/x/LICENSE", ".agents/skills/x/SKILL.md", ".agents/skills/x/merges.txt",
-                                        ".agents/skills/x/requirements.txt", "a.md", "claude-config/README.md"])
+                                        ".agents/skills/x/requirements.txt", ".cache/pip/x.txt", "a.md", "agent-skills/README.md",
+                                        "agent-skills/skills/y/SKILL.md", "claude-config/README.md"])
         self.assertFalse(F.blocked("proj/.agents/skills/x/merges.txt", False))  # shown there: copied as well
         [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "proj"}], "dst": {"s": "b", "p": ""}}))
         self.assertEqual(job["state"], "done", job.get("error"))
@@ -1908,7 +1925,7 @@ class Transfers(unittest.TestCase):
             os.makedirs(os.path.join(self.b, "h"))
             [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "proj"}], "dst": {"s": "b", "p": "h"}}))
             self.assertEqual(job["state"], "done", job.get("error"))
-            self.assertEqual(self.tree(os.path.join(self.b, "h", "proj")), ["a.md"])
+            self.assertEqual(self.tree(os.path.join(self.b, "h", "proj")), [".cache/pip/x.txt", "a.md"])
         finally:
             F.STORAGES["b"]["kind"] = "data"
 
@@ -2474,14 +2491,26 @@ class Transfers(unittest.TestCase):
         self.addCleanup(F.STORAGES["b"].__setitem__, "kind", "data")
         os.makedirs(os.path.join(self.b, "backup"))
         for n in ["claude-config/skills/x/SKILL.md", "claude-config/skills/x/state.json", "claude-config/agents/a.md",
-                  ".agents/skills/x/SKILL.md", ".agents/notes.md", "notes.md"]:
+                  ".agents/skills/x/SKILL.md", ".agents/notes.md", "notes.md", "agent-skills/install.py",
+                  "agent-skills/skills/z/SKILL.md", ".cache/agent-skills/vendor/v@1/SKILL.md", ".cache/agent-skills/vendor/v@1/state.json"]:
             write(os.path.join(self.a, "home", n), "x")
-        for src in ("home/claude-config", "home/.agents"):
+        for src in ("home/claude-config", "home/.agents", "home/agent-skills", "home/.cache/agent-skills"):
             with self.assertRaises(F.WriteBlocked, msg=src):
                 F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": src}], "dst": {"s": "b", "p": "backup"}})
         [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "home"}], "dst": {"s": "b", "p": "backup"}}))
         self.assertEqual(job["state"], "done", job.get("error"))
         self.assertEqual(self.tree(os.path.join(self.b, "backup", "home")), ["notes.md"])
+        write(os.path.join(self.a, "home2", ".cache", "agent-skills", "vendor", "v@1", "SKILL.md"), "x")
+        write(os.path.join(self.a, "home2", "agent-skills", "install.py"), "x")
+        write(os.path.join(self.a, "home2", ".cache", "pip", "x.txt"), "x")
+        for op in ("copy", "move"):  # ~/.cache does not go anywhere with the vendor cache in it (code-review 2026-12-11)
+            with self.assertRaises(F.WriteBlocked):
+                F.plan_transfer("t", {"op": op, "items": [{"s": "a", "p": "home2/.cache"}], "dst": {"s": "b", "p": "backup"}})
+        with self.assertRaises(F.WriteBlocked):
+            F.rename({"s": "a", "p": "home2/.cache", "name": ".cache-old"})
+        with self.assertRaises(F.WriteBlocked) as c:
+            F.rename({"s": "a", "p": "home2/agent-skills/install.py", "name": "x.py"})
+        self.assertIn("~/agent-skills", str(c.exception))  # the repo, not 上下文: a pull resets edits made there
         write(os.path.join(self.a, "Claude-Config", "Skills", "y", "SKILL.md"), "x")
         write(os.path.join(self.a, "Claude-Config", "Skills", "y", "state.json"), "x")
         [job] = self.wait(F.plan_transfer("t", {"op": "copy", "items": [{"s": "a", "p": "Claude-Config/Skills/y"}], "dst": {"s": "b", "p": "backup"}}))

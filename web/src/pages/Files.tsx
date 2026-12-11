@@ -30,16 +30,20 @@ function skillFloor(path: string): number {
   const root = SKILL_ROOTS.find((r) => parts.length >= r.length && r.every((q, i) => q === "*" || q === parts[i]));
   return root ? root.length : 0;
 }
-// Folders filehub refuses every write in (skill folders, .agents, claude-config: backend write_blocked): the
+// Folders filehub refuses every write in (skill folders, .agents, claude-config, agent-skills: backend write_blocked): the
 // pane offers no write actions there, as on a read-only storage.
-const noWriteHere = (path: string) => skillFloor(path) > 0 || path.split("/").some((c) => /^(\.agents|claude-config)$/i.test(c));
+const AGENT_DIR = /^(\.agents|claude-config|agent-skills)$/iu; // u: ſ and the Kelvin K fold as APFS does (code-review)
+const lockMsg = (path: string) => path.split("/").some((c) => /^agent-skills$/iu.test(c))
+  ? "agent-skills 由仓库管理：在笔记本的 ~/agent-skills 里修改，commit 并 push（各节点 15 分钟内拉取）"
+  : "skill 和 agent 配置在文件页只读：请到 AI 页的上下文分区，或在主机上修改";
+const noWriteHere = (path: string) => skillFloor(path) > 0 || path.split("/").some((c) => AGENT_DIR.test(c));
 // A skill folder at any depth (backend in_skill_dir(anywhere=True)).
-const SKILL_ANY = /(^|\/)(\.claude\/skills|\.codex\/skills|\.claude\/plugins\/(cache\/[^/]+\/[^/]+\/[^/]+|synced\/[^/]+\/[^/]+)\/skills|\.agents\/skills|claude-config\/skills)(\/|$)/i;
+const SKILL_ANY = /(^|\/)(\.claude\/skills|\.codex\/skills|\.claude\/plugins\/(cache\/[^/]+\/[^/]+\/[^/]+|synced\/[^/]+\/[^/]+)\/skills|\.agents\/skills|claude-config\/skills|agent-skills\/(skills|vendor))(\/|$)/iu;
 // What a move may take away: as noWriteHere, except that anything but a skill folder may leave the trash
 // (backend resolve_write with allow_trash), and a drag offers no move the server refuses (code-review 2026-12-10).
 const noMoveFrom = (path: string) =>
   path.split("/")[0].toLowerCase() === ".trash" // in any spelling: on a Mac it is ~/.Trash
-    ? !path.includes("/") || SKILL_ANY.test(path) || /^(\.agents|claude-config)$/i.test(base(path)) // its target would be write-blocked
+    ? !path.includes("/") || SKILL_ANY.test(path) || AGENT_DIR.test(base(path)) // its target would be write-blocked
     : noWriteHere(path);
 // One level up, skipping the blocked folders above a skill folder (straight to the storage root).
 const upOf = (p: string) => (p.split("/").length <= skillFloor(p) ? "" : parent(p));
@@ -240,7 +244,7 @@ function Pane({ pane, index, side, storages, active, other, otherPath, desktop, 
             <button type="button" onClick={toggleHidden} className={`btn ml-auto shrink-0 ${st.hidden ? "text-ink" : "text-faint"}`} title="显示以点开头的文件，包括回收站 .trash（凭据文件始终隐藏）">.隐藏</button>
           </div>
           <div className="flex min-h-[26px] flex-wrap items-center gap-1.5 text-[11.5px]">
-            {!writable ? <span className="text-faint" title={lockedHere ? "skill 和 agent 配置在文件页只读：请到 AI 页的上下文分区，或在主机上修改" : undefined}>{lockedHere && s && !s.readonly ? "只读文件夹" : "只读存储"}</span> : (
+            {!writable ? <span className="text-faint" title={lockedHere ? lockMsg(st.path) : undefined}>{lockedHere && s && !s.readonly ? "只读文件夹" : "只读存储"}</span> : (
               <>
                 {desktop && <button type="button" className="btn" onClick={() => act.mkdir({ s: s.id, p: st.path })}>新建文件夹</button>}
                 <button type="button" className="btn" onClick={() => fileInput.current?.click()}>上传</button>

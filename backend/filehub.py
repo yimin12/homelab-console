@@ -107,6 +107,9 @@ BLOCKED_DIRS = {".ssh", ".gnupg", ".aws", ".kube", ".docker", ".password-store",
                 # Agent and tool config dirs that hold tokens and secret stores (QA 2026-11-07 found
                 # .orca/orcad-secret-store-*.json, .config/orca/agent-hooks/endpoint.env, .hermes/…/.envrc).
                 ".orca", ".config/orca", ".hermes", ".config/hermes", ".config/claude", ".config/codex", ".gemini",
+                # where agent-skills' install.py moves replaced skill folders, state and all (browser logins:
+                # Fable 2026-12-11); a skill folder there would show it
+                ".agent-skills-archive",
                 ".config/op", ".op", ".cloudflared", ".wrangler", ".oci", ".minikube", ".talos", ".config/bitwarden cli",
                 "bitwarden", ".bitwarden", "keyrings", ".secrets", "secrets", ".config/1password", ".1password",
                 ".config/doctl", ".config/hub", ".config/netlify", ".config/vercel", ".netlify", ".vercel",
@@ -159,7 +162,8 @@ BLOCKED_FILES = re.compile(
     r"\.env.*|.*\.env|.*\.env[._-].*|.*\.(keyring|jks|keystore|gpg|age|asc|kdb|1pux|ppk|wallet)|\.s3cfg|\.boto|\.dockercfg|\.htpasswd|"
     r"\.git-credentials.*|\.terraformrc|terraform" + PRE_TAIL + r"\.rc|\.claude" + PRE_TAIL + r"\.json.*|\.credentials" + PRE_TAIL + r"\.json.*|"
     r"wallet" + PRE_TAIL + r"\.dat|rclone" + PRE_TAIL + r"\.conf|\.yarnrc(\.yml)?|_netrc|\.authinfo(\.gpg)?|\.mylogin\.cnf|kaggle\.json|\.viminfo|\.lesshst|"
-    r"history\.sqlite|(.*[._ -])?creds?" + PRE_TAIL + r"\.(json|ya?ml|toml|txt|env|ini))" +
+    r"history\.sqlite|local-edits-[^/]*\.patch|"  # install.py --pull: a node's local edits to agent-skills (code-review)
+    r"(.*[._ -])?creds?" + PRE_TAIL + r"\.(json|ya?ml|toml|txt|env|ini))" +
     COPY_TAIL + "$", re.I)
 # Folders named for the credential files they hold (cookiecutter's ".envs/.production/.postgres", an
 # "env.d", a "kubeconfig/" folder): hidden with all they hold.
@@ -285,14 +289,16 @@ class Hidden(Blocked):
 #    (".claude" / ".codex") is exempt, and only where the caller says the storage is a home (blocked()'s
 #    home=): a vault's .claude/skills on the NAS, or app.py's own checks, stay blocked.
 #  - .agents/skills and claude-config/skills are where most of the skills linked from ~/.claude/skills
-#    really live (npx skills; claude-config/install.sh).
+#    really live (npx skills; claude-config/install.sh); since 2026-12-10 ~/agent-skills/skills (the
+#    Forgejo agent-skills repo every node pulls) and ~/.cache/agent-skills/vendor (third-party skills it pins).
 # In all of them, matched ignoring case: files are shown only if they are docs, code or media (skill_ext_ok:
 # SAFE_EXT plus the SKILL_SH scripts),
 # so the state a skill keeps beside SKILL.md (browser state, cookies, session logs, .mcp.json) stays hidden;
 # directory copies out of them do the same (rclone_filter). None is writable (write_blocked): nothing can be
 # put there for an agent to run.
 SKILL_DIRS = [tuple(p.split("/")) for p in (".claude/skills", ".codex/skills", ".claude/plugins/cache/*/*/*/skills",
-                                             ".claude/plugins/synced/*/*/skills", ".agents/skills", "claude-config/skills")]
+                                             ".claude/plugins/synced/*/*/skills", ".agents/skills", "claude-config/skills",
+                                             "agent-skills/skills", "agent-skills/vendor")]
 SKILL_EXEMPT = (".claude", ".codex")
 SKILL_SH = ("sh", "bash", "zsh")  # scripts, beside SAFE_EXT; their names still get the credential-word rules
 # ... and plain docs skills ship beside SKILL.md (requirements.txt, LICENSE, Makefile): in .agents/skills and
@@ -301,6 +307,8 @@ SKILL_SH = ("sh", "bash", "zsh")  # scripts, beside SAFE_EXT; their names still 
 SKILL_DOC = ("txt",)
 SKILL_NAMES = re.compile(r"(license|licence|readme|notice|changelog|makefile|dockerfile)", re.I)
 SKILL_WRITE_MSG = "skill 和 Claude 配置在文件页只读：请到 AI 页的上下文分区，或在主机上修改"
+# agent-skills: an edit there is reset by the next pull on the nodes (install.py --pull), so not "上下文"
+AGENT_SKILLS_MSG = "agent-skills 由仓库管理，在文件页只读：在笔记本的 ~/agent-skills 里修改，commit 并 push（各节点 15 分钟内拉取）"
 
 
 def in_skill_dir(parts, any_case=False, anywhere=False):
@@ -370,6 +378,14 @@ WRITE_BLOCKED_DIRS = [tuple(p.split("/")) for p in (
     # Claude Code's own config, linked from ~/.claude (skills, agents, CLAUDE.md, settings.json whose hooks
     # run commands). Edited through the 上下文 list or on the host.
     "claude-config",
+    # The agent-skills checkout and its vendor cache (~/.cache/agent-skills): every node pulls the repo and
+    # runs its install.py and bin/; the skills there are linked from ~/.claude/skills. Changed in the repo.
+    # As with claude-config, a folder of that name anywhere counts (a note folder "agent-skills" too).
+    "agent-skills",
+    # ... and the cache as a path, outside AGENT_DIRS: ~/.cache cannot be renamed or moved away with it (the
+    # links would break; a move into the NAS would leave the skills' state behind), and NAS copies of a home
+    # leave the cache out (code-review 2026-12-11)
+    ".cache/agent-skills",
     "library/launchagents", "library/launchdaemons", "library/startupitems", "library/loginitems",
     ".config/systemd", ".config/autostart", ".config/environment.d", ".config/fish", ".config/git", ".config/nvim",
     ".config/upstart", ".local/bin", ".vim", ".oh-my-zsh", ".bashrc.d", ".profile.d", ".cargo", ".ipython",
@@ -396,7 +412,7 @@ PTH_DIRS = ("site-packages", "dist-packages")
 # and its .agents/: code-review 2026-12-09); the skill state inside them is still left out (rclone_filter's
 # skill rules, tighten_filter). They stay write-blocked everywhere: renamed or moved out of the pattern on the
 # NAS, a skill folder would show its hidden state files (Fable 2026-12-09).
-AGENT_DIRS = {(".agents",), ("claude-config",)}
+AGENT_DIRS = {(".agents",), ("claude-config",), ("agent-skills",)}
 
 
 def runs_agents(s):
@@ -407,7 +423,13 @@ def runs_agents(s):
 def skill_write(rel):
     """write_blocked because of a skill folder or agent/Claude config (for the message)."""
     parts = [fold(p) for p in rel.split("/") if p]
-    return in_skill_dir(parts, anywhere=True) or "claude-config" in parts or ".agents" in parts
+    return in_skill_dir(parts, anywhere=True) or any(p in parts for p in ("claude-config", ".agents", "agent-skills"))
+
+
+def write_msg(rel):
+    """Why a write_blocked path is refused, for the user."""
+    parts = [fold(p) for p in rel.split("/") if p]
+    return AGENT_SKILLS_MSG if "agent-skills" in parts else SKILL_WRITE_MSG if skill_write(rel) else WRITE_BLOCKED_MSG
 
 
 def write_blocked(rel):
@@ -828,7 +850,7 @@ def resolve_write(sid, path, what="目标", allow_trash=False, is_dir=None):
     # Moving something back out of the trash: the target is checked. Not out of a skill folder kept in the
     # trash: moved elsewhere whole, its state files would show (code-review 2026-12-09).
     if write_blocked(rel) and not (allow_trash and in_trash(rel, s) and not in_skill_dir(rel.split("/"), any_case=True, anywhere=True)):
-        raise WriteBlocked(SKILL_WRITE_MSG if skill_write(rel) else WRITE_BLOCKED_MSG)
+        raise WriteBlocked(write_msg(rel))
     return s, rel
 
 
@@ -1085,7 +1107,7 @@ def rclone_filter(skill=False, src="", windows=False, plain_levels=0, agents=Tru
         odd += ["[^/]*[. ]", "[^/.~]{1,6}~[0-9]{1,6}(\\.[^/.]{1,3})?", "[^/]*:[^/]*",
                 "[^/]*\\\\[^/]*"]  # a backslash: a separator on Windows ("..\\Startup\\x.bat" is one name on ext4)
     rules = [r for o in odd for r in ("- {{" + o + "}}/**", "- {{" + o + "}}")] + rules
-    sk = "(?i)(\\.agents|claude-config)/skills/([^/]*/)*"
+    sk = "(?i)(\\.agents/skills|claude-config/skills|agent-skills/skills|agent-skills/vendor)/([^/]*/)*"  # SKILL_DIRS found anywhere
     rules.append("- {{" + sk + rx(SKILL_HIDDEN_ALLOW)[len("{{(?i)"):])  # 1b. not those names in a skill folder (5b) (Fable)
     if not skill:  # (in a skill folder none of these is a doc, code or media file)
         rules.append("+ " + rx(BLOCKED_ALLOW, tail=False))           # 2. model files by exact name (no trail on "+": code-review)
@@ -1863,7 +1885,7 @@ def run_transfer(job):
     check_no_links(s1, src, want_dir=is_dir)
     back = job["op"] == "move" and s1["id"] == s2["id"] and trash_origin(s1, src) == dst  # put back where it was (as planned)
     if write_blocked(dst) or (not back and forms_write_blocked(s1, src, dst)):
-        raise WriteBlocked(SKILL_WRITE_MSG if skill_write(dst) else WRITE_BLOCKED_MSG)
+        raise WriteBlocked(write_msg(dst))
     if exposes_blocked(s1, src, dst):
         raise Refused(EXPOSE_MSG)
     check_no_links(s2, dst_dir, want_dir=True)
@@ -2089,7 +2111,7 @@ def _plan_transfer(user, body):
                 raise Blocked("blocked path")
             back = op == "move" and s1["id"] == s2["id"] and trash_origin(s1, src) == target  # put back where it was
             if write_blocked(target) or (not back and forms_write_blocked(s1, src, target)):
-                raise WriteBlocked(SKILL_WRITE_MSG if skill_write(target) else WRITE_BLOCKED_MSG)
+                raise WriteBlocked(write_msg(target))
             if exposes_blocked(s1, src, target):
                 raise Refused(EXPOSE_MSG)
             tk, sk, sm = bkey(s2["id"], target), bkey(s1["id"], src), "w" if op == "move" else "r"
