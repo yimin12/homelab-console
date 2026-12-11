@@ -66,6 +66,10 @@ window.addEventListener("popstate", () => {
   notify();
 });
 
+// sessionStorage key: the /files?s=&p=&f= link this app is about to open (pages/Files.tsx opens the file in the
+// reader only for that exact link, never for one that came from outside).
+export const FILES_OPEN = "files-open";
+
 export function navigate(path: string, { replace = false } = {}) {
   const canonical = canonicalPath(new URL(path, location.origin));
   if (canonical === location.pathname + location.search + location.hash) return;

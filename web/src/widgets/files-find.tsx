@@ -72,6 +72,7 @@ export function SpacePanel({ storage, path, label, onGo }: { storage: string; pa
   }, [storage, path]);
   if (d === "error") return <p className="text-[12px] text-red">读取失败</p>;
   if (!d) return <div className="h-48 animate-pulse rounded-xl bg-white/[0.03]" />;
+  if (d.bytes == null && /^\.(claude|codex)(\/|$)/.test(path)) return <p className="text-[12px] text-faint">.claude、.codex 里的 skill 目录不进索引，空间分析看不到这里</p>;
   if (d.bytes == null) return <p className="text-[12px] text-faint">这个存储还没有索引（每晚建一次）{d.error ? `：上次失败 ${d.error}` : ""}</p>;
   return (
     <div className="flex flex-col gap-4">

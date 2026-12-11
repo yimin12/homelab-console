@@ -14,12 +14,35 @@ import type { FileAudit, FileEntry, FileJob, FileRef, FileStorage } from "../lib
 import { bytes } from "../widgets/infra/kit";
 import { FileSearch, SpacePanel } from "../widgets/files-find";
 import { canRead, openReader, ReaderPanel } from "../widgets/reader/panel";
+import { FILES_OPEN } from "../lib/router";
 
 const api = (path: string, q: Record<string, string>) => `/api/files${path}?${new URLSearchParams(q)}`;
 const fileUrl = (s: string, p: string, dl = false) => api("/file", { s, p, ...(dl ? { dl: "1" } : {}) });
 const join = (a: string, b: string) => (a ? `${a}/${b}` : b);
 const save = (href: string) => { const a = document.createElement("a"); a.href = href; a.download = ""; document.body.append(a); a.click(); a.remove(); };
 const parent = (p: string) => p.split("/").slice(0, -1).join("/");
+// .claude and .codex stay blocked in filehub except their skill folders (backend/filehub.py SKILL_DIRS, exact
+// spelling): below one, the folders above it down to the storage root cannot be listed. How many leading
+// components of path are such a blocked ancestor's (0: none).
+const SKILL_ROOTS = [".claude/skills", ".codex/skills", ".claude/plugins/cache/*/*/*/skills", ".claude/plugins/synced/*/*/skills"].map((r) => r.split("/"));
+function skillFloor(path: string): number {
+  const parts = path ? path.split("/") : [];
+  const root = SKILL_ROOTS.find((r) => parts.length >= r.length && r.every((q, i) => q === "*" || q === parts[i]));
+  return root ? root.length : 0;
+}
+// Folders filehub refuses every write in (skill folders, .agents, claude-config: backend write_blocked): the
+// pane offers no write actions there, as on a read-only storage.
+const noWriteHere = (path: string) => skillFloor(path) > 0 || path.split("/").some((c) => /^(\.agents|claude-config)$/i.test(c));
+// A skill folder at any depth (backend in_skill_dir(anywhere=True)).
+const SKILL_ANY = /(^|\/)(\.claude\/skills|\.codex\/skills|\.claude\/plugins\/(cache\/[^/]+\/[^/]+\/[^/]+|synced\/[^/]+\/[^/]+)\/skills|\.agents\/skills|claude-config\/skills)(\/|$)/i;
+// What a move may take away: as noWriteHere, except that anything but a skill folder may leave the trash
+// (backend resolve_write with allow_trash), and a drag offers no move the server refuses (code-review 2026-12-10).
+const noMoveFrom = (path: string) =>
+  path.split("/")[0].toLowerCase() === ".trash" // in any spelling: on a Mac it is ~/.Trash
+    ? !path.includes("/") || SKILL_ANY.test(path) || /^(\.agents|claude-config)$/i.test(base(path)) // its target would be write-blocked
+    : noWriteHere(path);
+// One level up, skipping the blocked folders above a skill folder (straight to the storage root).
+const upOf = (p: string) => (p.split("/").length <= skillFloor(p) ? "" : parent(p));
 const base = (p: string) => p.split("/").pop() ?? p;
 const date = (t: number) => (t ? new Date(t * 1000).toLocaleString("zh-CN", { year: "2-digit", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "");
 const DRAG = "application/x-filehub";
@@ -134,13 +157,15 @@ function useAsk(): [ReactNode, (o: AskOpts) => Promise<string | null>] {
 
 function Crumbs({ label, path, onGo }: { label: string; path: string; onGo: (p: string) => void }) {
   const parts = path ? path.split("/") : [];
+  const floor = skillFloor(path); // crumbs above a skill folder are blocked folders: shown, not links
   return (
     <div className="scroll-thin flex min-w-0 items-center gap-1 overflow-x-auto text-[12px] whitespace-nowrap">
       <button type="button" className="text-violet hover:underline" onClick={() => onGo("")}>{label}</button>
       {parts.map((p, i) => (
         <span key={i} className="flex items-center gap-1">
           <span className="text-faint">/</span>
-          <button type="button" className={i === parts.length - 1 ? "text-ink" : "text-muted hover:underline"} onClick={() => onGo(parts.slice(0, i + 1).join("/"))}>{p}</button>
+          {i < floor - 1 ? <span className="text-faint" title="受保护的文件夹，只有其中的 skill 目录能打开">{p}</span>
+            : <button type="button" className={i === parts.length - 1 ? "text-ink" : "text-muted hover:underline"} onClick={() => onGo(parts.slice(0, i + 1).join("/"))}>{p}</button>}
         </span>
       ))}
     </div>
@@ -157,26 +182,43 @@ type Actions = {
   download: (dir: FileRef, names: string[], hidden: boolean, entries: FileEntry[]) => void;
 };
 
-function Pane({ pane, index, side, storages, active, other, desktop, onFocus, onPreview, act }: {
-  pane: Pane; index: number; side: string; storages: FileStorage[]; active: boolean; other: FileStorage | null; desktop: boolean; onFocus: () => void;
+function Pane({ pane, index, side, storages, active, other, otherPath, desktop, onFocus, onPreview, act }: {
+  pane: Pane; index: number; side: string; storages: FileStorage[]; active: boolean; other: FileStorage | null; otherPath: string; desktop: boolean; onFocus: () => void;
   onPreview: (s: string, p: string) => void; act: Actions;
 }) {
   const { st, open, toggleHidden, sel, toggle } = pane;
   const s = storages.find((x) => x.id === st.storage);
   const [over, setOver] = useState<string | null>(null); // "" = the pane itself, else a folder name
   const fileInput = useRef<HTMLInputElement>(null);
-  const writable = Boolean(s && !s.readonly);
+  const lockedHere = noWriteHere(st.path);
+  const writable = Boolean(s && !s.readonly) && !lockedHere;
+  // A drop target or a selected row inside a read-only folder (claude-config, .agents, a skill folder): the
+  // server refuses those writes, so the pane does not offer them.
+  const canWriteIn = (dir: string) => Boolean(s && !s.readonly) && !noWriteHere(dir);
   const picked = [...sel].map((n) => ({ s: st.storage!, p: join(st.path, n) }));
+  const pickedWritable = writable && !picked.some((x) => noWriteHere(x.p));
+  const pickedMovable = Boolean(s && !s.readonly) && !picked.some((x) => noMoveFrom(x.p));
+  const otherWritable = Boolean(other && !other.readonly) && !noWriteHere(otherPath);
   const dragOver = (target: string) => (e: React.DragEvent) => {
     const t = e.dataTransfer.types;
-    if (!writable || !(t.includes(DRAG) || (t.includes("Files") && !t.includes(DRAG)))) return;
+    if (!canWriteIn(target ? join(st.path, target) : st.path) || !(t.includes(DRAG) || (t.includes("Files") && !t.includes(DRAG)))) {
+      // A row that takes no drop is not the pane's folder either: without this the pane took it (code-review 2026-12-10)
+      if (target) { e.stopPropagation(); setOver(null); }
+      // ... and the browser must not take it: a file dropped there would open in place of the dashboard (code-review)
+      if (t.includes("Files") || t.includes(DRAG)) { e.preventDefault(); e.dataTransfer.dropEffect = "none"; }
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = t.includes(DRAG) && MOVE_KEYS(e) ? "move" : "copy";
     setOver(target);
   };
   const dropOn = (target: string) => (e: React.DragEvent) => {
-    if (!writable || !st.storage) return;
+    if (!canWriteIn(target ? join(st.path, target) : st.path) || !st.storage) {
+      e.preventDefault(); // never the browser's own drop (it would leave the page)
+      if (target) e.stopPropagation();
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     setOver(null);
@@ -198,7 +240,7 @@ function Pane({ pane, index, side, storages, active, other, desktop, onFocus, on
             <button type="button" onClick={toggleHidden} className={`btn ml-auto shrink-0 ${st.hidden ? "text-ink" : "text-faint"}`} title="显示以点开头的文件，包括回收站 .trash（凭据文件始终隐藏）">.隐藏</button>
           </div>
           <div className="flex min-h-[26px] flex-wrap items-center gap-1.5 text-[11.5px]">
-            {!writable ? <span className="text-faint">只读存储</span> : (
+            {!writable ? <span className="text-faint" title={lockedHere ? "skill 和 agent 配置在文件页只读：请到 AI 页的上下文分区，或在主机上修改" : undefined}>{lockedHere && s && !s.readonly ? "只读文件夹" : "只读存储"}</span> : (
               <>
                 {desktop && <button type="button" className="btn" onClick={() => act.mkdir({ s: s.id, p: st.path })}>新建文件夹</button>}
                 <button type="button" className="btn" onClick={() => fileInput.current?.click()}>上传</button>
@@ -210,12 +252,12 @@ function Pane({ pane, index, side, storages, active, other, desktop, onFocus, on
                 <span className="ml-1 text-faint">已选 {sel.size}</span>
                 <button type="button" className="btn" onClick={() => act.download({ s: s.id, p: st.path }, [...sel], st.hidden, st.entries ?? [])}
                   title={sel.size > 1 || st.entries?.find((e) => sel.has(e.name))?.dir ? "打包成一个 zip 下载（包括文件夹里的内容，凭据文件除外）" : "下载这个文件"}>下载</button>
-                {writable && sel.size === 1 && <button type="button" className="btn" onClick={() => act.rename(picked[0])}>重命名</button>}
-                {writable && <button type="button" className="btn text-red" onClick={() => act.trash(picked)}>删除</button>}
-                {other && !other.readonly && (
+                {pickedWritable && sel.size === 1 && <button type="button" className="btn" onClick={() => act.rename(picked[0])}>重命名</button>}
+                {pickedWritable && <button type="button" className="btn text-red" onClick={() => act.trash(picked)}>删除</button>}
+                {other && otherWritable && (
                   <>
                     <button type="button" className="btn" onClick={() => act.send("copy", picked, index)} title={`复制到另一栏（${other.label}）`}>复制到另一栏</button>
-                    {writable && <button type="button" className="btn" onClick={() => act.send("move", picked, index)} title={`移动到另一栏（${other.label}）`}>移动到另一栏</button>}
+                    {pickedMovable && <button type="button" className="btn" onClick={() => act.send("move", picked, index)} title={`移动到另一栏（${other.label}）`}>移动到另一栏</button>}
                   </>
                 )}
                 <button type="button" className="btn text-faint" onClick={pane.clearSel}>取消选择</button>
@@ -230,7 +272,7 @@ function Pane({ pane, index, side, storages, active, other, desktop, onFocus, on
           <div className="scroll-thin -mx-1 flex max-h-[62vh] flex-col overflow-y-auto">
             {st.path && (
               <button type="button" className="rounded px-1 py-1 text-left text-[12.5px] text-muted hover:bg-white/[0.04]"
-                onClick={() => open(s.id, parent(st.path))}>↩ 上一级</button>
+                onClick={() => open(s.id, upOf(st.path))}>↩ 上一级</button>
             )}
             {st.error ? <div className="p-3 text-[12px] text-red">{st.error}</div>
               : !st.entries ? Array.from({ length: 6 }, (_, i) => <div key={i} className="m-1 h-5 animate-pulse rounded bg-white/[0.04]" />)
@@ -295,7 +337,7 @@ function Preview({ target, back, onClose }: { target: { s: string; p: string } |
 
 const OPS: Record<string, string> = { copy: "复制", move: "移动", mkdir: "新建文件夹", rename: "重命名", trash: "删除", upload: "上传",
   download: "下载", purge: "清理回收站", list: "浏览", file: "读取" };
-const PHASE: Record<string, string> = { copy: "传输", verify: "校验", cleanup: "删除源文件", rename: "改名" };
+const PHASE: Record<string, string> = { count: "统计", copy: "传输", verify: "校验", cleanup: "删除源文件", rename: "改名" };
 const STATE: Record<string, string> = { queued: "排队", running: "进行中", done: "完成", failed: "失败", cancelled: "已取消" };
 
 type Upload = { id: number; name: string; loaded: number; total: number; state: "running" | "done" | "failed"; error?: string };
@@ -377,7 +419,23 @@ function AuditLog({ open, onClose, label }: { open: boolean; onClose: () => void
   );
 }
 
+// A link into this page: /files?s=<storage>&p=<folder>&f=<file> opens the folder in the left pane (the AI
+// page's 上下文 list links skills here), once the storage list has loaded: an unknown or offline storage
+// gets a notice instead. The file opens in the reader only when this app made the link (FILES_OPEN, set just
+// before navigating), so a link from outside cannot make the browser fetch and render a file without a
+// click. Read once; the query is then dropped from the address.
+type DeepLink = { s: string; p: string; f: string | null; open: boolean };
+function readDeepLink(): DeepLink | null {
+  const q = new URLSearchParams(location.search);
+  const s = q.get("s");
+  if (!s) return null;
+  let open = false;
+  try { open = sessionStorage.getItem(FILES_OPEN) === location.pathname + location.search; } catch { /* storage off */ }
+  return { s, p: q.get("p") ?? "", f: q.get("f"), open };
+}
+
 export default function Files() {
+  const [deep] = useState(readDeepLink);
   const [storages, setStorages] = useState<FileStorage[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [active, setActive] = useState(0);
@@ -413,10 +471,32 @@ export default function Files() {
     load();
     return () => { alive = false; window.clearTimeout(timer); };
   }, []);
-  const panes = [usePane("nas-media"), usePane(null)];
+  const panes = [usePane(deep ? null : "nas-media"), usePane(null)];
+  useEffect(() => {
+    if (!deep) return;
+    history.replaceState(history.state, "", location.pathname + location.hash);
+    try { sessionStorage.removeItem(FILES_OPEN); } catch { /* storage off */ }
+  }, [deep]);
   const reloadRef = useRef(() => {});
   reloadRef.current = () => panes.forEach((p) => p.reload());
   const say = (m: string) => { setNotice(m); window.setTimeout(() => setNotice((c) => (c === m ? null : c)), 8000); };
+  const deepDone = useRef(false);
+  const openLeft = panes[0].open;
+  useEffect(() => {
+    if (!deep || !storages || deepDone.current) return;
+    deepDone.current = true;
+    const s = storages.find((x) => x.id === deep.s);
+    if (!s || s.online === false) {
+      openLeft("nas-media");
+      say(s ? `${s.label} 现在离线，链接里的文件夹打不开` : "链接里的存储不存在");
+      return;
+    }
+    openLeft(deep.s, deep.p);
+    if (!deep.f || !deep.open) return;
+    const path = join(deep.p, deep.f);
+    if (canRead(deep.s, path)) openReader(deep.s, path);
+    else setPreview({ s: deep.s, p: path });
+  }, [deep, storages, openLeft]); // eslint-disable-line react-hooks/exhaustive-deps -- say: setters only
 
   // Job progress: server-sent events; a job that just ended refreshes the panes.
   useEffect(() => {
@@ -495,6 +575,10 @@ export default function Files() {
         } catch { return; }
         const op = MOVE_KEYS(e) ? "move" : "copy";
         if (items.some((i) => i.s === target.s && (parent(i.p) === target.p || i.p === target.p))) return; // dropped where it already is
+        if (op === "move" && items.some((i) => noMoveFrom(i.p))) {
+          say("这里是只读文件夹，只能复制：拖放时不要按 Shift 或 ⌘");
+          return;
+        }
         void transfer(op, items, target);
       } else if (e.dataTransfer.files.length) {
         void upload(target, [...e.dataTransfer.files]);
@@ -585,7 +669,7 @@ export default function Files() {
           {panes.map((p, i) => (
             <div key={i} className={i === 1 ? "hidden xl:block" : ""}>
               <Pane pane={p} index={i} side={i === 0 ? "左栏" : "右栏"} storages={storages ?? []} active={wide && active === i} desktop={desktop}
-                other={wide ? storages?.find((s) => s.id === panes[1 - i].st.storage) ?? null : null}
+                other={wide ? storages?.find((s) => s.id === panes[1 - i].st.storage) ?? null : null} otherPath={panes[1 - i].st.path}
                 onFocus={() => setActive(i)} onPreview={(s, path) => {
                   if (canRead(s, path)) return openReader(s, path); // every viewer is the reader panel
                   previewBack.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -618,6 +702,8 @@ export default function Files() {
                   {OPS[j.op]} {base(j.spec.src.p)}{j.spec.dir ? "/" : ""} <span className="text-faint">{label(j.spec.src.s)} → {label(j.spec.dst.s)}{j.spec.dst.p ? `/${j.spec.dst.p}` : ""}</span>
                   {j.state === "running" && j.phase ? <span className="text-faint"> · {PHASE[j.phase] ?? j.phase}{j.speed ? ` ${bytes(j.speed, 1)}/s` : ""}{j.current ? ` · ${base(j.current)}` : ""}</span> : null}
                   {j.error ? <span className="text-red"> · {j.error}</span> : null}
+                  {j.state === "done" && !j.left_out && j.left_out_min ? <span className="text-amber"> · 可能有项目{j.op === "move" ? "留在原处" : "没有复制"}（没有统计完：文件夹太多、太慢或读取失败）</span> : null}
+                  {j.state === "done" && j.left_out ? <span className="text-amber" title="凭据文件或文件夹、skill 的状态文件、没有权限读的文件夹，或目标系统存不下的名字（如复制到 Windows 时带冒号的文件名）；一个文件夹算一项"> · {j.left_out_min ? "至少 " : ""}{j.left_out} 项{j.op === "move" ? "留在原处" : "没有复制"}（受保护、读不了，或目标不支持的名字）</span> : null}
                 </span>
                 <div className="h-1.5 overflow-hidden rounded bg-white/[0.06]"><div className={`h-full origin-left transition-transform ${j.state === "failed" ? "bg-red" : j.state === "done" ? "bg-green" : "bg-violet"}`} style={{ transform: `scaleX(${pct / 100})` }} /></div>
                 <span className="num flex items-center justify-end gap-1 text-faint">

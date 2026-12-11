@@ -24,6 +24,7 @@ data:
     [
       {
         "id": "nas-media",
+        "case_sensitive": true,
         "label": "media · 影音",
         "group": "TrueNAS",
         "type": "local",
@@ -33,6 +34,7 @@ data:
       },
       {
         "id": "nas-a",
+        "case_sensitive": true,
         "label": "nas-a",
         "group": "TrueNAS",
         "type": "local",
@@ -42,6 +44,7 @@ data:
       },
       {
         "id": "nas-b",
+        "case_sensitive": true,
         "label": "nas-b",
         "group": "TrueNAS",
         "type": "local",
@@ -51,6 +54,7 @@ data:
       },
       {
         "id": "nas-c",
+        "case_sensitive": true,
         "label": "nas-c",
         "group": "TrueNAS",
         "type": "local",
@@ -60,6 +64,7 @@ data:
       },
       {
         "id": "nas-reports",
+        "case_sensitive": true,
         "label": "reports · 研究报告",
         "group": "TrueNAS",
         "type": "local",
@@ -69,6 +74,7 @@ data:
       },
       {
         "id": "nas-obsidian",
+        "case_sensitive": true,
         "label": "obsidian · 笔记库",
         "group": "TrueNAS",
         "type": "local",
@@ -78,6 +84,8 @@ data:
       },
       {
         "id": "nas-skills",
+        "case_sensitive": true,
+        "skills": true,
         "label": "sync/skills",
         "group": "TrueNAS",
         "type": "local",
@@ -87,6 +95,7 @@ data:
       },
       {
         "id": "app-immich",
+        "case_sensitive": true,
         "label": "Immich 照片库",
         "group": "TrueNAS",
         "type": "local",
@@ -96,6 +105,7 @@ data:
       },
       {
         "id": "app-paperless",
+        "case_sensitive": true,
         "label": "Paperless 文档",
         "group": "TrueNAS",
         "type": "local",
@@ -105,6 +115,8 @@ data:
       },
       {
         "id": "orca01-home",
+        "case_sensitive": true,
+        "home": true,
         "label": "orca01 ~",
         "group": "orca01",
         "type": "sftp",
@@ -116,6 +128,8 @@ data:
       },
       {
         "id": "orca02-home",
+        "case_sensitive": true,
+        "home": true,
         "label": "orca02 ~",
         "group": "orca02",
         "type": "sftp",
@@ -127,6 +141,8 @@ data:
       },
       {
         "id": "media01-home",
+        "case_sensitive": true,
+        "home": true,
         "label": "media01 ~",
         "group": "media01",
         "type": "sftp",
@@ -138,6 +154,8 @@ data:
       },
       {
         "id": "ubuntu-5090-home",
+        "case_sensitive": true,
+        "home": true,
         "label": "ubuntu-5090 ~",
         "group": "ubuntu-5090",
         "type": "sftp",
@@ -149,6 +167,7 @@ data:
       },
       {
         "id": "ubuntu-5090-data",
+        "case_sensitive": true,
         "label": "ubuntu-5090 /mnt/data",
         "group": "ubuntu-5090",
         "type": "sftp",
@@ -160,6 +179,7 @@ data:
       },
       {
         "id": "macmini-home",
+        "home": true,
         "label": "macmini ~",
         "group": "macmini",
         "type": "sftp",
@@ -171,6 +191,7 @@ data:
       },
       {
         "id": "pve01-files",
+        "case_sensitive": true,
         "label": "pve01 hdd/files",
         "group": "pve01",
         "type": "sftp",
@@ -182,6 +203,8 @@ data:
       },
       {
         "id": "win-station-home",
+        "windows": true,
+        "home": true,
         "label": "win-station ~",
         "group": "win-station",
         "type": "sftp",
@@ -193,6 +216,7 @@ data:
       },
       {
         "id": "win-station-y",
+        "windows": true,
         "label": "win-station Y:",
         "group": "win-station",
         "type": "sftp",
@@ -204,6 +228,7 @@ data:
       },
       {
         "id": "mbp-home",
+        "home": true,
         "label": "MacBook ~",
         "group": "mbp",
         "type": "sftp",

@@ -9,13 +9,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Card } from "../../components/Card";
 import { Segmented } from "../../components/Segmented";
+import { FILES_OPEN, navigate } from "../../lib/router";
 import { ago, tok } from "./format";
 import { HOST_ORDER, hostCmp, organize } from "./contextList";
 
 type Kind = "instructions" | "memory_index" | "memory" | "skill" | "agent" | "prompt" | "tools";
 type PendingOp = { id: number; action: "update" | "delete" } | null;
 type Item = {
-  id: number; host: string; path: string; kind: Kind; name: string; description: string; scope: string;
+  id: number; host: string; path: string; real_path?: string | null; kind: Kind; name: string; description: string; scope: string;
   sha: string | null; bytes: number | null; tokens: number; resident_tokens: number; status: "ok" | "blocked";
   readonly: boolean; mtime: number | null; indexed_at: number; pending_op?: PendingOp; score?: number; snippet?: string;
 };
@@ -41,6 +42,33 @@ const FILTERS: { value: Filter; label: string; kinds: Kind[] }[] = [
   { value: "memory", label: "记忆", kinds: ["memory", "memory_index"] },
   { value: "prompt", label: "集群 prompt", kinds: ["prompt"] },
 ];
+// Each host's home folder in the 文件 page (filehub storages). There, a .claude or .codex folder at any depth
+// stays blocked except the skill folders at the home's top (backend/filehub.py SKILL_DIRS, read-only), and a
+// path through a link is never followed: so the link goes to where the file really lives (real_path), and
+// not for paths that rule refuses. filehub's other name rules (credential words, ":" or "~1" in a name) are
+// not repeated here: such a rare link opens on the page's own 403. Never for an item withheld as
+// credential-like (status blocked): the file page would show what the index kept on the host.
+const HOME_STORAGE: Record<string, string> = { mbp: "mbp-home", orca01: "orca01-home", orca02: "orca02-home" };
+const SKILL_HOME = /^~\/(\.claude\/skills|\.codex\/skills|\.claude\/plugins\/cache\/[^/]+\/[^/]+\/[^/]+\/skills|\.claude\/plugins\/synced\/[^/]+\/[^/]+\/skills)\//;
+// Where filehub treats a folder as a skill's (read-only, docs/code/media only): a skill whose link leads
+// anywhere else (a repo of its own) gets no button, since there its state files would show and it would be
+// writable.
+const SKILL_RULES = /^~\/(\.claude\/skills|\.codex\/skills|\.claude\/plugins\/(cache\/[^/]+\/[^/]+\/[^/]+|synced\/[^/]+\/[^/]+)\/skills|claude-config\/skills|(.+\/)?\.agents\/skills)\//i;
+function filesLink(it: Item): string | null {
+  // Skills only: their folders are read-only in the files page. AGENTS.md, CLAUDE.md or a memory opened there
+  // could be saved without the admin mode the 上下文 editor asks for (code-review 2026-12-09).
+  if (it.kind !== "skill") return null;
+  const storage = HOME_STORAGE[it.host];
+  const path = it.real_path || it.path;
+  if (!storage || it.status !== "ok" || !path.startsWith("~/")) return null;
+  if (path.split("/").some((c) => /^\.(claude|codex)$/i.test(c)) && !SKILL_HOME.test(path)) return null;
+  if (!SKILL_RULES.test(path)) return null;
+  const parts = path.slice(2).split("/");
+  const q = new URLSearchParams({ s: storage, p: parts.slice(0, -1).join("/"), f: parts[parts.length - 1] });
+  return `/files?${q}`;
+}
+const readonlyWhy = (it: Item) => (it.kind === "tools" ? "在 ~/agent-skills 里改"
+  : it.kind === "prompt" ? "改动请走 git" : "插件自带：在插件里改，插件更新会覆盖");
 const OP_STATE: Record<string, string> = { pending: "等待主机", done: "已完成", conflict: "冲突", failed: "失败", cancelled: "已撤销" };
 
 const post = (url: string, body: unknown) =>
@@ -102,7 +130,7 @@ function Row({ it, hosts, active, onPick }: { it: Item; hosts: string[]; active:
       </span>
       <span className="num flex shrink-0 items-center gap-1.5 text-[11px]">
         {it.status === "blocked" && <span className="text-red" title="看起来含有凭据，内容没有上传">已拦截</span>}
-        {it.readonly && <span className="text-faint" title={it.kind === "tools" ? "在 ~/agent-skills 里改" : "改动请走 git"}>只读</span>}
+        {it.readonly && <span className="text-faint" title={readonlyWhy(it)}>只读</span>}
         {it.pending_op && <span className="text-amber">{it.pending_op.action === "delete" ? "待删除" : "待写入"}</span>}
         {it.score !== undefined && <span className="text-cyan">{it.score.toFixed(2)}</span>}
         {it.resident_tokens > 0 && <span className="text-violet" title="每个会话自动加载的部分">常驻 {tok(it.resident_tokens)}</span>}
@@ -196,6 +224,7 @@ function Editor({ id, onChanged }: { id: number; onChanged: () => void }) {
   const stale = base.sha !== null && d.sha !== base.sha;  // the host has a newer version than the box
   const editable = !d.readonly && d.status === "ok" && !pending;
   const lastOp = d.ops[0];
+  const link = filesLink(d);
   return (
     <div className="flex min-w-0 flex-col gap-2.5">
       <div className="flex flex-wrap items-center gap-2">
@@ -203,7 +232,20 @@ function Editor({ id, onChanged }: { id: number; onChanged: () => void }) {
         <span className="text-[14px] text-ink">{d.name}</span>
         <span className="num text-[11px] text-faint">≈{tok(d.tokens)} tokens{d.resident_tokens ? ` · 常驻 ${tok(d.resident_tokens)}` : ""}</span>
       </div>
-      <div className="num break-all text-[11px] text-faint">{d.host}:{d.path}{d.mtime ? ` · 改于 ${ago(d.mtime)}` : ""}</div>
+      <div className="num flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-faint">
+        <span className="min-w-0 break-all">{d.host}:{d.path}{d.real_path ? ` → ${d.real_path}` : ""}{d.mtime ? ` · 改于 ${ago(d.mtime)}` : ""}</span>
+        {link && dirty && <span className="ml-auto shrink-0 rounded-full border border-line px-2.5 py-0.5 text-faint" title="有未保存的修改：先保存或还原">在文件中打开</span>}
+        {link && !dirty && (
+          // A plain link (new tab, copy address) that stays in the app on an ordinary click.
+          <a href={link} onClick={(e) => {
+            if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            e.preventDefault();
+            try { sessionStorage.setItem(FILES_OPEN, link); } catch { /* storage off: the folder still opens */ }
+            navigate(link);
+          }}
+            className="ml-auto shrink-0 rounded-full border border-line px-2.5 py-0.5 text-muted hover:text-ink">在文件中打开</a>
+        )}
+      </div>
       {d.description && <div className="text-[12px] text-muted">{d.description}</div>}
       {d.status === "blocked" ? (
         <div className="inner p-3 text-[12px] text-red">这个文件看起来含有凭据，内容没有离开主机。请在 {d.host} 上直接编辑。</div>
@@ -230,7 +272,8 @@ function Editor({ id, onChanged }: { id: number; onChanged: () => void }) {
       ) : d.readonly && d.kind === "tools" ? (
         <div className="text-[12px] text-faint">工具清单只读：在 ~/agent-skills 里改，ctxsync 下一轮自动更新这里。</div>
       ) : d.readonly ? (
-        <div className="text-[12px] text-faint">集群 prompt 只读：在 homelab-agents 仓库里改，CI 部署后自动更新这里。</div>
+        <div className="text-[12px] text-faint">{d.kind === "prompt" ? "集群 prompt 只读：在 homelab-agents 仓库里改，CI 部署后自动更新这里。"
+          : "插件自带的 skill 只读：插件更新会覆盖这里的改动，要改请在插件里改。"}</div>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" disabled={!dirty || stale || busy} onClick={() => act({ action: "update", content: text })}

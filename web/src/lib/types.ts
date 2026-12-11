@@ -185,7 +185,7 @@ export type FileEntry = { name: string; dir: boolean; size: number; mtime: numbe
 export type FileRef = { s: string; p: string };
 export type FileJob = { id: number; created: number; user: string; op: "copy" | "move";
   state: "queued" | "running" | "done" | "failed" | "cancelled"; phase: string | null; error: string | null;
-  bytes: number; total: number; speed?: number | null; eta?: number | null; current?: string | null;
+  bytes: number; total: number; speed?: number | null; eta?: number | null; current?: string | null; left_out?: number | null; left_out_min?: number | boolean | null;
   started?: number | null; finished?: number | null; spec: { src: FileRef; dst: FileRef; dir: boolean; overwrite: boolean } };
 export type FileAudit = { id: number; at: number; user: string; action: string; storage: string; path: string;
   dst_storage: string | null; dst_path: string | null; result: string; detail: string | null };

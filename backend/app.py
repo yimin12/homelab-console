@@ -772,7 +772,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with up:
             self.send_response(up.status if hasattr(up, "status") else up.code)
             for h in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Content-Disposition",
-                      "Content-Security-Policy", "X-Content-Type-Options", "Cache-Control", "ETag"):  # ETag: the note editor's if_match
+                      "Content-Security-Policy", "X-Content-Type-Options", "Cache-Control", "ETag",  # ETag: the note editor's if_match
+                      "X-Write-Blocked"):  # a skill folder or an auto-start path: the reader offers no 编辑
                 if up.headers.get(h):
                     self.send_header(h, up.headers[h])
             # A batch download (/zip) is chunked without a length; pass the chunks on, and only end the body

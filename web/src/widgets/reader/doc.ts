@@ -7,7 +7,9 @@ import { vfetch, fileUrlOf } from "../obsidian-vault";
 export const MAX_BYTES = 2 << 20;
 
 export type Enc = "utf-8" | "gbk" | "utf-16le" | "utf-16be";
-export type Doc = { s: string; p: string; base: string; version: string | null; crlf: boolean; bom: boolean; cut: boolean; enc: Enc; size: number };
+// noWrite: why filehub would refuse the save (X-Write-Blocked): "trash", or "1" for a skill folder, Claude's
+// config or an auto-start path; "" when it would not.
+export type Doc = { s: string; p: string; base: string; version: string | null; crlf: boolean; bom: boolean; cut: boolean; enc: Enc; size: number; noWrite: string };
 
 export function decode(buf: Uint8Array, cut: boolean): { text: string; enc: Enc; bom: boolean } {
   if (buf[0] === 0xff && buf[1] === 0xfe) return { text: new TextDecoder("utf-16le").decode(buf), enc: "utf-16le", bom: true };
@@ -50,6 +52,7 @@ async function readAtMost(r: Response, limit: number): Promise<Uint8Array> {
 export async function readDoc(s: string, p: string): Promise<{ doc: Doc; text: string }> {
   const r = await vfetch(fileUrlOf(s, p), { headers: { Range: `bytes=0-${MAX_BYTES - 1}` } });
   const version = (r.headers.get("ETag") || "").replace(/^W\//, "").replace(/"/g, "") || null;
+  const noWrite = r.headers.get("X-Write-Blocked") ?? "";
   let buf: Uint8Array = new Uint8Array(0);
   let cut = false;
   let size = 0;
@@ -70,16 +73,18 @@ export async function readDoc(s: string, p: string): Promise<{ doc: Doc; text: s
   const { text: raw, enc, bom } = decode(buf, cut);
   const crlf = raw.includes("\r\n");
   const text = crlf ? raw.replace(/\r\n/g, "\n") : raw;
-  return { doc: { s, p, base: text, version, crlf, bom, cut, enc, size }, text };
+  return { doc: { s, p, base: text, version, crlf, bom, cut, enc, size, noWrite }, text };
 }
 
-// Read-only storages, from /api/files/storages (cached for the page's life; a failure is retried next time).
+// Read-only storages, from /api/files/storages (cached for the page's life; a failure, including an error
+// answer such as a 502 while filehub restarts, is retried next time instead of making every storage read-only).
 let storages: Promise<Map<string, boolean>> | null = null;
 export function storageReadonly(s: string): Promise<boolean> {
   if (!storages) {
     storages = vfetch("/api/files/storages").then(async (r) => {
       const j = await r.json();
-      return new Map<string, boolean>((j.storages ?? []).map((x: { id: string; readonly?: boolean }) => [x.id, x.readonly !== false]));
+      if (!r.ok || !Array.isArray(j.storages)) throw new Error(`storages: HTTP ${r.status}`);
+      return new Map<string, boolean>(j.storages.map((x: { id: string; readonly?: boolean }) => [x.id, x.readonly !== false]));
     });
     storages.catch(() => { storages = null; });
   }
