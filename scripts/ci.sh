@@ -6,7 +6,13 @@ cd "$(git rev-parse --show-toplevel)"
 step() { printf '\n\033[1;35m▶ %s\033[0m\n' "$*"; }
 
 step "backend tests"
-python3 -m unittest discover -s backend -p "test_*.py"
+# The backend's one dependency (backend/requirements.txt), on the image's Python; uv keeps it out of the system.
+PY=(python3)
+if command -v uv >/dev/null; then
+  PY=(uv run -q --no-project --python 3.13 --with-requirements backend/requirements.txt python)
+fi
+"${PY[@]}" -c "import webauthn" || { echo "backend tests need py_webauthn: install uv, or pip install -r backend/requirements.txt"; exit 1; }
+"${PY[@]}" -m unittest discover -s backend -p "test_*.py"
 
 step "web: install, typecheck, build"
 (cd web && pnpm install --frozen-lockfile --silent && pnpm run build)

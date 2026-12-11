@@ -81,6 +81,7 @@ import urllib.request
 import zipfile
 
 import filehub_index as FX
+import passkey_store
 
 PORT = int(os.environ.get("PORT", "8090"))
 RCLONE = os.environ.get("RCLONE", "/usr/local/bin/rclone")
@@ -1140,6 +1141,7 @@ def setup_db():
         except sqlite3.OperationalError as e:
             if "duplicate column" not in str(e):  # full or read-only: setup_db() is tried again (flush_loop)
                 raise
+    passkey_store.init(DB)
     DB_READY[0] = True
 
 
@@ -2819,6 +2821,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         user = self.user()
         sid, rel = str(body.get("s", "")), str(body.get("p", ""))
         try:
+            if path.startswith("/passkeys/"):  # the dashboard's admin-mode passkeys, not files
+                return self.send_json(*passkey_store.handle(DB, DB_LOCK, path[len("/passkeys/"):], body))
             if path == "/mkdir":
                 s, made = make_dir(body)
                 index_refresh(s, made)
@@ -3298,6 +3302,7 @@ def index_loop():
 
 def main():
     global IDX
+    threading.stack_size(16 << 20)  # the image's threads get 1 MiB: deeply nested JSON in a request must not overflow the C stack
     STORAGES.update(load_storages())
     open_db(STATE_DB)
     try:

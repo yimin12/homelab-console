@@ -1,5 +1,5 @@
 // Admin mode: the financial pages (信用卡, 股票 and the Financial Brain summary on 首页) stay hidden until
-// an admin unlocks them with the admin password (backend/app.py admin_unlock). The unlock is an
+// an admin unlocks them with a passkey or the admin password (backend/app.py admin_unlock). The unlock is an
 // HttpOnly cookie the server checks on every financial request, so hiding here is only the view:
 // the data itself never reaches a locked browser. ADMIN_GATE=off on the server skips the password.
 import { useSyncExternalStore } from "react";
@@ -63,18 +63,79 @@ function post(path: string, body: unknown) {
   });
 }
 
-// Resolves to an error message, or null once unlocked.
-export async function unlockAdmin(password: string): Promise<string | null> {
+type Answer = Partial<AdminState> & { ok?: boolean; error?: string; options?: unknown };
+
+async function ask(path: string, body: unknown, failed: string): Promise<{ out?: Answer; error?: string }> {
   try {
-    const r = await post("/api/admin/unlock", { password });
-    const out = (await r.json().catch(() => ({}))) as Partial<AdminState> & { ok?: boolean; error?: string };
-    if (!r.ok || !out.ok) return out.error ?? `解锁失败（${r.status}）`;
-    set({ gate: out.gate ?? true, eligible: true, unlocked: true, until: out.until ?? null, configured: true });
-    signal();
-    return null;
+    const r = await post(path, body);
+    const out = (await r.json().catch(() => ({}))) as Answer;
+    return r.ok && out.ok ? { out } : { error: out.error ?? `${failed}（${r.status}）` };
   } catch {
-    return "连不上服务器";
+    return { error: "连不上服务器" };
   }
+}
+
+async function unlock(path: string, body: unknown): Promise<string | null> {
+  const { out, error } = await ask(path, body, "解锁失败");
+  if (!out) return error ?? "解锁失败";
+  set({ gate: out.gate ?? true, eligible: true, unlocked: true, until: out.until ?? null, configured: true });
+  signal();
+  return null;
+}
+
+// Resolves to an error message, or null once unlocked.
+export const unlockAdmin = (password: string) => unlock("/api/admin/unlock", { password });
+
+// Passkeys (backend/passkeys.py). The options are fetched before the click that uses them: Safari only
+// opens the passkey sheet straight from a user's action.
+// Not in the iPhone app: its WKWebView has no associated domain, so the system refuses passkeys there.
+export const passkeySupported = () =>
+  !navigator.userAgent.includes("HomelabApp/") &&
+  typeof PublicKeyCredential !== "undefined" && "parseRequestOptionsFromJSON" in PublicKeyCredential &&
+  "parseCreationOptionsFromJSON" in PublicKeyCredential;
+
+// options null without an error: this user has no passkey yet.
+export type PasskeyLookup = { options: PublicKeyCredentialRequestOptionsJSON | null; error?: string };
+
+export async function passkeyOptions(): Promise<PasskeyLookup> {
+  const { out, error } = await ask("/api/admin/passkey/options", {}, "读不到 passkey");
+  return { options: (out?.options as PublicKeyCredentialRequestOptionsJSON | undefined) ?? null, error };
+}
+
+// null once unlocked; "" when the user closed the browser's sheet (nothing to report).
+export async function unlockWithPasskey(options: PublicKeyCredentialRequestOptionsJSON, abort: AbortSignal): Promise<string | null> {
+  let credential: unknown;
+  try {
+    const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options);
+    credential = ((await navigator.credentials.get({ publicKey, signal: abort })) as PublicKeyCredential).toJSON();
+  } catch (e) {
+    const name = (e as Error).name;
+    return name === "NotAllowedError" || name === "AbortError" ? "" : `passkey 用不了（${name}）`;
+  }
+  return unlock("/api/admin/passkey/unlock", { credential });
+}
+
+export async function preparePasskey(password: string): Promise<{ options?: PublicKeyCredentialCreationOptionsJSON; error?: string }> {
+  const { out, error } = await ask("/api/admin/passkey/register-options", { password }, "添加失败");
+  return out ? { options: out.options as PublicKeyCredentialCreationOptionsJSON } : { error };
+}
+
+// null once added. spent: the server has used up the challenge, so a retry needs new options.
+export async function addPasskey(
+  options: PublicKeyCredentialCreationOptionsJSON, abort: AbortSignal,
+): Promise<{ error: string; spent: boolean } | null> {
+  let credential: unknown;
+  try {
+    const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(options);
+    credential = ((await navigator.credentials.create({ publicKey, signal: abort })) as PublicKeyCredential).toJSON();
+  } catch (e) {
+    const name = (e as Error).name;
+    if (name === "InvalidStateError") return { error: "这里已经有 passkey 了", spent: false };
+    const cancelled = name === "NotAllowedError" || name === "AbortError";
+    return { error: cancelled ? "没有添加（已取消）" : `添加失败（${name}）`, spent: false };
+  }
+  const { error } = await ask("/api/admin/passkey/register", { credential }, "添加失败");
+  return error ? { error, spent: true } : null;
 }
 
 // Locks only once the server has cleared the cookie; otherwise a reload would unlock again.
