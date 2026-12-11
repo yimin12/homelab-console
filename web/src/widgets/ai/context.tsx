@@ -68,7 +68,11 @@ function filesLink(it: Item): string | null {
   const q = new URLSearchParams({ s: storage, p: parts.slice(0, -1).join("/"), f: parts[parts.length - 1] });
   return `/files?${q}`;
 }
+// A file that really lives in the agent-skills checkout or its vendor cache (ctxdb model.repo_managed): the
+// nodes' pulls reset edits made there, so it is changed in the repo (homelab-agents marks it read-only).
+const repoManaged = (it: { path: string; real_path?: string | null }) => [it.real_path, it.path].some((p) => p != null && /^~\/(agent-skills|\.cache\/agent-skills)\//.test(p));
 const readonlyWhy = (it: Item) => (it.kind === "tools" ? "在 ~/agent-skills 里改"
+  : repoManaged(it) ? "由 agent-skills 仓库管理：在笔记本的 ~/agent-skills 里改，commit 并 push"
   : it.kind === "prompt" ? "改动请走 git" : "插件自带：在插件里改，插件更新会覆盖");
 const OP_STATE: Record<string, string> = { pending: "等待主机", done: "已完成", conflict: "冲突", failed: "失败", cancelled: "已撤销" };
 
@@ -274,6 +278,7 @@ function Editor({ id, onChanged }: { id: number; onChanged: () => void }) {
         <div className="text-[12px] text-faint">工具清单只读：在 ~/agent-skills 里改，ctxsync 下一轮自动更新这里。</div>
       ) : d.readonly ? (
         <div className="text-[12px] text-faint">{d.kind === "prompt" ? "集群 prompt 只读：在 homelab-agents 仓库里改，CI 部署后自动更新这里。"
+          : repoManaged(d) ? "由 agent-skills 仓库管理，这里只读：在笔记本的 ~/agent-skills 里改，commit 并 push；各节点 15 分钟内拉取，在别处改会被下次拉取重置。"
           : "插件自带的 skill 只读：插件更新会覆盖这里的改动，要改请在插件里改。"}</div>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
