@@ -3302,6 +3302,7 @@ def index_loop():
 
 def main():
     global IDX
+    threading.stack_size(16 << 20)  # the image's threads get 1 MiB: deeply nested JSON in a request must not overflow the C stack
     STORAGES.update(load_storages())
     open_db(STATE_DB)
     try:

@@ -176,8 +176,9 @@ class Passkeys(unittest.TestCase):
         code, _, cookie = self.post("passkey/register", {"credential": mine.create(options)})  # no cookie
         self.assertEqual((code, cookie), (401, None))
         self.assertIsNone(self.login_options())
-        self.assertEqual(self.register(mine.create(options))[0], 200)  # the same challenge still works for the dialog
-        self.assertEqual(filehub.DB.execute("SELECT count(*) FROM passkey_challenges WHERE challenge LIKE ?", (options["challenge"],)).fetchone()[0], 0)
+        credential = mine.create(options)
+        self.assertEqual(self.register(credential)[0], 200)  # the same challenge still works for the dialog, once
+        self.assertEqual(self.register(credential)[0], 400)
 
     def test_a_new_password_retires_the_passkeys(self):
         auth = self.enroll()
@@ -244,12 +245,28 @@ class Passkeys(unittest.TestCase):
 
     def test_huge_or_deeply_nested_input_is_refused_not_fatal(self):
         auth = self.enroll()
-        self.assertEqual(self.post("passkey/unlock", raw=b"[" * 7000)[0], 400)
+        self.assertEqual(self.post("passkey/unlock", raw=b"[" * 16_000)[0], 400)  # past the recursion limit
         self.assertEqual(self.post("passkey/unlock", raw=b" " * 20_000)[0], 413)
-        nested = b64(b"[" * 6500)
-        self.assert_refused({"id": b64(auth.id), "response": {"clientDataJSON": nested}})
-        self.assert_refused({"id": b64(auth.id), "response": {"clientDataJSON": b64(b"[" * 2500)}})
+        for deep in (b"[" * 6500, b" " * 3000 + b"{}"):  # nested; and valid but over the 4096-character cap
+            self.assert_refused({"id": b64(auth.id), "response": {"clientDataJSON": b64(deep)}})
+        with mock.patch.object(passkeys, "base64url_to_bytes", side_effect=AssertionError("decoded")):  # refused before decoding
+            self.assert_refused({"id": b64(auth.id), "response": {"clientDataJSON": "A" * 4097}})
         self.assertEqual(self.post("passkey/options")[0], 200)
+
+    def test_a_failed_counter_write_does_not_refuse_a_good_touch(self):
+        auth = self.enroll()
+        credential = auth.get(self.login_options())
+        real = passkeys._store
+
+        def flaky(op, user, **fields):
+            if op == "used":
+                raise passkeys.Unavailable("filehub went away")
+            return real(op, user, **fields)
+
+        with mock.patch.object(passkeys, "_store", flaky):
+            self.assertEqual(self.post("passkey/unlock", {"credential": credential})[0], 200)
+        self.assert_refused(credential)  # and the challenge was spent
+        self.assert_refused(Authenticator().get(self.login_options()))  # a bad signature still fails first
 
     def test_not_while_the_gate_is_off(self):
         with mock.patch.object(app, "ADMIN_GATE", False):
