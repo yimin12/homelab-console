@@ -206,9 +206,11 @@ export function Shell({ children }: { children: ReactNode }) {
       <div className="texture" aria-hidden />
 
       {/* Desktop sidebar */}
+      {/* Safe areas (all 0 outside a Home Screen app): a phone in landscape is wider than md and gets
+          this sidebar, so it grows by the notch on the left and keeps its items clear of it. */}
       <aside
-        style={{ width }}
-        className="fixed top-0 bottom-0 left-0 z-30 hidden flex-col gap-2 border-r border-line bg-[#0c0919] px-3 py-5 md:flex"
+        style={{ width: `calc(${width}px + var(--safe-left))` }}
+        className="scroll-thin fixed top-0 bottom-0 left-0 z-30 hidden flex-col gap-2 overflow-y-auto border-r border-line bg-[#0c0919] pt-[calc(1.25rem+var(--safe-top))] pr-3 pb-[calc(1.25rem+var(--safe-bottom))] pl-[calc(0.75rem+var(--safe-left))] md:flex [&>*]:shrink-0"
       >
         <button onClick={() => navigate("/")} className="flex h-10 items-center gap-2.5 overflow-hidden px-2.5 text-left">
           <img src="/favicon.svg" alt="" className="h-8 w-8 shrink-0" />
@@ -255,10 +257,10 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
       </aside>
 
-      <StatusLine page={page} pages={PAGES} status={status} user={user} left={width} />
+      <StatusLine page={page} pages={PAGES} status={status} user={user} left={`calc(${width}px + var(--safe-left))`} />
 
       {/* Mobile bottom tabs */}
-      <nav className="fixed right-3 bottom-[max(12px,env(safe-area-inset-bottom))] left-3 z-30 flex gap-1 rounded-2xl border border-line bg-[#0c0919] p-1.5 shadow-[0_-8px_24px_-8px_rgb(0_0_0/0.7)] md:hidden">
+      <nav className="fixed right-[calc(0.75rem+var(--safe-right))] bottom-[max(12px,var(--safe-bottom))] left-[calc(0.75rem+var(--safe-left))] z-30 flex gap-1 rounded-2xl border border-line bg-[#0c0919] p-1.5 shadow-[0_-8px_24px_-8px_rgb(0_0_0/0.7)] md:hidden">
         {entries(PAGES).map((e) => {
           if (e.kind === "section") return <TabSection key={e.id} id={e.id} items={e.items} current={page} />;
           const p = e.page;
@@ -278,8 +280,11 @@ export function Shell({ children }: { children: ReactNode }) {
         </button>
       </nav>
 
-      <main style={{ paddingLeft: width }} className="relative z-10 max-md:!pl-0">
-        <div className="mx-auto max-w-[1680px] px-4 pt-5 pb-28 sm:px-6 md:px-8 md:pt-6 md:pb-16">
+      {/* The page starts below the status bar (the Home Screen app draws under it) and clears the
+          bottom tab bar, which itself sits above the home indicator. */}
+      <main style={{ paddingLeft: `calc(${width}px + var(--safe-left))` }}
+        className="relative z-10 pr-[var(--safe-right)] max-md:!pl-[var(--safe-left)]">
+        <div className="mx-auto max-w-[1680px] px-4 pt-[calc(1.25rem+var(--safe-top))] pb-[calc(7rem+var(--safe-bottom))] sm:px-6 md:px-8 md:pt-[calc(1.5rem+var(--safe-top))] md:pb-[calc(4rem+var(--safe-bottom))]">
           <Prompt page={page} status={status} />
           {children}
         </div>
@@ -323,7 +328,7 @@ function Prompt({ page, status }: { page: Page; status: string }) {
 // tmux-style status line: session name, the pages as numbered windows (the current one starred),
 // then the stream state, seconds since the last event, the clock and the user. Only this small
 // component re-renders every second.
-function StatusLine({ page, pages: PAGES, status, user, left }: { page: Page; pages: Page[]; status: string; user: string; left: number }) {
+function StatusLine({ page, pages: PAGES, status, user, left }: { page: Page; pages: Page[]; status: string; user: string; left: string }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
@@ -338,7 +343,7 @@ function StatusLine({ page, pages: PAGES, status, user, left }: { page: Page; pa
   const clock = new Date(now).toLocaleTimeString("en-GB", { hour12: false });
   const tone = status === "live" ? "text-green" : status === "connecting" ? "text-amber" : "text-red";
   return (
-    <footer style={{ left }} className="statusline fixed right-0 bottom-0 z-30 hidden h-7 items-stretch border-t border-line bg-[#0c0919] text-faint md:flex">
+    <footer style={{ left }} className="statusline fixed right-0 bottom-0 z-30 hidden h-[calc(1.75rem+var(--safe-bottom))] items-stretch border-t border-line bg-[#0c0919] pr-[var(--safe-right)] pb-[var(--safe-bottom)] text-faint md:flex">
       <span className="flex items-center bg-violet px-3 font-semibold text-[#0b0817]">homelab</span>
       <nav aria-label="窗口" className="flex items-stretch">
         {PAGES.map((p, i) => {

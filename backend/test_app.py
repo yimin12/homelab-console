@@ -172,14 +172,48 @@ class AuthAndStatic(Base):
         self.assertNotIn("blob:", csp.replace("media-src 'self' blob:;", ""))  # only transcoded video uses blob:
 
     def test_static_needs_auth(self):
-        self.assertEqual(self.get("/favicon.svg", user=None)[0], 401)
+        os.makedirs(os.path.join(app.STATIC, "icons"), exist_ok=True)
+        for name in ("icons/authentik.svg", "globe/earth.jpg"):
+            os.makedirs(os.path.dirname(os.path.join(app.STATIC, name)), exist_ok=True)
+            with open(os.path.join(app.STATIC, name), "w") as f:
+                f.write("x")
+        for path in ("/", "/index.html", "/infra", "/assets/a.js", "/icons/authentik.svg", "/globe/earth.jpg", "/api/whoami"):
+            self.assertEqual(self.get(path, user=None)[0], 401, path)
+
+    def test_public_files_are_exactly_these(self):
+        # The proxy's skip_path_regex must list the same paths (homelab repo): change both together.
+        self.assertEqual(app.PUBLIC_FILES, {"/sw.js", "/manifest.webmanifest", "/apple-touch-icon.png",
+                                            "/favicon.svg", "/icon-192.png", "/icon-512.png"})
 
     def test_public_files_need_no_auth(self):
         for name in app.PUBLIC_FILES:
-            with open(os.path.join(app.STATIC, name.lstrip("/")), "w") as f:
-                f.write("x")
-            self.assertEqual(self.get(name, user=None)[0], 200)
-        self.assertEqual(self.get("/sw.js/../favicon.svg", user=None)[0], 401)
+            if name != "/favicon.svg":  # Base wrote it already; the other tests read its content
+                with open(os.path.join(app.STATIC, name.lstrip("/")), "w") as f:
+                    f.write("x")
+            self.assertEqual(self.get(name, user=None)[0], 200, name)
+            self.assertEqual(self.get(name + "?v=2", user=None)[0], 200, name)
+
+    def test_only_the_exact_public_paths(self):
+        # Near misses of a public path stay behind the login: traversal, encoding, case, extra
+        # slashes, suffixes and prefixes. None of them may reach a file or the app without a user.
+        with open(os.path.join(app.STATIC, "secret.txt"), "w") as f:
+            f.write("s")
+        tries = [
+            "/sw.js/../favicon.svg", "/favicon.svg/../secret.txt", "/favicon.svg/..%2fsecret.txt",
+            "/icon-192.png/../../etc/passwd", "/%2e%2e/secret.txt", "/apple-touch-icon.png%2f..%2fsecret.txt",
+            "/%66avicon.svg", "/favicon%2esvg", "/FAVICON.SVG", "/Apple-Touch-Icon.png", "//secret.txt", "//icons/favicon.svg",
+            "/./favicon.svg", "/favicon.svg/", "/favicon.svg.bak", "/favicon.svg;x", "/favicon.svg%00",
+            "/icon-192.png.map", "/icon-1920.png", "/icon-.png", "/apple-touch-icon-precomposed.png",
+            "/apple-touch-icon.png/x", "/icons/favicon.svg", "/assets/../favicon.svg", "/secret.txt",
+            "/manifest.webmanifest/../index.html", "/api/../favicon.svg",
+        ]
+        for path in tries:
+            code, _, body = self.get(path, user=None)
+            self.assertIn(code, (400, 401), path)
+            self.assertNotEqual(body, b"s", path)
+        # http.server itself folds leading slashes ("//favicon.svg" arrives as "/favicon.svg"): the same
+        # public file, nothing more.
+        self.assertEqual(self.get("//favicon.svg", user=None)[:3:2], (200, b"<svg/>"))
 
     def test_nul_in_path_is_400_not_a_dropped_connection(self):
         self.assertEqual(self.get("/%00")[0], 400)

@@ -510,8 +510,8 @@ export function ReaderPanel() {
   const max = geo.max && !min;
   // Phone: full screen above the tab bar (z-50 > its z-30), edge to edge, clear of the notch and home bar.
   const box = phone
-    ? "inset-0 z-50 rounded-none! border-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
-    : max ? "z-40 inset-x-2 top-2 bottom-9" : "z-40";
+    ? "inset-0 z-50 rounded-none! border-0 pt-[var(--safe-top)] pb-[var(--safe-bottom)]"
+    : max ? "z-40 top-[calc(0.5rem+var(--safe-top))] right-[calc(0.5rem+var(--safe-right))] bottom-[calc(2.25rem+var(--safe-bottom))] left-[calc(0.5rem+var(--safe-left))]" : "z-40";
   const style = phone || max ? undefined : { left: geo.rect.x, top: geo.rect.y, width: geo.rect.w, height: min ? undefined : geo.rect.h };
   const resizable = !phone && !max && !min;
   const failed = isText && load && "error" in load && load.key === curKey ? load : null;

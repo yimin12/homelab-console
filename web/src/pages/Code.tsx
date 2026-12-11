@@ -277,7 +277,7 @@ function RepoRow({ r, now }: { r: CodeRepo; now: number }) {
       </span>
       <div className="min-w-0">
         <div className="flex items-baseline gap-2">
-          <a href={r.url} target="_blank" rel="noreferrer" className="truncate text-[14px] font-semibold text-ink hover:underline">{r.label}</a>
+          <a href={r.url} target="_blank" rel="noreferrer" className="hit truncate text-[14px] font-semibold text-ink hover:underline">{r.label}</a>
           {r.argo && (
             <span className={`num shrink-0 text-[10.5px] ${r.argo.health === "Healthy" && r.argo.sync === "Synced" ? "text-faint" : "text-amber"}`}>
               {r.argo.sync} · {r.argo.health}
@@ -296,7 +296,7 @@ function RepoRow({ r, now }: { r: CodeRepo; now: number }) {
                 const run = runs[i - (8 - runs.length)];
                 return run ? (
                   <a key={i} href={run.url} target="_blank" rel="noreferrer" title={`#${run.n} ${run.sha} · ${run.title} · ${STATE_LABEL[run.status] ?? run.status}`}
-                    className={`block h-2 w-5 rounded-full ${RUN_COLOR[run.status] ?? "bg-faint/50"} transition-opacity hover:opacity-70`} />
+                    className={`hit block h-2 w-5 rounded-full ${RUN_COLOR[run.status] ?? "bg-faint/50"} transition-opacity hover:opacity-70`} />
                 ) : <span key={i} className="block h-2 w-5 rounded-full bg-white/[0.07]" />;
               })}
             </div>

@@ -61,9 +61,12 @@ FILEHUB = os.environ.get("FILEHUB_URL", "http://filehub.dashboard.svc:8090")
 FILES_GROUP = os.environ.get("FILES_GROUP", "homelab-admins")
 ADMIN_TOPICS = {"cards", "stocks", "code_admin", "codesum_admin", "contrib_admin"}  # financial data: streamed only in admin mode (finance_ok)
 # Served without login (Authentik's skip_path_regex lists the same paths): they hold no data. The browser
-# fetches both without the session cookie (manifest) or mid-login (service-worker update check); behind the
-# outpost each such request gets a new session cookie, which broke logins in progress (sw.js explains).
-PUBLIC_FILES = {"/sw.js", "/manifest.webmanifest"}
+# fetches them without the session cookie (manifest, its icons) or mid-login (service-worker update check);
+# behind the outpost each such request gets a new session cookie, which broke logins in progress (sw.js
+# explains). The icons: iOS's Add to Home Screen and the manifest's install fetch them, often before or
+# without a login, and a login page in their place leaves a blank Home Screen icon. Exact paths only (the
+# raw request path is compared as is: no prefix, no decoding), so nothing else becomes public.
+PUBLIC_FILES = {"/sw.js", "/manifest.webmanifest", "/apple-touch-icon.png", "/favicon.svg", "/icon-192.png", "/icon-512.png"}
 GROUP_TOPICS = {"manju"}  # personal, not financial: FILES_GROUP members only, no admin password
 
 # Admin mode. Financial pages (信用卡, 股票, Financial Brain/quant) are hidden until an admin (FILES_GROUP)

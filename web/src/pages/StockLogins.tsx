@@ -166,7 +166,7 @@ export function BrokerLogins({ sync }: { sync: StockSync[] }) {
             {status.snaptrade.error && <span className="text-amber">SnapTrade 状态读不到</span>}
             {ibkr?.configured && (
               <a href={IBKR_PORTAL} target="_blank" rel="noopener noreferrer"
-                className={`whitespace-nowrap hover:underline ${ibkrDays != null && ibkrDays <= 30 ? "text-amber" : "text-muted"}`}
+                className={`hit whitespace-nowrap hover:underline ${ibkrDays != null && ibkrDays <= 30 ? "text-amber" : "text-muted"}`}
                 title="Flex token 只能在 IBKR Client Portal 生成：Performance & Reports → Flex Queries → Flex Web Service Configuration。生成后把新 token 交给 Claude 写进三处密钥库">
                 IBKR 换 token ↗{ibkr.expires_on ? ` · 到 ${ibkr.expires_on}` : ""}
               </a>

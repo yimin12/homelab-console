@@ -106,12 +106,23 @@ function Peek({ app, info, color, align }: { app: App; info?: AppInfo; color: st
 
 // Square tile, as on the old board, with the app's key numbers inside: a header line (small
 // icon, name, status dot), the main number in the middle (or the big icon for apps without an
-// integration) and two smaller numbers at the bottom. Hovering opens the full card (Peek).
+// integration) and two smaller numbers at the bottom. Hovering opens the full card (Peek); on a touch
+// screen a long press does (a tap still opens the app), and a touch anywhere else closes it.
 function Tile({ app, color, info, fill = false }: { app: App; color: string; info?: AppInfo; fill?: boolean }) {
   const [peek, setPeek] = useState(false);
   const [align, setAlign] = useState<"left" | "center" | "right">("center");
   const timer = useRef(0);
-  useEffect(() => () => clearTimeout(timer.current), []);
+  const wrap = useRef<HTMLDivElement>(null);
+  const press = useRef<{ x: number; y: number; t: number; long: boolean } | null>(null);
+  useEffect(() => () => { clearTimeout(timer.current); clearTimeout(press.current?.t); }, []);
+  useEffect(() => {
+    if (!peek) return;
+    const onDown = (e: PointerEvent) => {
+      if (e.pointerType !== "mouse" && !wrap.current?.contains(e.target as Node)) hide();
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [peek]);
   // Esc closes the card wherever focus is, so a mouse user can dismiss it without moving the pointer
   // (WCAG 1.4.13).
   useEffect(() => {
@@ -144,16 +155,41 @@ function Tile({ app, color, info, fill = false }: { app: App; color: string; inf
   const value = (x: (typeof m)[number]) =>
     typeof x.value === "number" ? <Num value={x.value} format={(v) => compact(v, Number.isInteger(x.value))} /> : <span className="num">{x.value}</span>;
   return (
-    <div className={`relative ${fill ? "h-full" : ""} ${peek ? "z-30" : ""}`}
-      onPointerEnter={(e) => e.pointerType === "mouse" && show(e.currentTarget, 120)} onPointerLeave={hide}>
+    <div ref={wrap} className={`relative ${fill ? "h-full" : ""} ${peek ? "z-30" : ""}`}
+      onPointerEnter={(e) => e.pointerType === "mouse" && show(e.currentTarget, 120)}
+      onPointerLeave={(e) => e.pointerType === "mouse" && hide()}
+      onPointerDown={(e) => {
+        if (e.pointerType !== "touch") return;
+        const el = e.currentTarget;
+        clearTimeout(press.current?.t);
+        press.current = { x: e.clientX, y: e.clientY, long: false, t: window.setTimeout(() => {
+          if (press.current) press.current.long = true;
+          show(el, 0);
+        }, 450) };
+      }}
+      onPointerMove={(e) => {
+        const p = press.current;
+        if (p && !p.long && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 10) { clearTimeout(p.t); press.current = null; }
+      }}
+      onPointerUp={() => clearTimeout(press.current?.t)}
+      onPointerCancel={() => { clearTimeout(press.current?.t); press.current = null; }}>
       <a
         href={app.href} target={app.href.startsWith("/") ? undefined : "_blank"} rel="noopener"
-        onClick={(e) => open(e, app.href)}
+        onClick={(e) => {
+          if (press.current?.long) { // the long press showed the card: this is not a tap
+            e.preventDefault();
+            press.current = null;
+            return;
+          }
+          press.current = null;
+          open(e, app.href);
+        }}
         onFocus={(e: FocusEvent<HTMLAnchorElement>) => e.currentTarget.matches(":focus-visible") && show(e.currentTarget, 0)}
         onBlur={hide}
         onKeyDown={(e) => e.key === "Escape" && hide()}
         aria-describedby={peek ? `peek-${app.id}` : undefined}
-        className={`card lift tile flex min-w-0 flex-col gap-1 overflow-hidden p-2.5 ${fill ? "h-full min-h-[104px]" : "aspect-square"}`}
+        onContextMenu={(e) => press.current && e.preventDefault()}
+        className={`card lift tile flex min-w-0 flex-col gap-1 overflow-hidden p-2.5 [-webkit-touch-callout:none] ${fill ? "h-full min-h-[104px]" : "aspect-square"}`}
       >
         {/* The status dot sits on the icon so the name has the whole row, and wraps to a second line
             instead of being cut (QA M5: "AdGuard A" and "AdGuard B" both read "AdGuard…"). */}

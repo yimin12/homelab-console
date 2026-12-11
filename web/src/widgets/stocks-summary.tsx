@@ -16,7 +16,7 @@ export function StocksSummary() {
   return (
     <div className="lg:col-span-12">
       <Card id="home-stocks" label="股票 // portfolio"
-        aside={<button type="button" className="text-[11px] text-violet hover:underline" onClick={() => navigate("/stocks")}>全部 →</button>}>
+        aside={<button type="button" className="hit text-[11px] text-violet hover:underline" onClick={() => navigate("/stocks")}>全部 →</button>}>
         <div className="num flex flex-wrap items-baseline gap-x-6 gap-y-2 text-[13px] text-muted">
           <span>总市值 <span className="glow text-[18px] font-semibold text-violet">{usd(t.value)}</span></span>
           <span>今日 <span className={tone(t.day_change)}>{delta(t.day_change)}</span></span>

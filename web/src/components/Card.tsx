@@ -66,7 +66,7 @@ export function Card({ id, label, aside, className = "", children, detail, detai
                     transition={{ duration: 0.18 }}
                   />
                 </Dialog.Overlay>
-                <div className="pointer-events-none fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-8">
+                <div className="safe-pad pointer-events-none fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:[--pad:2rem]">
                   {/* No Dialog.Trigger (the whole card opens it), so return focus to the chip by hand. */}
                   <Dialog.Content asChild forceMount aria-describedby={undefined}
                     onCloseAutoFocus={(e) => { e.preventDefault(); chip.current?.focus({ preventScroll: true }); }}>

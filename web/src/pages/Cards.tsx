@@ -88,7 +88,7 @@ function CardBlock({ c, editable, onChanged }: { c: CreditCard; editable: boolea
                 {b.period_end && <span className={b.remaining && b.days_left != null && b.days_left <= 7 ? "text-amber" : ""}>
                   · {b.period_end} 到期{b.days_left != null && b.days_left >= 0 ? `（${b.days_left} 天）` : ""}</span>}
                 {editable && b.remaining > 0 && (
-                  <button type="button" className="ml-auto text-violet hover:underline" onClick={() => setOpen(open === b.id ? null : b.id)}>
+                  <button type="button" className="hit ml-auto text-violet hover:underline" onClick={() => setOpen(open === b.id ? null : b.id)}>
                     {open === b.id ? "取消" : "登记使用"}
                   </button>
                 )}
@@ -155,7 +155,7 @@ function SpendAlertsBlock() {
   const on = d && "enabled" in d && d.enabled ? d : null;
   return (
     <Card id="cc-spend-alerts" label="消费提醒 // Financial Brain" className="lg:col-span-12"
-      aside={<a className="text-[11px] text-violet hover:underline" href={FB_SPEND_ALERTS} target="_blank" rel="noreferrer">查看全部 ↗</a>}>
+      aside={<a className="hit text-[11px] text-violet hover:underline" href={FB_SPEND_ALERTS} target="_blank" rel="noreferrer">查看全部 ↗</a>}>
       {!d ? <div className="h-[72px] animate-pulse rounded-md bg-white/[0.03]" />
         : "error" in d ? <p className="text-[12px] text-amber" data-spend-error>{d.error}</p>
         : !on ? <p className="text-[12px] text-faint" data-spend-off>消费提醒尚未启用（需要 Plaid 连接真实银行）</p> : (
@@ -193,7 +193,7 @@ function SpendAlertsBlock() {
                       {a.monthly_savings > 0 && <span className="num text-green">每月省 {money(a.monthly_savings)}</span>}
                       <span className="ml-auto flex gap-2">
                         {([["dismissed", "忽略"], ["not_suspicious", "不可疑"]] as const).map(([st, label]) => (
-                          <button key={st} type="button" className="rounded-md border border-white/10 px-2 py-0.5 text-[11px] text-muted hover:bg-white/5 hover:text-ink disabled:opacity-40" disabled={!unlocked || busy != null}
+                          <button key={st} type="button" className="hit rounded-md border border-white/10 px-2 py-0.5 text-[11px] text-muted hover:bg-white/5 hover:text-ink disabled:opacity-40" disabled={!unlocked || busy != null}
                             title={unlocked ? undefined : "需要先进入管理员模式"} onClick={() => act(a, st)}>
                             {busy === a.id ? "…" : label}
                           </button>
@@ -204,7 +204,7 @@ function SpendAlertsBlock() {
                 );
               })}
               {on.open_total > on.alerts.length && (
-                <a className="text-[11px] text-faint hover:text-ink" href={FB_SPEND_ALERTS} target="_blank" rel="noreferrer">还有 {on.open_total - on.alerts.length} 条，查看全部 ↗</a>
+                <a className="hit text-[11px] text-faint hover:text-ink" href={FB_SPEND_ALERTS} target="_blank" rel="noreferrer">还有 {on.open_total - on.alerts.length} 条，查看全部 ↗</a>
               )}
             </div>
           )}

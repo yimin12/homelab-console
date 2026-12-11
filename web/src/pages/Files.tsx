@@ -132,7 +132,7 @@ function useAsk(): [ReactNode, (o: AskOpts) => Promise<string | null>] {
     <Dialog.Root open={Boolean(cur)} onOpenChange={(o) => !o && cur?.done(null)}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-[#05030c]/80" />
-        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div className="safe-pad pointer-events-none fixed inset-0 z-50 flex items-center justify-center [--pad:1rem]">
           <Dialog.Content aria-describedby={undefined} onCloseAutoFocus={(e) => { if (back.current?.isConnected) { e.preventDefault(); back.current.focus(); } }}
             className="card pointer-events-auto flex w-full max-w-md flex-col gap-3 bg-[#140f2a] p-5">
             <Dialog.Title className="label">{cur?.title}</Dialog.Title>
@@ -264,14 +264,14 @@ function Pane({ pane, index, side, storages, active, other, otherPath, desktop, 
               </>
             )}
           </div>
-          <div className={`grid ${desktop ? "grid-cols-[18px_minmax(0,1fr)_80px_120px]" : "grid-cols-[minmax(0,1fr)_80px_120px]"} gap-2 border-b border-white/[0.06] pb-1 text-[10.5px] text-faint`}>
+          <div className={`grid ${desktop ? "grid-cols-[18px_minmax(0,1fr)_80px_120px]" : "grid-cols-[minmax(0,1fr)_80px] sm:grid-cols-[minmax(0,1fr)_80px_120px]"} gap-2 border-b border-white/[0.06] pb-1 text-[10.5px] text-faint`}>
             {desktop && <input type="checkbox" aria-label="全选" className="accent-violet" checked={Boolean(st.entries?.length) && sel.size === st.entries?.length}
               onChange={(e) => (e.target.checked ? pane.selectAll() : pane.clearSel())} />}
             <span>名称</span><span className="text-right">大小</span><span className="hidden text-right sm:block">修改时间</span>
           </div>
           <div className="scroll-thin -mx-1 flex max-h-[62vh] flex-col overflow-y-auto">
             {st.path && (
-              <button type="button" className="rounded px-1 py-1 text-left text-[12.5px] text-muted hover:bg-white/[0.04]"
+              <button type="button" className="rounded px-1 py-1 max-md:py-2 text-left text-[12.5px] text-muted hover:bg-white/[0.04]"
                 onClick={() => open(s.id, upOf(st.path))}>↩ 上一级</button>
             )}
             {st.error ? <div className="p-3 text-[12px] text-red">{st.error}</div>
@@ -285,7 +285,7 @@ function Pane({ pane, index, side, storages, active, other, otherPath, desktop, 
                     ev.dataTransfer.effectAllowed = "copyMove";
                   }}
                   onDragOver={e.dir ? dragOver(e.name) : undefined} onDrop={e.dir ? dropOn(e.name) : undefined}
-                  className={`grid ${desktop ? "grid-cols-[18px_minmax(0,1fr)_80px_120px]" : "grid-cols-[minmax(0,1fr)_80px_120px]"} items-center gap-2 rounded px-1 py-1 text-[12.5px] hover:bg-white/[0.04] ${sel.has(e.name) ? "bg-violet/10" : ""} ${over === e.name ? "ring-1 ring-green/70" : ""}`}>
+                  className={`grid ${desktop ? "grid-cols-[18px_minmax(0,1fr)_80px_120px]" : "grid-cols-[minmax(0,1fr)_80px] sm:grid-cols-[minmax(0,1fr)_80px_120px]"} items-center gap-2 rounded px-1 py-1 max-md:py-2 text-[12.5px] hover:bg-white/[0.04] ${sel.has(e.name) ? "bg-violet/10" : ""} ${over === e.name ? "ring-1 ring-green/70" : ""}`}>
                   {desktop && <input type="checkbox" aria-label={`选择 ${e.name}`} className="accent-violet" checked={sel.has(e.name)} onChange={() => toggle(e.name)} />}
                   <button type="button" className={`truncate text-left ${e.dir ? "text-ink" : "text-muted"}`}
                     onClick={() => (e.dir ? open(s.id, join(st.path, e.name)) : onPreview(s.id, join(st.path, e.name)))}>{e.dir ? "📁 " : ""}{e.name}</button>
@@ -311,7 +311,7 @@ function Preview({ target, back, onClose }: { target: { s: string; p: string } |
             <Dialog.Overlay asChild forceMount>
               <motion.div className="fixed inset-0 z-40 bg-[#05030c]/85" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }} />
             </Dialog.Overlay>
-            <div className="pointer-events-none fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-8">
+            <div className="safe-pad pointer-events-none fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:[--pad:2rem]">
               <Dialog.Content asChild forceMount aria-describedby={undefined}
                 onCloseAutoFocus={(e) => { if (back.current?.isConnected) { e.preventDefault(); back.current.focus(); } }}>
                 <motion.div initial={{ opacity: 0, y: 24, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1, transition: spring.snappy }}
@@ -361,7 +361,7 @@ function SpaceSheet({ target, onClose, onGo, label }: { target: { s: string; p: 
     <Dialog.Root open={Boolean(target)} onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-[#05030c]/85" />
-        <div className="pointer-events-none fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-8">
+        <div className="safe-pad pointer-events-none fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:[--pad:2rem]">
           <Dialog.Content aria-describedby={undefined} className="card pointer-events-auto flex max-h-[88vh] w-full max-w-5xl flex-col overflow-hidden bg-[#140f2a]">
             <div className="flex items-center gap-3 px-5 pt-4 pb-2">
               <Dialog.Title className="label">空间分析</Dialog.Title>
@@ -387,7 +387,7 @@ function AuditLog({ open, onClose, label }: { open: boolean; onClose: () => void
     <Dialog.Root open={open} onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-[#05030c]/85" />
-        <div className="pointer-events-none fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-8">
+        <div className="safe-pad pointer-events-none fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:[--pad:2rem]">
           <Dialog.Content aria-describedby={undefined} className="card pointer-events-auto flex max-h-[88vh] w-full max-w-5xl flex-col overflow-hidden bg-[#140f2a]">
             <div className="flex items-center gap-3 px-5 pt-4 pb-2">
               <Dialog.Title className="label">操作日志</Dialog.Title>

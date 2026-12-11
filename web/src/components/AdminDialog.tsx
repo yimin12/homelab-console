@@ -46,7 +46,7 @@ export function AdminDialog() {
             </Dialog.Overlay>
             <Dialog.Content asChild forceMount aria-describedby={undefined}>
               <motion.div
-                className="fixed top-[22vh] left-1/2 z-50 w-[min(400px,calc(100vw-32px))] -translate-x-1/2"
+                className="fixed top-[max(22vh,calc(var(--safe-top)+12px))] left-1/2 z-50 w-[min(400px,calc(100vw-32px))] -translate-x-1/2"
                 initial={{ opacity: 0, scale: 0.94, y: -12 }}
                 animate={{ opacity: 1, scale: 1, y: 0, transition: spring.snappy }}
                 exit={{ opacity: 0, scale: 0.97, y: -6, transition: { duration: 0.14 } }}
