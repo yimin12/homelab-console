@@ -32,20 +32,25 @@ function skillFloor(path: string): number {
 }
 // Folders filehub refuses every write in (skill folders, .agents, claude-config, agent-skills: backend write_blocked): the
 // pane offers no write actions there, as on a read-only storage.
-// ... and their copies ("agent-skills.bak", ".agents (1)", "claude-config copy 2"; backend skill_bases, COPY_TAIL):
-// the common marks only. The server decides; this only keeps the pane from offering what it would refuse.
+// ... and their copies ("agent-skills.bak", ".agents (1)", "claude-config copy 2"; backend agent_copy, AGENT_MARK):
+// the common folder-copy marks only, no archive tails ("claude-config.zip" is a file). The server decides; this only
+// keeps the pane from offering what it would refuse.
 const COPY_MARK = String.raw`( copy( \d+| \(\d+\))?| - copy( \(\d+\))?| ?\(((another|\d+(st|nd|rd|th)) )?copy( \d+)?\)| ?\(\d+\)| \d+|` +
-  String.raw`[._-](backup|bak\d*|old|orig|save|tmp|new|copy|rej|dist|enc|b64|txt|\d+)|( - | ?)(副本|拷贝)( \d+| \(\d+\))?|的副本|~|#)`;
+  String.raw`[._-](backup|bak\d*|old|orig|save|tmp|new|copy|\d+)|( - | ?)(副本|拷贝)( \d+| \(\d+\))?|的副本|~|#)`;
 const copyOf = (names: string) => String.raw`(copy of )?(${names})\d*${COPY_MARK}{0,4}`;
 const AGENT_DIR = new RegExp(`^${copyOf(String.raw`\.agents|claude-config|agent-skills`)}$`, "iu"); // u: ſ and the Kelvin K fold as APFS does
-const AGENT_SKILLS_DIR = new RegExp(`^${copyOf("agent-skills")}$`, "iu");
-const lockMsg = (path: string) => path.split("/").some((c) => AGENT_SKILLS_DIR.test(c))
-  ? "agent-skills 由仓库管理：在笔记本的 ~/agent-skills 里修改，commit 并 push（各节点 15 分钟内拉取）"
-  : "skill 和 agent 配置在文件页只读：请到 AI 页的上下文分区，或在主机上修改";
+// backend write_msg: the repo, 上下文, or (a copy, which neither changes) the host
+const lockMsg = (path: string) => {
+  const cs = path.split("/");
+  return cs.some((c) => /^agent-skills$/iu.test(c)) ? "agent-skills 由仓库管理：在笔记本的 ~/agent-skills 里修改，commit 并 push（各节点 15 分钟内拉取）"
+    : skillFloor(path) > 0 || cs.some((c) => /^(\.agents|claude-config)$/iu.test(c)) ? "skill 和 agent 配置在文件页只读：请到 AI 页的上下文分区，或在主机上修改"
+    : "agent 或 skill 文件夹的副本在文件页只读（改名或挪走会让里面 skill 的状态文件显示出来）：请在主机上处理";
+};
 const noWriteHere = (path: string) => skillFloor(path) > 0 || path.split("/").some((c) => AGENT_DIR.test(c));
 // A skill folder at any depth (backend in_skill_dir(anywhere=True)).
 const SKILL_ANY = new RegExp(String.raw`(^|\/)(\.claude\/skills|\.codex\/skills|\.claude\/plugins\/(cache\/[^/]+\/[^/]+\/[^/]+|synced\/[^/]+\/[^/]+)\/skills|` +
-  `${copyOf(String.raw`\.agents|claude-config`)}\/${copyOf("skills")}|${copyOf("agent-skills")}\/${copyOf("skills|vendor")})(\/|$)`, "iu");
+  `${copyOf(String.raw`\.agents|claude-config`)}\/${copyOf("skills")}|${copyOf("agent-skills")}\/${copyOf("skills|vendor")}|` +
+  `${copyOf(String.raw`\.agents`)}\/${copyOf("skills-archive")}|${copyOf("claude-config")}\/${copyOf("archive")}\/${copyOf("skills")})(\/|$)`, "iu");
 // What a move may take away: as noWriteHere, except that anything but a skill folder may leave the trash
 // (backend resolve_write with allow_trash), and a drag offers no move the server refuses (code-review 2026-12-10).
 const noMoveFrom = (path: string) =>

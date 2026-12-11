@@ -298,7 +298,9 @@ class Hidden(Blocked):
 # put there for an agent to run.
 SKILL_DIRS = [tuple(p.split("/")) for p in (".claude/skills", ".codex/skills", ".claude/plugins/cache/*/*/*/skills",
                                              ".claude/plugins/synced/*/*/skills", ".agents/skills", "claude-config/skills",
-                                             "agent-skills/skills", "agent-skills/vendor")]
+                                             "agent-skills/skills", "agent-skills/vendor",
+                                             # where skills were archived by hand on the MacBook (code-review 2026-12-11)
+                                             ".agents/skills-archive", "claude-config/archive/skills")]
 SKILL_EXEMPT = (".claude", ".codex")
 SKILL_SH = ("sh", "bash", "zsh")  # scripts, beside SAFE_EXT; their names still get the credential-word rules
 # ... and plain docs skills ship beside SKILL.md (requirements.txt, LICENSE, Makefile): in .agents/skills and
@@ -317,6 +319,14 @@ SKILL_COPY_DIRS = [p for p in SKILL_DIRS if p[0] not in SKILL_EXEMPT]
 SKILL_PARTS = sorted({c for p in SKILL_COPY_DIRS for c in p if c != "*"})  # none ends in what a tail could take
 SKILL_TAILS = re.compile(r"^(?:copy of )?(" + "|".join(re.escape(d) for d in SKILL_PARTS) + ")" + COPY_TAIL + "$")
 AGENT_NAMES = frozenset((".agents", "claude-config", "agent-skills"))  # AGENT_DIRS, one component each
+# A copy of an agent folder is write-blocked (renamed, its skills would show their state), so here only the marks a
+# folder copy gets: not the archive and download tails, nor ".txt", ".enc", ".b64", ".rej", ".dist" (files named
+# "claude-config.zip" or "agent-skills.txt" are ordinary files: code-review and Fable 2026-12-11)
+assert MARK.count("|rej|dist|enc|b64|txt|") == 1
+AGENT_MARK = MARK.replace("|rej|dist|enc|b64|txt|", "|")
+AGENT_TAIL = r"[0-9]*(" + AGENT_MARK + r"){0,4}"
+AGENT_TAILS = re.compile(r"^(?:copy of )?(" + "|".join(re.escape(d) for d in sorted(AGENT_NAMES)) + ")" + AGENT_TAIL + "$")
+COPY_WRITE_MSG = "这是 agent 或 skill 文件夹的副本，在文件页只读（改名或挪走会让里面 skill 的状态文件显示出来）：请在主机上处理"
 
 
 @functools.lru_cache(maxsize=1 << 16)
@@ -326,16 +336,30 @@ def skill_bases(name):
     return frozenset((name, m.group(1))) if m else frozenset((name,))
 
 
-def in_skill_dir(parts, any_case=False, anywhere=False):
-    """True for a path (list of components) at or below a skill folder of SKILL_DIRS; any_case compares
-    fold()ed components (what a case-insensitive disk treats as the same folder). anywhere: also below the
-    root (a project's own .agents/skills: the file-type and write rules; the .claude/.codex exemption is
-    only ever at the root)."""
-    if any_case:
-        parts = [fold(p) for p in parts]
-    starts = range(len(parts)) if anywhere else (0,)
-    return any(len(parts) - i >= len(pat) and all(q == "*" or q == p or (pat[0] not in SKILL_EXEMPT and q in skill_bases(p))
-                                                  for q, p in zip(pat, parts[i:]))  # copies (SKILL_COPY_DIRS)
+@functools.lru_cache(maxsize=1 << 16)
+def readings(name):
+    """A name as the skill and agent-folder rules read it: fold() (the write rules), hide_fold() (blocked()),
+    lower(), and as rclone's (?i) RE2 reads it: ſ as s, and without the trailing blanks its rules allow, but no
+    NFKC (an "（" stays itself; code-review and Fable 2026-12-11)."""
+    low = name.lower()
+    return frozenset((fold(name), hide_fold(name), low, TRAILING.sub("", low.replace("\u017f", "s")) or low))
+
+
+def agent_copy(name):
+    """The name is an agent folder (AGENT_NAMES) or a copy of one, in any reading."""
+    return any(AGENT_TAILS.match(r) for r in readings(name))
+
+
+def in_skill_dir(parts, any_case=False, anywhere=False, copies=True):
+    """True for a path (list of components) at or below a skill folder of SKILL_DIRS; any_case compares every
+    reading of a component (readings(): what a disk, blocked() or rclone treats as the same folder). anywhere:
+    also below the root (a project's own .agents/skills: the file-type and write rules; the .claude/.codex
+    exemption is only ever at the root). copies: copies of SKILL_COPY_DIRS' components count too."""
+    rs = [readings(p) if any_case else frozenset((p,)) for p in parts]
+    starts = range(len(rs)) if anywhere else (0,)
+    return any(len(rs) - i >= len(pat) and all(q == "*" or q in r or (copies and pat[0] not in SKILL_EXEMPT
+                                                                       and any(q in skill_bases(x) for x in r))
+                                               for q, r in zip(pat, rs[i:]))
                for i in starts for pat in SKILL_DIRS)
 
 
@@ -438,15 +462,18 @@ def runs_agents(s):
 
 def skill_write(rel):
     """write_blocked because of a skill folder or agent/Claude config (for the message)."""
-    parts = [fold(p) for p in rel.split("/") if p]
-    return in_skill_dir(parts, anywhere=True) or any(skill_bases(p) & AGENT_NAMES for p in parts)
+    parts = [p for p in rel.split("/") if p]
+    return in_skill_dir(parts, any_case=True, anywhere=True) or any(agent_copy(p) for p in parts)
 
 
 def write_msg(rel):
     """Why a write_blocked path is refused, for the user."""
     parts = [fold(p) for p in rel.split("/") if p]
-    return (AGENT_SKILLS_MSG if any("agent-skills" in skill_bases(p) for p in parts) else SKILL_WRITE_MSG if skill_write(rel)
-            else WRITE_BLOCKED_MSG)
+    if "agent-skills" in parts:
+        return AGENT_SKILLS_MSG
+    if AGENT_NAMES & set(parts) or in_skill_dir(parts, anywhere=True, copies=False):
+        return SKILL_WRITE_MSG
+    return COPY_WRITE_MSG if skill_write(rel) else WRITE_BLOCKED_MSG  # a copy: neither the repo nor 上下文 changes it
 
 
 def write_blocked(rel):
@@ -454,10 +481,11 @@ def write_blocked(rel):
     skill folder (SKILL_DIRS: readable, never writable). Components are fold()ed: on APFS "ſkills" is the
     same folder as "skills" (QA 2026-12-09)."""
     parts = [fold(p) for p in rel.split("/") if p]
-    if in_skill_dir(parts, anywhere=True):
+    raw = [p for p in rel.split("/") if p]
+    # in every reading blocked() hides in: renamed out of the pattern, a skill folder would show its state
+    if in_skill_dir(raw, any_case=True, anywhere=True):
         return True
-    # copies of the agent folders too: renamed out of the pattern, their skill folders would show their state
-    if any(skill_bases(p) & AGENT_NAMES for p in parts):
+    if any(agent_copy(p) for p in raw):  # copies of the agent folders too (code-review 2026-12-11)
         return True
     for pat in WRITE_BLOCKED_DIRS:
         n = len(pat)
@@ -509,9 +537,10 @@ def blocked(rel, is_dir=False, home=False, pool=False):
                 or BLOCKED_FOLDER_NAMES.match(p) or BLOCKED_FOLDER_NAMES.match(hide_fold(p)) \
                 or BLOCKED_FILE_FOLDERS.match(p) or BLOCKED_FILE_FOLDERS.match(hide_fold(p)):
             return True
-    if is_dir is False and (in_skill_dir(parts, anywhere=True) or in_skill_dir([o.lower() for o in orig], anywhere=True)
-                            or (pool and len(parts) > 2)) \
-            and not skill_ext_ok(orig[-1]):  # skill folders (both readings, as rclone's sk rule): docs, code, media
+    # skill folders: docs, code, media. The folder is above the file (rclone's sk rule needs a "/" after it: a
+    # file "skills.zip" in .agents is not a skill folder), in every reading (readings(): code-review 2026-12-11)
+    if is_dir is False and (in_skill_dir(orig[:-1], any_case=True, anywhere=True) or (pool and len(parts) > 2)) \
+            and not skill_ext_ok(orig[-1]):
         return True
     return bool(orig) and is_dir is not True and (name_blocked(orig[-1]) or name_blocked(hide_fold(orig[-1])))
 
@@ -1100,9 +1129,12 @@ def rclone_filter(skill=False, src="", windows=False, plain_levels=0, agents=Tru
         return ["{{(?i)" + "".join("(copy of )?" + esc(c) + COPY_TAIL + trail + "/" for c in h.split("/") if h) +
                 "(copy of )?(" + "|".join(esc(x) for x in sorted(ls)) + ")" + COPY_TAIL + trail + "}}" for h, ls in sorted(heads.items())]
     wdirs = [p for p in WRITE_BLOCKED_DIRS if agents or p not in AGENT_DIRS]  # agents: the target runs agents
-    # the agent folders with their copies (write_blocked: skill_bases)
-    folders = copies(BLOCKED_DIRS) + [lit("/".join(p)) for p in wdirs if p not in AGENT_DIRS] + \
-        (copies(sorted("/".join(p) for p in AGENT_DIRS)) if agents else [])
+    def agent_rx(names):  # an agent folder and its copies, as agent_copy() reads them (write_blocked)
+        return "(copy of )?(" + "|".join(esc(n) for n in sorted(names)) + ")" + AGENT_TAIL + trail
+    vendor = [p for p in wdirs if p not in AGENT_DIRS and p[-1] in AGENT_NAMES]  # .cache/agent-skills: its copies too
+    folders = copies(BLOCKED_DIRS) + [lit("/".join(p)) for p in wdirs if p not in AGENT_DIRS and p not in vendor] + \
+        ["{{(?i)" + "/".join(esc(c) for c in p[:-1]) + "/" + agent_rx([p[-1]]) + "}}" for p in vendor] + \
+        (["{{(?i)" + agent_rx(AGENT_NAMES) + "}}"] if agents else [])
     folders += [rx(BLOCKED_COMPONENT), rx(CRED_WORDS), rx(CAMEL_WORDS, ""), rx(BLOCKED_FOLDER_NAMES), rx(BLOCKED_FILE_FOLDERS)]
     rules = ["- " + f + "/**" for f in folders]                      # 1. blocked folders, all they hold
     # ... and files named like a BLOCKED_DIRS entry: blocked() judges every component, a file's name too
@@ -3313,7 +3345,8 @@ def blocklist_fingerprint():
     code of blocked() and name_blocked()), so the index
     is rebuilt and paths that became protected leave it, without anyone re-indexing by hand."""
     import inspect
-    parts = [inspect.getsource(f) for f in (blocked, name_blocked, fold, in_skill_dir, skill_bases, skill_ext_ok, index_blocked)]
+    parts = [inspect.getsource(f) for f in (blocked, name_blocked, fold, hide_fold, in_skill_dir, skill_bases, readings, skill_ext_ok,
+                                            index_blocked)]
     parts.append(repr(sorted(k for k, v in STORAGES.items() if is_pool(v))))  # a storage that became a pool
     for name in sorted(n for n in globals() if (n.startswith("BLOCKED") and n != "BLOCKED_MSG")
                        or n in ("CRED_WORDS", "CAMEL_WORDS", "KEY_FILES", "SAFE_EXT", "CONTROL", "SKILL_DIRS", "SKILL_EXEMPT", "SKILL_TAILS",
