@@ -1309,6 +1309,9 @@ class Policy(unittest.TestCase):
         for op, dst in (("move", "elsewhere"), ("copy", "home"), ("copy", "elsewhere")):
             with self.assertRaises(F.WriteBlocked, msg=(op, dst)):
                 F._plan_transfer("t", {"op": op, "items": [item], "dst": {"s": "nas", "p": dst}})
+        os.makedirs(os.path.join(self.tmp.name, "home", "Agent-Skills.bak"))  # not merged into an existing copy (Fable)
+        with self.assertRaises(F.WriteBlocked):
+            F._plan_transfer("t", {"op": "move", "items": [item], "dst": {"s": "nas", "p": "home"}, "overwrite": True})
         self.assertFalse(F.put_back_blocked("home/agent-skills.bak"))
         for p in [".agents", "agent-skills/x", ".claude/skills/x", "Library/LaunchAgents/x.plist", ".local/bin/agent-skills.bak"]:
             self.assertTrue(F.put_back_blocked(p), p)  # the folders themselves and auto-start places stay refused

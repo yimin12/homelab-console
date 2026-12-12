@@ -1984,7 +1984,8 @@ def run_transfer(job):
         return  # moved before the restart; only the job's state was not saved
     check_no_links(s1, src, want_dir=is_dir)
     back = job["op"] == "move" and s1["id"] == s2["id"] and trash_origin(s1, src) == dst  # put back where it was (as planned)
-    if (put_back_blocked(dst) if back else write_blocked(dst) or forms_write_blocked(s1, src, dst)):
+    if (put_back_blocked(dst) or (write_blocked(dst) and clash(s2, dst)) if back  # a rename only, no merge into one (Fable)
+            else write_blocked(dst) or forms_write_blocked(s1, src, dst)):
         raise WriteBlocked(write_msg(dst))
     if exposes_blocked(s1, src, dst):
         raise Refused(EXPOSE_MSG)
@@ -2210,7 +2211,8 @@ def _plan_transfer(user, body):
             if blocked(target, k == "dir", home=is_home(s2), pool=is_pool(s2)):
                 raise Blocked("blocked path")
             back = op == "move" and s1["id"] == s2["id"] and trash_origin(s1, src) == target  # put back where it was
-            if (put_back_blocked(target) if back else write_blocked(target) or forms_write_blocked(s1, src, target)):
+            if (put_back_blocked(target) or (write_blocked(target) and clash(s2, target)) if back  # rename only, no merge (Fable)
+                    else write_blocked(target) or forms_write_blocked(s1, src, target)):
                 raise WriteBlocked(write_msg(target))
             if exposes_blocked(s1, src, target):
                 raise Refused(EXPOSE_MSG)
