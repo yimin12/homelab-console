@@ -40,7 +40,9 @@ const AGENT_MARK = String.raw`( copy( \d+| \(\d+\))?| - copy( \(\d+\))?| ?\(((an
   String.raw`[._-](backup|bak\d*|old|orig|save|tmp|new|copy|\d+)|( - | ?)(副本|拷贝)( \d+| \(\d+\))?|的副本|` +
   String.raw`\.sync-conflict-\d{8}-\d{6}-[0-9a-z]{7}|\.~\d+~|#| ?\([^()/]*conflicted copy[^()/]*\))`;
 const COPY_MARK = String.raw`(${AGENT_MARK}|[._-](rej|dist|enc|b64|txt)|\.(gz|xz|bz2|zst|zip|tar|tgz|7z|rar|lz4|lzma|br|z|part|partial|crdownload)|~)`;
-const copyOf = (names: string, mark = COPY_MARK) => String.raw`(copy of )?(${names})\d*${mark}{0,4}[\s.]*`;
+// trailing blanks as the backend's TRAILING (Python's \s: NEL yes, BOM no; JS's \s differs)
+const copyOf = (names: string, mark = COPY_MARK) =>
+  String.raw`(copy of )?(${names})\d*${mark}{0,4}[\t\n\v\f\r\x1c-\x1f .\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*`;
 const AGENT_DIR = new RegExp(`^${copyOf(String.raw`\.agents|claude-config|agent-skills`, AGENT_MARK)}$`, "iu"); // u: ſ and the Kelvin K fold as APFS does
 // backend write_msg: the repo, 上下文, or (a copy, which neither changes) the host
 const lockMsg = (path: string) => {
@@ -53,8 +55,7 @@ const noWriteHere = (path: string) => skillFloor(path) > 0 || path.split("/").so
 // A skill folder at any depth (backend in_skill_dir(anywhere=True)).
 const SKILL_ANY = new RegExp(String.raw`(^|\/)(\.claude\/skills|\.codex\/skills|\.claude\/plugins\/(cache\/[^/]+\/[^/]+\/[^/]+|synced\/[^/]+\/[^/]+)\/skills|` +
   `${copyOf(String.raw`\.agents|claude-config`, AGENT_MARK)}\/${copyOf("skills")}|${copyOf("agent-skills", AGENT_MARK)}\/${copyOf("skills|vendor")}|` +
-  `${copyOf(String.raw`\.agents`, AGENT_MARK)}\/${copyOf("skills-archive")}|${copyOf("claude-config", AGENT_MARK)}\/${copyOf("archive")}\/` +
-  `${copyOf("skills")})(\/|$)`, "iu");
+  `${copyOf(String.raw`\.agents`, AGENT_MARK)}\/${copyOf("skills-archive")}|${copyOf("claude-config", AGENT_MARK)}\/${copyOf("archive")})(\/|$)`, "iu");
 // What a move may take away: as noWriteHere, except that anything but a skill folder may leave the trash
 // (backend resolve_write with allow_trash), and a drag offers no move the server refuses (code-review 2026-12-10).
 const noMoveFrom = (path: string) =>

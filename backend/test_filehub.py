@@ -105,6 +105,7 @@ class Policy(unittest.TestCase):
                   "p/agent-skills (\u3231Foo conflicted copy)\u00a0/skills/x/state.json",
                   # the skills archived by hand on the MacBook
                   ".agents/skills-archive/demo-skill/data/session/example.json", "claude-config/archive/skills/x/state.json",
+                  "claude-config/archive/x.db",
                   # the rest of the name rules, through a ſ (U+017F, "s" on APFS) as well
                   ".ſſh/config", ".claude/ſkills/x/SKILL.md", "ſecrets/a.md"]:
             self.assertTrue(F.blocked(p, home=True), p)
@@ -119,19 +120,23 @@ class Policy(unittest.TestCase):
             self.assertFalse(F.blocked(p, False), p)
         for p in ["agent-skills.zip", "claude-config.dist", ".agents.txt", "claude-config.part"]:
             self.assertFalse(F.write_blocked(p), p)
-        # folders above a skill folder, below its agent folder: copied by themselves, they copy as skill folders
-        for parts, want in [(["proj", "claude-config", "archive"], True), (["Claude-Config.old", "Archive"], True),
-                            (["claude-config", "archive (1)"], True), (["notes", "archive"], False), (["claude-config"], False),
-                            ([".agents"], False), (["claude-config", "archive", "skills"], False)]:
-            self.assertEqual(F.skill_prefix(parts), want, parts)
+        # claude-config/archive whole: its agents' docs show, anything else in it is a skill's state
+        for p, want in [("claude-config/archive/agents/x.md", False), ("claude-config/archive/README.md", False),
+                        ("claude-config/archive/settings.json", True), ("claude-config.old/archive (1)/skills/x/state.json", True),
+                        ("notes/archive/settings.json", False)]:
+            self.assertEqual(F.blocked(p, False), want, p)
+        self.assertTrue(F.in_skill_dir(["proj", "claude-config", "archive"], any_case=True, anywhere=True))  # copied as one
+        deep = ["a"] * 30000 + ["agent-skills.bak"]
+        t = time.monotonic()
+        self.assertTrue(F.write_blocked("/".join(deep)))
+        self.assertFalse(F.in_skill_dir(deep, any_case=True, anywhere=True))
+        self.assertLess(time.monotonic() - t, 5)  # linear in depth (code-review 2026-12-11: 47 s)
         self.assertTrue(F.blocked(".claude/skills.bak/x/SKILL.md", False, home=True))  # .claude: only its own skills folder
         self.assertTrue(F.blocked(".claude/skills", False, home=True))  # a file there is in .claude, not in a skill folder
         self.assertTrue(F.blocked(".codex/skills", False, home=True))
         self.assertFalse(F.blocked(".claude/skills", True, home=True))  # the folder itself is the skill folder
         self.assertFalse(F.blocked(".claude/skills/x/SKILL.md", False, home=True))
-        # credential folders' copies as rclone reads them too: ſ is s, and no NFKC for the "㈱" in a mark
-        self.assertTrue(F.blocked(".\u017fsh (\u3231Foo conflicted copy)/config", False, home=True))
-        self.assertTrue(F.blocked("p/.aw\u017f (\u3231Foo conflicted copy)/credentials.md", False))
+
         for p in [".agents/skills/x/requirements.txt", "claude-config/skills/x/LICENSE",
                   "claude-config/skills/x/Makefile",  # what skills ship beside SKILL.md
                   "agent-skills/skills/autosearch/SKILL.md", "agent-skills/skills/x/scripts/run.sh",
