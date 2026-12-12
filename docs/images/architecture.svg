@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="380" viewBox="0 0 1120 380" role="img" aria-labelledby="title description">
+  <title id="title">Homelab Dashboard architecture</title>
+  <desc id="description">The browser connects through Authentik to the dashboard API. The API polls telemetry and CI services for subscribed topics and sends file requests to FileHub, which uses a SQLite index and configured storage.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10z" fill="#aa9cd1"/>
+    </marker>
+    <style>
+      .node { fill: #211a36; stroke: #51416b; stroke-width: 1.5; }
+      .core { fill: #30234b; stroke: #ac8ceb; stroke-width: 1.5; }
+      .main { fill: #f7f0ff; font: 600 18px system-ui, sans-serif; text-anchor: middle; }
+      .sub { fill: #cec2de; font: 13px system-ui, sans-serif; text-anchor: middle; }
+      .edge { fill: none; stroke: #aa9cd1; stroke-width: 1.5; marker-end: url(#arrow); }
+    </style>
+  </defs>
+  <rect width="1120" height="380" rx="18" fill="#141022"/>
+  <text x="32" y="46" fill="#f7f0ff" font-family="system-ui, sans-serif" font-weight="650" font-size="23">Dashboard data flow</text>
+
+  <path class="edge" d="M180 181h44"/>
+  <path class="edge" d="M376 181h44"/>
+  <path class="edge" d="M595 181h23v-63h36"/>
+  <path class="edge" d="M595 181h23v78h36"/>
+  <path class="edge" d="M843 118h43"/>
+  <path class="edge" d="M843 259h43"/>
+
+  <rect class="node" x="32" y="141" width="148" height="80" rx="12"/>
+  <text class="main" x="106" y="175">React client</text>
+  <text class="sub" x="106" y="196">JSON and SSE</text>
+
+  <rect class="node" x="228" y="141" width="148" height="80" rx="12"/>
+  <text class="main" x="302" y="175">Authentik</text>
+  <text class="sub" x="302" y="196">Identity headers</text>
+
+  <rect class="core" x="424" y="141" width="171" height="80" rx="12"/>
+  <text class="main" x="509.5" y="175">Dashboard API</text>
+  <text class="sub" x="509.5" y="196">Python HTTP server</text>
+
+  <rect class="node" x="658" y="78" width="185" height="80" rx="12"/>
+  <text class="main" x="750.5" y="112">Topic scheduler</text>
+  <text class="sub" x="750.5" y="133">Polls active subscriptions</text>
+
+  <rect class="node" x="890" y="78" width="198" height="80" rx="12"/>
+  <text class="main" x="989" y="112">Upstream services</text>
+  <text class="sub" x="989" y="133">Telemetry, apps, and CI/CD</text>
+
+  <rect class="node" x="658" y="219" width="185" height="80" rx="12"/>
+  <text class="main" x="750.5" y="253">FileHub</text>
+  <text class="sub" x="750.5" y="274">Policy checks and audit</text>
+
+  <rect class="node" x="890" y="219" width="198" height="80" rx="12"/>
+  <text class="main" x="989" y="253">Storage and index</text>
+  <text class="sub" x="989" y="274">Mounts, rclone, and SQLite</text>
+</svg>
