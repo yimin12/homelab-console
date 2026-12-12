@@ -111,7 +111,7 @@ function RescueCard() {
       <div className="flex flex-wrap items-center gap-2 text-[12px]">
         <span className="text-ink">用 IPv4 直连（PVE 和 TrueNAS 有证书警告，属正常）：</span>
         {LINKS.map(([name, href]) => (
-          <a key={href} href={href} target="_blank" rel="noopener" className="rounded-md border border-line bg-white/[0.03] px-2 py-0.5 text-blue transition hover:border-violet/60 hover:bg-violet/10">{name}</a>
+          <a key={href} href={href} target="_blank" rel="noopener" className="rounded-md border border-line bg-white/[0.03] px-2 py-0.5 max-md:py-2.5 text-blue transition hover:border-violet/60 hover:bg-violet/10">{name}</a>
         ))}
       </div>
       <p className="text-[12px] text-faint">

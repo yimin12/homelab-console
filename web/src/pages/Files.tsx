@@ -673,7 +673,7 @@ export default function Files() {
               <div className="text-[10.5px] tracking-wide text-faint uppercase">{g}</div>
               {list.map((s) => (
                 <button key={s.id} type="button" onClick={() => pick(s.id)} disabled={s.online === false}
-                  className={`flex items-center gap-2 rounded px-2 py-1 text-left text-[12.5px] hover:bg-white/[0.05] disabled:cursor-not-allowed disabled:opacity-40 ${panes.some((p) => p.st.storage === s.id) ? "bg-white/[0.06] text-ink" : "text-muted"}`}>
+                  className={`flex items-center gap-2 rounded px-2 py-1 max-md:py-2.5 text-left text-[12.5px] hover:bg-white/[0.05] disabled:cursor-not-allowed disabled:opacity-40 ${panes.some((p) => p.st.storage === s.id) ? "bg-white/[0.06] text-ink" : "text-muted"}`}>
                   <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${s.online === false ? "bg-faint" : s.online ? "bg-green" : "bg-amber"}`} />
                   <span className="min-w-0 truncate">{s.label}</span>
                   {s.readonly && <span className="num ml-auto shrink-0 text-[9.5px] text-faint">只读</span>}
