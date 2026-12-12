@@ -333,9 +333,9 @@ SKILL_FIRSTS = frozenset(p[0] for p in SKILL_DIRS)
 # "claude-config.zip" or "agent-skills.txt" are ordinary files: code-review and Fable 2026-12-11)
 assert MARK.count("|rej|dist|enc|b64|txt|") == 1
 AGENT_MARK = MARK.replace("|rej|dist|enc|b64|txt|", "|")
-AGENT_TAIL = r"[0-9]*(" + AGENT_MARK + r"){0,4}"
+AGENT_TAIL = r"[0-9]*(" + AGENT_MARK + r"|~){0,4}"  # "~": what `mv -b` leaves (code-review 2026-12-11)
 AGENT_TAILS = re.compile(r"^(?:copy of )?(" + "|".join(re.escape(d) for d in sorted(AGENT_NAMES)) + ")" + AGENT_TAIL + "$")
-COPY_WRITE_MSG = "这是 agent 或 skill 文件夹的副本，在文件页只读（改名或挪走会让里面 skill 的状态文件显示出来）：请在主机上处理"
+COPY_WRITE_MSG = "agent 和 skill 文件夹的副本名（如 agent-skills.bak、.agents (1)）在文件页只读：改名或挪走会让里面 skill 的状态文件显示出来，请在主机上处理"
 
 
 @functools.lru_cache(maxsize=1 << 16)
@@ -514,6 +514,14 @@ def write_blocked(rel):
     if any(agent_copy(p) for p in raw):  # copies of the agent folders too (code-review 2026-12-11)
         return True
     return plain_write_blocked(parts)
+
+
+def put_back_blocked(target):
+    """write_blocked() for a put-back from the trash to where the item was, under the same name: nothing leaves a
+    pattern, so the copy rules do not apply (agent copies trashed before they became write-blocked come back,
+    code-review 2026-12-11); the auto-start rules and the agent and skill folders by their own names do."""
+    parts = [fold(p) for p in target.split("/") if p]
+    return plain_write_blocked(parts) or in_skill_dir(parts, anywhere=True, copies=False)
 
 
 def plain_write_blocked(parts):
@@ -1976,7 +1984,7 @@ def run_transfer(job):
         return  # moved before the restart; only the job's state was not saved
     check_no_links(s1, src, want_dir=is_dir)
     back = job["op"] == "move" and s1["id"] == s2["id"] and trash_origin(s1, src) == dst  # put back where it was (as planned)
-    if write_blocked(dst) or (not back and forms_write_blocked(s1, src, dst)):
+    if (put_back_blocked(dst) if back else write_blocked(dst) or forms_write_blocked(s1, src, dst)):
         raise WriteBlocked(write_msg(dst))
     if exposes_blocked(s1, src, dst):
         raise Refused(EXPOSE_MSG)
@@ -2202,7 +2210,7 @@ def _plan_transfer(user, body):
             if blocked(target, k == "dir", home=is_home(s2), pool=is_pool(s2)):
                 raise Blocked("blocked path")
             back = op == "move" and s1["id"] == s2["id"] and trash_origin(s1, src) == target  # put back where it was
-            if write_blocked(target) or (not back and forms_write_blocked(s1, src, target)):
+            if (put_back_blocked(target) if back else write_blocked(target) or forms_write_blocked(s1, src, target)):
                 raise WriteBlocked(write_msg(target))
             if exposes_blocked(s1, src, target):
                 raise Refused(EXPOSE_MSG)

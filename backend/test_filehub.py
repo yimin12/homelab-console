@@ -100,6 +100,7 @@ class Policy(unittest.TestCase):
                   "agent-skills.old/vendor/x@1/state.json", "Copy of .agents/skills/x/state.json", "p/.agents/skills.bak/x/state.json",
                   "claude-config/skills 2/x/state.json", "agent-skills 副本/skills/x/state.json", "Agent-Skills-OLD/Skills/x/a.db",
                   "agent-skills.bak /skills/x/state.json", "agent-skills\u00a0(2)/vendor/v/state.json", ".agents2/skills/x/state.json",
+                  "agent-skills~/skills/y/state.json", ".agents.~1~/skills/y/state.json",  # `mv -b` backups
                   # read as rclone does too: ſ is s, a trailing Unicode blank, no NFKC for a "㈱" in a mark
                   "p/agent-\u017fkills (\u3231Foo conflicted copy)/skills/x/state.json",
                   "p/agent-skills (\u3231Foo conflicted copy)\u00a0/skills/x/state.json",
@@ -270,7 +271,8 @@ class Policy(unittest.TestCase):
                   "Agent-Skills/skills.json",
                   # their copies: renamed out of the pattern, the skill folders in them would show their state
                   ".agents.bak", ".agents (1)/x", "claude-config.old/settings.json", "agent-skills copy/install.py",
-                  "p/agent-skills-old/x", "agent-skills.bak/skills/x/SKILL.md", "Copy of claude-config", "p/.agents/skills 2/x"]:
+                  "p/agent-skills-old/x", "agent-skills.bak/skills/x/SKILL.md", "Copy of claude-config", "p/.agents/skills 2/x",
+                  "home/agent-skills~"]:
             self.assertTrue(F.write_blocked(p), p)
         for p in ["p/agent-skills.bak\u3000", "claude-config.old\u00a0", "agent-skills (\uff08conflicted copy)", "agent-skills.bak\uff0e",
                   "p/agent-\u017fkills (\u3231Foo conflicted copy)"]:  # in every reading blocked() hides in
@@ -1292,6 +1294,24 @@ class Policy(unittest.TestCase):
         write(os.path.join(d, "ok.md"), "x")
         self.assertEqual([e["name"] for e in F.list_dir(F.STORAGES["nas"], "dl", True)], ["ok.md"])
         json.dumps(F.list_dir(F.STORAGES["nas"], "dl", True)).encode()
+
+    def test_agent_copies_in_the_trash_go_back_only_where_they_were(self):
+        """Trashed before copies of the agent folders were write-blocked (main allowed it): put back under the same
+        name and place they come back; anywhere else, or copied out, they stay refused (code-review 2026-12-11)."""
+        nas = F.STORAGES["nas"]
+        nas["readonly"] = False
+        b = ".trash/20261210-101010-abcdef"
+        write(os.path.join(self.tmp.name, b, "home", "agent-skills.bak", "skills", "x", "SKILL.md"), "x")
+        for d in ("home", "elsewhere"):
+            os.makedirs(os.path.join(self.tmp.name, d), exist_ok=True)
+        item = {"s": "nas", "p": b + "/home/agent-skills.bak"}
+        F._plan_transfer("t", {"op": "move", "items": [item], "dst": {"s": "nas", "p": "home"}})
+        for op, dst in (("move", "elsewhere"), ("copy", "home"), ("copy", "elsewhere")):
+            with self.assertRaises(F.WriteBlocked, msg=(op, dst)):
+                F._plan_transfer("t", {"op": op, "items": [item], "dst": {"s": "nas", "p": dst}})
+        self.assertFalse(F.put_back_blocked("home/agent-skills.bak"))
+        for p in [".agents", "agent-skills/x", ".claude/skills/x", "Library/LaunchAgents/x.plist", ".local/bin/agent-skills.bak"]:
+            self.assertTrue(F.put_back_blocked(p), p)  # the folders themselves and auto-start places stay refused
 
     def test_trashed_protected_items_can_be_restored(self):
         write(os.path.join(self.tmp.name, ".trash", "b1", "claude-config", "CLAUDE.md"), "x")
