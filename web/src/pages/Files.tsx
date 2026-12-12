@@ -32,18 +32,36 @@ function skillFloor(path: string): number {
 }
 // Folders filehub refuses every write in (skill folders, .agents, claude-config, agent-skills: backend write_blocked): the
 // pane offers no write actions there, as on a read-only storage.
-const AGENT_DIR = /^(\.agents|claude-config|agent-skills)$/iu; // u: ſ and the Kelvin K fold as APFS does (code-review)
-const lockMsg = (path: string) => path.split("/").some((c) => /^agent-skills$/iu.test(c))
-  ? "agent-skills 由仓库管理：在笔记本的 ~/agent-skills 里修改，commit 并 push（各节点 15 分钟内拉取）"
-  : "skill 和 agent 配置在文件页只读：请到 AI 页的上下文分区，或在主机上修改";
+// ... and their copies ("agent-skills.bak", ".agents (1)", "claude-config copy 2"): the agent folder with the backend's
+// AGENT_MARK (folder-copy marks, no archive tails: "claude-config.zip" is a file), the skill folders below it with
+// COPY_TAIL, and without trailing blanks (readings()). Not NFKC: the server decides, this only keeps the pane from
+// offering what it would refuse.
+const AGENT_MARK = String.raw`( copy( \d+| \(\d+\))?| - copy( \(\d+\))?| ?\(((another|\d+(st|nd|rd|th)) )?copy( \d+)?\)| ?\(\d+\)| \d+|` +
+  String.raw`[._-](backup|bak\d*|old|orig|save|tmp|new|copy|\d+)|( - | ?)(副本|拷贝)( \d+| \(\d+\))?|的副本|` +
+  String.raw`\.sync-conflict-\d{8}-\d{6}-[0-9a-z]{7}|\.~\d+~|#| ?\([^()/]*conflicted copy[^()/]*\)|~)`;
+const COPY_MARK = String.raw`(${AGENT_MARK}|[._-](rej|dist|enc|b64|txt)|\.(gz|xz|bz2|zst|zip|tar|tgz|7z|rar|lz4|lzma|br|z|part|partial|crdownload))`;
+// trailing blanks as the backend's TRAILING (Python's \s: NEL yes, BOM no; JS's \s differs)
+const copyOf = (names: string, mark = COPY_MARK) =>
+  String.raw`(copy of )?(${names})\d*${mark}{0,4}[\t\n\v\f\r\x1c-\x1f .\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*`;
+const AGENT_DIR = new RegExp(`^${copyOf(String.raw`\.agents|claude-config|agent-skills`, AGENT_MARK)}$`, "iu"); // u: ſ and the Kelvin K fold as APFS does
+// backend write_msg: the repo, 上下文, or (a copy, which neither changes) the host
+const lockMsg = (path: string) => {
+  const cs = path.split("/");
+  return cs.some((c) => /^agent-skills$/iu.test(c)) ? "agent-skills 由仓库管理：在笔记本的 ~/agent-skills 里修改，commit 并 push（各节点 15 分钟内拉取）"
+    : skillFloor(path) > 0 || cs.some((c) => /^(\.agents|claude-config)$/iu.test(c)) ? "skill 和 agent 配置在文件页只读：请到 AI 页的上下文分区，或在主机上修改"
+    : "agent 和 skill 文件夹的副本名（如 agent-skills.bak、.agents (1)）在文件页只读：改名或挪走会让里面 skill 的状态文件显示出来，请在主机上处理";
+};
 const noWriteHere = (path: string) => skillFloor(path) > 0 || path.split("/").some((c) => AGENT_DIR.test(c));
 // A skill folder at any depth (backend in_skill_dir(anywhere=True)).
-const SKILL_ANY = /(^|\/)(\.claude\/skills|\.codex\/skills|\.claude\/plugins\/(cache\/[^/]+\/[^/]+\/[^/]+|synced\/[^/]+\/[^/]+)\/skills|\.agents\/skills|claude-config\/skills|agent-skills\/(skills|vendor))(\/|$)/iu;
+const SKILL_ANY = new RegExp(String.raw`(^|\/)(\.claude\/skills|\.codex\/skills|\.claude\/plugins\/(cache\/[^/]+\/[^/]+\/[^/]+|synced\/[^/]+\/[^/]+)\/skills|` +
+  `${copyOf(String.raw`\.agents|claude-config`, AGENT_MARK)}\/${copyOf("skills")}|${copyOf("agent-skills", AGENT_MARK)}\/${copyOf("skills|vendor")}|` +
+  `${copyOf(String.raw`\.agents`, AGENT_MARK)}\/${copyOf("skills-archive")}|${copyOf("claude-config", AGENT_MARK)}\/${copyOf("archive")})(\/|$)`, "iu");
 // What a move may take away: as noWriteHere, except that anything but a skill folder may leave the trash
 // (backend resolve_write with allow_trash), and a drag offers no move the server refuses (code-review 2026-12-10).
 const noMoveFrom = (path: string) =>
   path.split("/")[0].toLowerCase() === ".trash" // in any spelling: on a Mac it is ~/.Trash
-    ? !path.includes("/") || SKILL_ANY.test(path) || AGENT_DIR.test(base(path)) // its target would be write-blocked
+    // its target would be write-blocked; an agent folder's copy may go back where it was (backend put_back_blocked)
+    ? !path.includes("/") || SKILL_ANY.test(path) || /^(\.agents|claude-config|agent-skills)$/iu.test(base(path))
     : noWriteHere(path);
 // One level up, skipping the blocked folders above a skill folder (straight to the storage root).
 const upOf = (p: string) => (p.split("/").length <= skillFloor(p) ? "" : parent(p));
